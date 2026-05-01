@@ -22,16 +22,29 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
   const supa = getServiceClient();
   const result: ReasonResult = { inserted: 0, scored: 0, skipped_existing: 0, errors: 0 };
 
-  // Filter to only new external_ids.
+  // Filter to only new external_ids. Chunk the IN query — Supabase REST URLs
+  // have a length cap (PostgREST default ~8KB), and external_ids that include
+  // full URLs (e.g. Google News, ~237 chars/each, URL-encoded ~700+ bytes)
+  // easily exceed it. A single .in() with too many long values silently
+  // returns empty data, defeating dedup and burning Claude calls.
+  // Chunk = 20 keeps any single request at ~5KB encoded, well under the cap.
   const externalIds = rawItems.map((i) => i.external_id);
-  const { data: existing } = await supa
-    .from("items")
-    .select("external_id")
-    .in("external_id", externalIds);
-
-  const existingSet = new Set(
-    ((existing as { external_id: string }[] | null) || []).map((r) => r.external_id)
-  );
+  const existingSet = new Set<string>();
+  const DEDUP_BATCH = 20;
+  for (let i = 0; i < externalIds.length; i += DEDUP_BATCH) {
+    const chunk = externalIds.slice(i, i + DEDUP_BATCH);
+    const { data, error } = await supa
+      .from("items")
+      .select("external_id")
+      .in("external_id", chunk);
+    if (error) {
+      console.warn(`[reasoner] dedup chunk ${i}: ${error.message}`);
+      continue;
+    }
+    for (const row of (data as { external_id: string }[] | null) || []) {
+      existingSet.add(row.external_id);
+    }
+  }
   const newItems = rawItems.filter((i) => !existingSet.has(i.external_id));
   result.skipped_existing = rawItems.length - newItems.length;
 
@@ -97,10 +110,15 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
 
   if (scored.length === 0) return result;
 
-  // Bulk insert (Supabase chunks at 1000 rows by default — well under here).
-  const { error } = await supa.from("items").insert(scored);
+  // Bulk upsert with ignoreDuplicates so a single conflicting external_id
+  // can't atomically nuke the whole batch (defense in depth — the dedup
+  // pre-check above should already have filtered duplicates, but a race
+  // between concurrent cron runs could still slip one through).
+  const { error } = await supa
+    .from("items")
+    .upsert(scored, { onConflict: "external_id", ignoreDuplicates: true });
   if (error) {
-    console.error("[reasoner] insert error:", error.message);
+    console.error("[reasoner] upsert error:", error.message);
     result.errors += scored.length;
   } else {
     result.inserted = scored.length;
