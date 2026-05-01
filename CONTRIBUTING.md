@@ -2,6 +2,16 @@
 
 Internal SportsBiz prototype. Small team. The conventions below exist to keep `main` always-deployable, the audit trail clean, and PRs review-able in 5 minutes.
 
+## The two-agent review chain
+
+Every non-trivial change goes through both agents:
+
+1. **Build agent (Claude Code)** — implements the change on a feature branch + opens the PR. Briefing in `CLAUDE.md`. Build prompts in `docs/CLAUDE_CODE_PROMPTS.md`.
+2. **Review agent (Codex)** — independently reviews the diff + verifies tests. Briefing in `CODEX.md`. Review prompts in `docs/CODEX_REVIEW_PROMPTS.md`.
+3. **Human (Sam or designated maintainer)** — reads Codex's structured findings, decides what's blocking vs. non-blocking, hands blocking issues back to Claude Code, merges when clean.
+
+This is the same pattern that took CompoundIQ from a 28% QA false-positive rate to 0%. Don't skip the second agent — different models have different blind spots, and that's the entire point.
+
 ## Branch model
 
 - `main` is always deployable. Vercel auto-deploys every push to `main` to production.
