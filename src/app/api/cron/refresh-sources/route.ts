@@ -38,8 +38,9 @@ async function handle(req: NextRequest) {
       raw_fetched: raw.length,
       ...result,
     });
-  } catch (e: any) {
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
     console.error("[cron] failed:", e);
-    return NextResponse.json({ ok: false, error: e.message }, { status: 500 });
+    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
   }
 }

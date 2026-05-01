@@ -91,7 +91,7 @@ async function fetchOne(query: Query, perQueryLimit = 5): Promise<RawItem[]> {
   const parsed = parser.parse(xml);
   const items: RssItem[] = parsed?.rss?.channel?.item || [];
   if (!Array.isArray(items)) {
-    return items ? [items as any].slice(0, perQueryLimit).map((i) => transform(i, query)) : [];
+    return items ? [items as RssItem].slice(0, perQueryLimit).map((i) => transform(i, query)) : [];
   }
   return items.slice(0, perQueryLimit).map((i) => transform(i, query));
 }
@@ -134,8 +134,9 @@ export async function fetchGoogleNews(): Promise<RawItem[]> {
       all.push(...items);
       // Be polite — small delay between queries.
       await new Promise((r) => setTimeout(r, 250));
-    } catch (e: any) {
-      console.warn(`[google-news] error on "${q.q}":`, e.message);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[google-news] error on "${q.q}":`, msg);
     }
   }
   // Dedup by external_id within this batch.

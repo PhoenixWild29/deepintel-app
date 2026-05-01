@@ -30,3 +30,6 @@ build/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# personal working notes — keep local, never publish
+Sportsbiz.docx

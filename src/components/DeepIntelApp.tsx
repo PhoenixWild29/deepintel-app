@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 const PERSONAS = [
   { id: "steve",  name: "Steve Feuerstein",  role: "Founder / CEO",                   initials: "SF", color: "bg-indigo-700" },
@@ -42,6 +42,14 @@ interface Item {
   persona_relevance: string[];
   tags: string[];
   published_at: string;
+}
+
+interface BriefingResponse {
+  user: { id: string; name: string; role: string };
+  generated_at: string;
+  top_three: Item[];
+  sections: Record<string, Item[]>;
+  total_items: number;
 }
 
 function timeAgo(iso: string): string {
@@ -141,7 +149,7 @@ function PersonaSwitcher({ personaId, setPersonaId }: { personaId: string; setPe
 }
 
 function MyBriefing({ personaId }: { personaId: string }) {
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<BriefingResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {

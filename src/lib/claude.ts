@@ -67,8 +67,7 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
   });
 
   const text = response.content
-    .filter((b) => b.type === "text")
-    .map((b: any) => b.text)
+    .flatMap((b) => (b.type === "text" ? [b.text] : []))
     .join("");
 
   // Extract JSON. Claude usually returns clean JSON; be defensive.
