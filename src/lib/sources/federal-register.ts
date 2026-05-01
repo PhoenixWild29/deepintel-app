@@ -70,8 +70,9 @@ export async function fetchFederalRegister(): Promise<RawItem[]> {
       const items = await fetchOne(q.q, q.agency, q.tag);
       all.push(...items);
       await new Promise((r) => setTimeout(r, 250));
-    } catch (e: any) {
-      console.warn(`[federal-register] error on "${q.q}":`, e.message);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[federal-register] error on "${q.q}":`, msg);
     }
   }
   // Dedup by external_id.

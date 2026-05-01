@@ -56,8 +56,6 @@ export async function fetchSecEdgar(): Promise<RawItem[]> {
 
         const acc = recent.accessionNumber[i];
         const accNoDashes = acc.replace(/-/g, "");
-        const url = `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${co.cik}&type=${form}&dateb=&owner=include&count=10`;
-        // More direct: link to the filing index
         const directUrl = `https://www.sec.gov/Archives/edgar/data/${parseInt(co.cik, 10)}/${accNoDashes}/${recent.primaryDocument[i]}`;
 
         out.push({
@@ -74,8 +72,9 @@ export async function fetchSecEdgar(): Promise<RawItem[]> {
       }
       // Rate-limit politely.
       await new Promise((r) => setTimeout(r, 250));
-    } catch (e: any) {
-      console.warn(`[sec-edgar] ${co.name}:`, e.message);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[sec-edgar] ${co.name}:`, msg);
     }
   }
 

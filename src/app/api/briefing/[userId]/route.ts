@@ -3,7 +3,9 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
-import { SEVERITY_RANK } from "@/types";
+import { SEVERITY_RANK, type Item } from "@/types";
+
+type ScoredItem = Item & { _score: number };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,9 +42,9 @@ export async function GET(
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  const weighted = (items || []).map((it: any) => {
+  const weighted: ScoredItem[] = ((items as Item[] | null) || []).map((it) => {
     const w = (profile.source_weights || {})[it.source_category] ?? 0.5;
-    const sevScore = 4 - (SEVERITY_RANK[it.severity as keyof typeof SEVERITY_RANK] ?? 3);
+    const sevScore = 4 - (SEVERITY_RANK[it.severity] ?? 3);
     return { ...it, _score: sevScore * w };
   });
 
@@ -52,7 +54,7 @@ export async function GET(
   const top3Ids = new Set(top_three.map((i) => i.id));
 
   // Section the rest by source_category.
-  const sections: Record<string, any[]> = {};
+  const sections: Record<string, ScoredItem[]> = {};
   weighted
     .filter((i) => !top3Ids.has(i.id))
     .forEach((i) => {

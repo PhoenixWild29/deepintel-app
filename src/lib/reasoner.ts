@@ -29,7 +29,9 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     .select("external_id")
     .in("external_id", externalIds);
 
-  const existingSet = new Set((existing || []).map((r: any) => r.external_id));
+  const existingSet = new Set(
+    ((existing as { external_id: string }[] | null) || []).map((r) => r.external_id)
+  );
   const newItems = rawItems.filter((i) => !existingSet.has(i.external_id));
   result.skipped_existing = rawItems.length - newItems.length;
 
@@ -39,7 +41,23 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
 
   // Score with limited concurrency (3 concurrent Claude calls).
   const CONCURRENCY = 3;
-  const scored: any[] = [];
+  type ScoredRow = {
+    external_id: string;
+    source: string;
+    source_name: string;
+    url: string;
+    headline: string;
+    raw_summary: string;
+    ai_summary: string;
+    ai_action: string;
+    severity: string;
+    source_category: string;
+    persona_relevance: string[];
+    tags: string[];
+    published_at: string;
+    reasoned_at: string;
+  };
+  const scored: ScoredRow[] = [];
 
   for (let i = 0; i < toScore.length; i += CONCURRENCY) {
     const batch = toScore.slice(i, i + CONCURRENCY);
@@ -64,9 +82,10 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
             published_at: item.published_at,
             reasoned_at: new Date().toISOString(),
           };
-        } catch (e: any) {
+        } catch (e: unknown) {
           result.errors++;
-          console.warn(`[reasoner] failed to score ${item.external_id}:`, e.message);
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[reasoner] failed to score ${item.external_id}:`, msg);
           return null;
         }
       })

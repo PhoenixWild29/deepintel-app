@@ -3,7 +3,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
-import { SEVERITY_RANK } from "@/types";
+import { SEVERITY_RANK, type Item } from "@/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,16 +22,16 @@ export async function GET(req: NextRequest) {
   const { data: items, error } = await q;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const list = items || [];
+  const list: Item[] = (items as Item[] | null) || [];
 
   if (sort === "severity") {
     list.sort(
-      (a: any, b: any) =>
-        (SEVERITY_RANK[a.severity as keyof typeof SEVERITY_RANK] ?? 3) -
-        (SEVERITY_RANK[b.severity as keyof typeof SEVERITY_RANK] ?? 3)
+      (a, b) =>
+        (SEVERITY_RANK[a.severity] ?? 3) -
+        (SEVERITY_RANK[b.severity] ?? 3)
     );
   } else if (sort === "recent") {
-    list.sort((a: any, b: any) => new Date(b.published_at).getTime() - new Date(a.published_at).getTime());
+    list.sort((a, b) => new Date(b.published_at).getTime() - new Date(a.published_at).getTime());
   }
 
   return NextResponse.json({ items: list, total: list.length });

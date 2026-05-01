@@ -56,7 +56,7 @@ async function fetchOne(target: SubredditTarget): Promise<RawItem[]> {
   const parsed = parser.parse(xml);
   const entries: AtomEntry[] = parsed?.feed?.entry || [];
   if (!Array.isArray(entries)) {
-    return entries ? [transform(entries as any, target)] : [];
+    return entries ? [transform(entries as AtomEntry, target)] : [];
   }
   return entries.map((e) => transform(e, target));
 }
@@ -92,8 +92,9 @@ export async function fetchReddit(): Promise<RawItem[]> {
       out.push(...items);
       // Pace requests — Reddit is touchy.
       await new Promise((r) => setTimeout(r, 1000));
-    } catch (e: any) {
-      console.warn(`[reddit] r/${t.sub} error:`, e.message);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[reddit] r/${t.sub} error:`, msg);
     }
   }
   // Dedup within the batch.
