@@ -1,0 +1,19 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/refresh-sources",
+      "schedule": "0 * * * *"
+    }
+  ],
+  "functions": {
+    "src/app/api/cron/refresh-sources/route.ts": {
+      "maxDuration": 300
+    },
+    "src/app/api/briefing/[userId]/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/search/route.ts": {
+      "maxDuration": 60
+    }
+  }
+}

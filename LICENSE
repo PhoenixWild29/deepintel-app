@@ -1,0 +1,22 @@
+Copyright (c) 2026 Samuel Shamber and SportsBiz Group Inc. — All Rights Reserved.
+
+This software and its source code are proprietary and confidential. They are
+provided for internal use by SportsBiz Group Inc. and its authorized agents
+only.
+
+No part of this codebase may be:
+
+  • copied, modified, distributed, sublicensed, or sold;
+  • used to train any third-party machine learning model;
+  • disclosed to any third party without prior written authorization;
+  • used in any production environment outside of SportsBiz Group Inc.
+
+Authorized contributors must comply with the contribution guidelines in
+CONTRIBUTING.md. All contributions are assigned to SportsBiz Group Inc. by
+default unless otherwise agreed in writing.
+
+For licensing or partnership inquiries, contact: sshamber01@gmail.com.
+
+THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.

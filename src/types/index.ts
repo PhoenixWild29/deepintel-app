@@ -1,0 +1,66 @@
+// Shared types across the app.
+
+export type SourceCategory =
+  | "capital"
+  | "client"
+  | "deals"
+  | "competitor"
+  | "property"
+  | "athlete"
+  | "regulatory"
+  | "safety"
+  | "internal"
+  | "news";
+
+export type Severity = "critical" | "high" | "medium" | "low";
+
+export type PersonaId = "steve" | "dave" | "sarah" | "jason";
+
+export interface Item {
+  id: string;
+  external_id: string;
+  source: string;             // "google_news", "sec_edgar", etc.
+  source_category: SourceCategory;
+  source_name: string;        // human-readable, "Reuters" etc.
+  url: string;
+  headline: string;
+  raw_summary: string;
+  ai_summary: string | null;
+  ai_action: string | null;
+  severity: Severity;
+  persona_relevance: PersonaId[];
+  tags: string[];
+  published_at: string;
+  fetched_at: string;
+  reasoned_at: string | null;
+}
+
+export interface Profile {
+  user_id: PersonaId;
+  name: string;
+  role: string;
+  watchlist: string[];
+  source_weights: Record<SourceCategory, number>;
+  severity_threshold: Severity;
+  cadence: string;
+}
+
+export interface RawItem {
+  // What a source agent yields before Claude scoring.
+  external_id: string;
+  source: string;
+  source_category: SourceCategory;
+  source_name: string;
+  url: string;
+  headline: string;
+  raw_summary: string;
+  published_at: string;
+  tags?: string[];
+}
+
+export const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
