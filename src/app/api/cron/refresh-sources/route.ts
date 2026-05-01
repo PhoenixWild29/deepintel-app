@@ -7,6 +7,10 @@ import { reasonAndStore } from "@/lib/reasoner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Vercel App Router: maxDuration must be exported from the route file
+// (vercel.json `functions.maxDuration` is ignored for app/ routes).
+// 300s lets the Reasoner finish 30 Claude calls @ ~2.5s each plus source fetches.
+export const maxDuration = 300;
 
 export async function GET(req: NextRequest) {
   return handle(req);
