@@ -1,16 +1,26 @@
 // Vercel Cron endpoint. Triggered hourly per vercel.json.
 // Manually triggerable: curl -H "Authorization: Bearer $CRON_SECRET" /api/cron/refresh-sources
+//
+// Response is NDJSON streaming (one JSON object per line):
+//   {"event":"start", ...}
+//   {"event":"heartbeat","at_ms":N}
+//   ... (one heartbeat every ~10s while work runs)
+//   {"event":"complete","ok":true, ...summary fields...}
+//
+// Streaming is required because the work runs ~60-90 seconds, and
+// Vercel's edge proxy enforces a ~60s "response-start" timeout
+// independent of maxDuration. Without periodic output the edge tears
+// the connection down before the function finishes.
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { fetchAllSources } from "@/lib/sources";
 import { reasonAndStore } from "@/lib/reasoner";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// Vercel App Router: maxDuration must be exported from the route file
-// (vercel.json `functions.maxDuration` is ignored for app/ routes).
-// 300s lets the Reasoner finish 30 Claude calls @ ~2.5s each plus source fetches.
 export const maxDuration = 300;
+
+const HEARTBEAT_MS = 10_000;
 
 export async function GET(req: NextRequest) {
   return handle(req);
@@ -19,32 +29,72 @@ export async function POST(req: NextRequest) {
   return handle(req);
 }
 
-async function handle(req: NextRequest) {
+function handle(req: NextRequest) {
   const auth = req.headers.get("authorization");
   const expected = `Bearer ${process.env.CRON_SECRET}`;
   // Vercel Cron sets the same header automatically when CRON_SECRET is set.
   if (process.env.CRON_SECRET && auth !== expected) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  console.log("[cron] refresh-sources start");
-  const t0 = Date.now();
-
-  try {
-    const raw = await fetchAllSources();
-    console.log(`[cron] ${raw.length} raw items from sources in ${Date.now() - t0}ms`);
-    const result = await reasonAndStore(raw);
-    const dur = Date.now() - t0;
-    console.log(`[cron] done in ${dur}ms`, result);
-    return NextResponse.json({
-      ok: true,
-      duration_ms: dur,
-      raw_fetched: raw.length,
-      ...result,
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
     });
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error("[cron] failed:", e);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
   }
+
+  const t0 = Date.now();
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const writeLine = (obj: Record<string, unknown>) => {
+        controller.enqueue(encoder.encode(JSON.stringify(obj) + "\n"));
+      };
+
+      writeLine({ event: "start", at: new Date(t0).toISOString() });
+
+      // Heartbeat ticker — keeps the edge connection alive while work runs.
+      const ticker = setInterval(() => {
+        writeLine({ event: "heartbeat", at_ms: Date.now() - t0 });
+      }, HEARTBEAT_MS);
+
+      try {
+        console.log("[cron] refresh-sources start");
+        const raw = await fetchAllSources();
+        const fetchMs = Date.now() - t0;
+        console.log(`[cron] ${raw.length} raw items from sources in ${fetchMs}ms`);
+        writeLine({ event: "fetched", at_ms: fetchMs, raw_fetched: raw.length });
+
+        const result = await reasonAndStore(raw);
+        const dur = Date.now() - t0;
+        console.log(`[cron] done in ${dur}ms`, result);
+
+        writeLine({
+          event: "complete",
+          ok: true,
+          duration_ms: dur,
+          raw_fetched: raw.length,
+          ...result,
+        });
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.error("[cron] failed:", e);
+        writeLine({
+          event: "complete",
+          ok: false,
+          error: msg,
+          duration_ms: Date.now() - t0,
+        });
+      } finally {
+        clearInterval(ticker);
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }
