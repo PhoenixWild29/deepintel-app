@@ -59,10 +59,21 @@ Severity rubric:
 - low: awareness-only items.`;
 
 export async function scoreItem(item: RawItem): Promise<ScoredItem> {
+  // System prompt is sent as a text block with cache_control so calls 2..N
+  // within the cache TTL bill input at the cache-read rate (~10% of base).
+  // Sonnet 4.6 minimum cacheable prefix is 2048 tokens — if SYSTEM_PROMPT
+  // is shorter, the cache silently won't activate (no error, just
+  // cache_creation_input_tokens=0 forever). Verify with response.usage.
   const response = await claude.messages.create({
     model: MODEL,
     max_tokens: 600,
-    system: SYSTEM_PROMPT,
+    system: [
+      {
+        type: "text",
+        text: SYSTEM_PROMPT,
+        cache_control: { type: "ephemeral" },
+      },
+    ],
     messages: [{ role: "user", content: USER_PROMPT_TEMPLATE(item) }],
   });
 
