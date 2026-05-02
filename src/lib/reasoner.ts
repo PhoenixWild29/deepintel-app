@@ -62,7 +62,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     headline: string;
     raw_summary: string;
     ai_summary: string;
-    ai_action: string;
+    ai_actions: Record<string, string>;
     severity: string;
     source_category: string;
     persona_relevance: string[];
@@ -87,7 +87,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
             headline: item.headline,
             raw_summary: item.raw_summary,
             ai_summary: score.ai_summary,
-            ai_action: score.ai_action,
+            ai_actions: score.ai_actions as Record<string, string>,
             severity: score.severity,
             source_category: score.source_category || item.source_category,
             persona_relevance: score.persona_relevance,

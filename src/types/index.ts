@@ -26,7 +26,7 @@ export interface Item {
   headline: string;
   raw_summary: string;
   ai_summary: string | null;
-  ai_action: string | null;
+  ai_actions: Partial<Record<PersonaId, string>>;
   severity: Severity;
   persona_relevance: PersonaId[];
   tags: string[];

@@ -37,7 +37,7 @@ interface Item {
   url: string;
   headline: string;
   ai_summary: string;
-  ai_action: string;
+  ai_actions: Record<string, string>;
   severity: string;
   persona_relevance: string[];
   tags: string[];
@@ -82,8 +82,21 @@ function SeverityDot({ sev }: { sev: string }) {
   );
 }
 
-function ItemCard({ item, compact = false, onFeedback }: { item: Item; compact?: boolean; onFeedback?: (action: string) => void }) {
+function ItemCard({ item, compact = false, onFeedback, viewerPersona }: { item: Item; compact?: boolean; onFeedback?: (action: string) => void; viewerPersona?: string }) {
   const [expanded, setExpanded] = useState(false);
+  // Pick which persona's action to display:
+  //  - if a viewerPersona is set (My Briefing), prefer their action
+  //  - else fall back to the primary persona's action (first in persona_relevance)
+  //  - else fall back to any action present
+  // When the displayed action is for someone OTHER than the viewer, show a
+  // "Recommended action for <name>" label so the attribution is clear.
+  const actions = item.ai_actions || {};
+  const primaryPersonaId = item.persona_relevance?.[0];
+  const fallbackPersonaId = primaryPersonaId && actions[primaryPersonaId] ? primaryPersonaId : Object.keys(actions)[0];
+  const displayPersonaId = viewerPersona && actions[viewerPersona] ? viewerPersona : fallbackPersonaId;
+  const displayAction = displayPersonaId ? actions[displayPersonaId] : "";
+  const showAttributionLabel = displayPersonaId && (!viewerPersona || displayPersonaId !== viewerPersona);
+  const attributionName = displayPersonaId ? PERSONAS.find((p) => p.id === displayPersonaId)?.name.split(" ")[0] : null;
   return (
     <div className={`bg-white border border-slate-200 rounded-xl p-4 hover:shadow-md transition-shadow ${item.severity === "critical" ? "ring-1 ring-red-200" : ""}`}>
       <div className="flex items-center gap-2 flex-wrap mb-2">
@@ -100,10 +113,12 @@ function ItemCard({ item, compact = false, onFeedback }: { item: Item; compact?:
         ) : item.headline}
       </h3>
       <p className="text-sm text-slate-600 leading-relaxed mb-2">{item.ai_summary}</p>
-      {(expanded || !compact) && item.ai_action && (
+      {(expanded || !compact) && displayAction && (
         <div className="mt-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Recommended action</div>
-          <div className="text-sm text-slate-800">{item.ai_action}</div>
+          <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
+            {showAttributionLabel && attributionName ? `Recommended action for ${attributionName}` : "Recommended action"}
+          </div>
+          <div className="text-sm text-slate-800">{displayAction}</div>
         </div>
       )}
       <div className="flex items-center gap-2 mt-3 flex-wrap">
@@ -192,7 +207,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">Top to act on today</h2>
           <div className="space-y-3">
             {data.top_three.map((it: Item) => (
-              <ItemCard key={it.id} item={it} compact={false} onFeedback={(a) => sendFeedback(it.id, a)} />
+              <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} onFeedback={(a) => sendFeedback(it.id, a)} />
             ))}
           </div>
         </div>
@@ -206,7 +221,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
           </div>
           <div className="space-y-3">
             {data.sections[k].map((it: Item) => (
-              <ItemCard key={it.id} item={it} compact={true} onFeedback={(a) => sendFeedback(it.id, a)} />
+              <ItemCard key={it.id} item={it} compact={true} viewerPersona={personaId} onFeedback={(a) => sendFeedback(it.id, a)} />
             ))}
           </div>
         </div>
