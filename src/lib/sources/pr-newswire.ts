@@ -68,6 +68,7 @@ async function fetchOne(feed: Feed): Promise<RawItem[]> {
 function transform(rss: RssItem, feed: Feed): RawItem {
   const cleanDesc = String(rss.description || "")
     .replace(/<[^>]+>/g, " ")
+    .replace(/&#x?[0-9a-f]+;/gi, " ")
     .replace(/&[a-z]+;/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -88,7 +89,7 @@ function transform(rss: RssItem, feed: Feed): RawItem {
     source: "pr_newswire",
     source_category: matchesSponsorship ? "deals" : "news",
     source_name: "PR Newswire",
-    url: rss.link,
+    url: String(rss.link || ""),
     headline,
     raw_summary: cleanDesc.slice(0, 1500),
     published_at: new Date(rss.pubDate || Date.now()).toISOString(),
