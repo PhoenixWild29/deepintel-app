@@ -1,4 +1,4 @@
-// Vercel Cron endpoint. Triggered hourly per vercel.json.
+// Vercel Cron endpoint. Triggered every 4 hours per vercel.json (0 */4 * * *).
 // Manually triggerable: curl -H "Authorization: Bearer $CRON_SECRET" /api/cron/refresh-sources
 //
 // Response is NDJSON streaming (one JSON object per line):
