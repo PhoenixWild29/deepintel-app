@@ -111,6 +111,25 @@ A useful review:
 - Calls out things the build agent did well, briefly. Reinforces the pattern.
 - Stops at 400 words unless something genuinely complex needs explaining.
 
+## When sandbox limitations block a check
+
+Codex review sandboxes are not full developer environments. Three predictable verification gaps appear repeatedly — observed empirically across the Phase A reviews:
+
+1. **External URLs are unreachable.** github.com, Vercel deployment URLs, anything requiring authenticated network access. If a check needs an external HTTP request, expect it to fail in the sandbox.
+2. **Gitignored files don't exist.** `.env.local`, `.vercel/`, sometimes `node_modules/`. If a check requires `.env.local` to be present or asserts on its contents, expect it missing.
+3. **Git remote metadata may be absent.** A fresh sandbox clone often has no `origin` remote, so `git rev-parse origin/main` and "local in sync with remote" checks fail with no real defect.
+
+**Do not treat these as 🛑 blocking findings.** They are environment limitations, not project defects — the build agent has already verified the corresponding state in the development environment.
+
+The correct handling:
+
+- Mark the affected check `unverified — sandbox limitation` in your **Test verification** section.
+- Drop it into **⚠️ Non-blocking** only if no other evidence (PR description, commit history, session context) confirms the check passed externally.
+- If the build agent's PR or session transcript already shows the check passed, **omit the finding entirely** — don't pad reviews with sandbox artifacts.
+- State **Confidence: medium** instead of high when sandbox state truncated your evidence, and call out which checks were skipped.
+
+The reviewer's job is to add signal, not noise. A blocker that's only blocking because of your environment is noise.
+
 ## Things to NOT do
 
 - **Don't rubber-stamp.** If you've reviewed 3 PRs in a row with no findings, you're probably skimming. Slow down.
@@ -118,6 +137,7 @@ A useful review:
 - **Don't suggest features.** Stay in scope.
 - **Don't add bullet points where a sentence will do.**
 - **Don't quote >5 lines of code in a single finding.** Link to the file:line instead.
+- **Don't escalate sandbox-environment limitations to blocking findings.** See the section above.
 
 ## Files to read before your first review
 
