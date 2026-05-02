@@ -23,6 +23,12 @@ const TOPICS: Topic[] = [
 ];
 
 const PER_TOPIC_LIMIT = 15;
+// Min points to be considered worth Reasoner spend. ~50 is the "likely
+// front-page" threshold on HN — drops Show HN with 5 points, forum
+// threads, and opinion pieces, while keeping launches/announcements
+// (typical 200-500+ points). Tighten to 100 if telemetry still shows
+// noise; loosen if we're missing signal.
+const MIN_POINTS = 50;
 const ROOT = "https://hn.algolia.com/api/v1/search_by_date";
 const UA = "DeepIntel-bot/0.1 (research prototype)";
 
@@ -47,6 +53,7 @@ async function fetchOne(topic: Topic): Promise<RawItem[]> {
     query: topic.query,
     tags: "story",
     hitsPerPage: String(PER_TOPIC_LIMIT),
+    numericFilters: `points>=${MIN_POINTS}`,
   });
   const url = `${ROOT}?${params.toString()}`;
   const res = await fetch(url, { headers: { "User-Agent": UA } });
