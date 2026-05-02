@@ -40,7 +40,7 @@ DeepIntel is a working prototype of the per-person intelligence platform defined
 6. **Deploy to Vercel**
    - `vercel` (CLI) or push to GitHub + Vercel auto-deploy.
    - Add the env vars from `.env.local` to your Vercel project.
-   - Vercel Cron schedule is already in `vercel.json` — runs every hour automatically.
+   - Vercel Cron schedule is already in `vercel.json` — runs every 4 hours automatically.
 7. **(Optional) Custom domain**
    - In Vercel project → Domains → add `deepintel.yourdomain.com`.
 
@@ -51,7 +51,7 @@ See `SETUP.md` for the verbose walkthrough.
 - ✅ Multi-persona UI (Steve / Dave / Sarah / Jason) — lifted from the HTML prototype
 - ✅ Three live source agents (Google News, SEC EDGAR, Federal Register) — all free
 - ✅ Claude-powered reasoner: severity, action, persona-relevance scoring
-- ✅ Hourly Vercel Cron that refreshes feeds
+- ✅ Every-4-hour Vercel Cron that refreshes feeds (with NDJSON streaming + dedup + prompt caching)
 - ✅ Supabase storage for items + briefings + profiles
 - ✅ Personalized "My Briefing" per persona, shared "Team Feed", "Ask" search
 
