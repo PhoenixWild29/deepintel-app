@@ -154,7 +154,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
 
   useEffect(() => {
     setLoading(true);
-    fetch(`/api/briefing/${personaId}/today`)
+    fetch(`/api/briefing/${personaId}`)
       .then((r) => r.json())
       .then((j) => { setData(j); setLoading(false); })
       .catch(() => setLoading(false));
