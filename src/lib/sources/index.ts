@@ -4,6 +4,7 @@ import { fetchGoogleNews } from "./google-news";
 import { fetchSecEdgar } from "./sec-edgar";
 import { fetchFederalRegister } from "./federal-register";
 import { fetchReddit } from "./reddit";
+import { fetchHackerNews } from "./hackernews";
 import { fetchPrNewswire } from "./pr-newswire";
 import type { RawItem } from "@/types";
 
@@ -15,6 +16,7 @@ export const SOURCE_AGENTS: { name: string; fetch: () => Promise<RawItem[]> }[] 
   { name: "sec_edgar", fetch: fetchSecEdgar },
   { name: "federal_register", fetch: fetchFederalRegister },
   { name: "reddit", fetch: fetchReddit },
+  { name: "hackernews", fetch: fetchHackerNews },
   { name: "pr_newswire", fetch: fetchPrNewswire },
 ];
 
