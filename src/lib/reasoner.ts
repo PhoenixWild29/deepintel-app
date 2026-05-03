@@ -4,7 +4,12 @@
 import { getServiceClient } from "./supabase";
 import { scoreItem } from "./claude";
 import { embedMany } from "./embeddings";
-import type { RawItem } from "@/types";
+import { computeBriefingForPersona, utcDateString } from "./briefing-compute";
+import { generateMorningBrief, type BriefInputItem } from "./morning-brief";
+import type { RawItem, PersonaId } from "@/types";
+
+const PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
+const BRIEF_INPUT_ITEM_LIMIT = 12;
 
 export interface ReasonResult {
   inserted: number;
@@ -136,5 +141,81 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     result.inserted = scored.length;
   }
 
+  // After items land, regenerate the morning brief for each persona. This is
+  // best-effort: a failure on any one persona logs a warning and the cron
+  // run still returns successfully — briefings table just won't have
+  // today's row for that persona, and /api/briefing falls back to live
+  // computation.
+  try {
+    await regenerateMorningBriefs(supa);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(`[reasoner] morning-brief regenerate batch failed:`, msg);
+  }
+
   return result;
+}
+
+async function regenerateMorningBriefs(supa: ReturnType<typeof getServiceClient>): Promise<void> {
+  const today = utcDateString();
+  for (const personaId of PERSONAS) {
+    try {
+      const result = await computeBriefingForPersona(personaId);
+      if (!result) continue;
+      const { profile, computed } = result;
+
+      // Build the brief input from the top N priority items. The morning
+      // brief is a summary of the day's signal, not a render of every
+      // section — 12 items is plenty for a 3-5 sentence brief.
+      const briefItems: BriefInputItem[] = computed.ordered_items
+        .slice(0, BRIEF_INPUT_ITEM_LIMIT)
+        .map((it) => ({
+          severity: it.severity,
+          source_category: it.source_category,
+          headline: it.headline,
+          ai_summary: it.ai_summary,
+          action_for_them: (it.ai_actions as Record<string, string> | undefined)?.[personaId] ?? null,
+        }));
+
+      const brief = await generateMorningBrief(personaId, profile.name, profile.role, briefItems);
+
+      // Store the EXACT items the brief was written about, so the API
+      // renders cards from the same set — eliminates brief-vs-cards
+      // mismatch when items shift between cron runs.
+      const top_three_ids = computed.top_three.map((i) => i.id);
+      const section_ids: Record<string, string[]> = {};
+      for (const [k, v] of Object.entries(computed.sections)) {
+        section_ids[k] = v.map((i) => i.id);
+      }
+
+      const { error: upsertError } = await supa
+        .from("briefings")
+        .upsert(
+          {
+            user_id: personaId,
+            date: today,
+            top_three_ids,
+            section_ids,
+            morning_brief: brief.text,
+            generated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,date" }
+        );
+
+      if (upsertError) {
+        console.warn(`[morning-brief] persona=${personaId} upsert error: ${upsertError.message}`);
+        continue;
+      }
+
+      console.log(
+        `[morning-brief] persona=${personaId} items=${briefItems.length} ` +
+        `tokens_in=${brief.tokensIn} tokens_out=${brief.tokensOut} ` +
+        `cache_read=${brief.cacheReadTokens} cache_create=${brief.cacheCreateTokens} ` +
+        `duration_ms=${brief.durationMs} fallback=${brief.fallback}`
+      );
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(`[morning-brief] persona=${personaId} unexpected error:`, msg);
+    }
+  }
 }

@@ -26,7 +26,11 @@ export interface ScoredItem {
 // Static scoring guidance lives here (rubrics, examples, edge cases) so each
 // per-item user prompt stays short and only the dynamic fields vary per call —
 // that's what makes the cached prefix shareable across all ~30 calls in a run.
-const SYSTEM_PROMPT = `You are the DeepIntel Reasoner agent for SportsBiz Group Inc., a pre-Series-A sports-marketing analytics company building a portfolio of tools that measure, optimize, and price sponsorship spend across the sports landscape.
+//
+// Exported because the morning-brief generator (src/lib/morning-brief.ts)
+// reuses the same system prompt against the same analyst persona, so its
+// calls land at cache-read pricing alongside the per-item Reasoner calls.
+export const SYSTEM_PROMPT = `You are the DeepIntel Reasoner agent for SportsBiz Group Inc., a pre-Series-A sports-marketing analytics company building a portfolio of tools that measure, optimize, and price sponsorship spend across the sports landscape.
 
 Your job: take a raw news/data item from any of the source agents (Google News RSS, SEC EDGAR filings, Federal Register notices, Reddit posts) and score it for the SportsBiz team. Output STRICT JSON only — no prose, no markdown, no code fence.
 

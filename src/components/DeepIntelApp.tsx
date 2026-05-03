@@ -47,9 +47,11 @@ interface Item {
 interface BriefingResponse {
   user: { id: string; name: string; role: string };
   generated_at: string;
+  morning_brief: string | null;
   top_three: Item[];
   sections: Record<string, Item[]>;
   total_items: number;
+  source?: "stored" | "live";
 }
 
 function timeAgo(iso: string): string {
@@ -211,12 +213,20 @@ function MyBriefing({ personaId }: { personaId: string }) {
         <div className="absolute -right-16 -top-16 w-64 h-64 bg-accent-blue/10 rounded-full blur-3xl"></div>
         <div className="relative">
           <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">{new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
-          <h1 className="font-display text-4xl tracking-wide text-white mb-2">GOOD MORNING, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
-          <p className="text-stadium-text/80 leading-relaxed">
-            {data.total_items > 0
-              ? <>Your DeepIntel briefing is ready. <span className="text-accent-blue font-semibold">{data.top_three?.length || 0} top items</span> today, drawn from <span className="text-accent-blue font-semibold">{sectionKeys.length + 1} source streams</span>.</>
-              : "No new items above your threshold. We'll keep watching."}
-          </p>
+          <h1 className="font-display text-4xl tracking-wide text-white mb-3">GOOD MORNING, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
+          {data.morning_brief ? (
+            <div className="mt-2 pl-3 border-l-2 border-accent-blue">
+              <p className="text-stadium-text leading-relaxed italic">{data.morning_brief}</p>
+            </div>
+          ) : data.total_items > 0 ? (
+            <p className="text-stadium-text/80 leading-relaxed">
+              Your DeepIntel briefing is ready. <span className="text-accent-blue font-semibold">{data.top_three?.length || 0} top items</span> today, drawn from <span className="text-accent-blue font-semibold">{sectionKeys.length + 1} source streams</span>.
+            </p>
+          ) : (
+            <p className="text-stadium-text/80 leading-relaxed">
+              No new items above your threshold. We&apos;ll keep watching.
+            </p>
+          )}
         </div>
       </div>
 
