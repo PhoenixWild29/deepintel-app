@@ -310,11 +310,16 @@ function Search() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Item[]>([]);
   const [loading, setLoading] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+  const [mode, setMode] = useState<string>("");
 
+  // Search runs on explicit submit (Enter / button / suggestion click) — NOT
+  // on every keystroke. Reason: each search hits OpenAI's embeddings API,
+  // and per-keystroke calls would be wasteful + slow + costly.
   const run = async (query: string) => {
-    setQ(query);
-    if (!query.trim()) { setResults([]); return; }
+    if (!query.trim()) { setResults([]); setHasSearched(false); return; }
     setLoading(true);
+    setHasSearched(true);
     try {
       const res = await fetch("/api/search", {
         method: "POST",
@@ -323,34 +328,56 @@ function Search() {
       });
       const j = await res.json();
       setResults(j.items || []);
+      setMode(j.mode || "");
     } finally { setLoading(false); }
   };
 
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    run(q);
+  };
+
+  const onSuggestion = (s: string) => {
+    setQ(s);
+    run(s);
+  };
+
   const suggestions = [
-    "Wells Fargo",
-    "PGA",
-    "NIL",
-    "FTC",
-    "competitor",
-    "earnings",
+    "competitor moves in AI",
+    "anchor sponsor at risk",
+    "PGA TOUR sponsorship news",
+    "Wells Fargo earnings",
+    "NIL ruling",
+    "agent framework launch",
   ];
 
   return (
     <div className="space-y-4">
       <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-6">
         <h1 className="font-display text-3xl tracking-wide text-white mb-1">ASK DEEPINTEL</h1>
-        <p className="text-sm text-stadium-text/70 mb-4">Search across every source agent. v0.1: keyword-based. Semantic search coming in v0.2.</p>
-        <div className="relative">
-          <input type="text" value={q} onChange={(e) => run(e.target.value)}
+        <p className="text-sm text-stadium-text/70 mb-4">Semantic search across every source agent. Type a phrase, hit Enter — results match by meaning, not keyword.</p>
+        <form onSubmit={onSubmit} className="relative">
+          <input
+            type="text"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
             placeholder="Ask anything about your accounts, the market, or your watchlist…"
-            className="w-full px-4 py-3 text-base bg-stadium-bg border border-stadium-border rounded-xl text-white placeholder:text-stadium-muted focus:outline-none focus:ring-2 focus:ring-accent-blue/60 focus:border-accent-blue/60 transition-all" />
-        </div>
-        {!q && (
+            className="w-full px-4 py-3 pr-24 text-base bg-stadium-bg border border-stadium-border rounded-xl text-white placeholder:text-stadium-muted focus:outline-none focus:ring-2 focus:ring-accent-blue/60 focus:border-accent-blue/60 transition-all"
+          />
+          <button
+            type="submit"
+            disabled={!q.trim() || loading}
+            className="absolute right-2 top-1/2 -translate-y-1/2 px-3 py-1.5 bg-accent-blue text-stadium-bg rounded-lg font-display tracking-widest text-xs hover:bg-cyan-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {loading ? "…" : "SEARCH"}
+          </button>
+        </form>
+        {!hasSearched && (
           <div className="mt-4">
             <div className="text-[10px] font-display tracking-widest text-stadium-muted mb-2">TRY</div>
             <div className="flex flex-wrap gap-2">
               {suggestions.map((s) => (
-                <button key={s} onClick={() => run(s)}
+                <button key={s} onClick={() => onSuggestion(s)}
                   className="text-xs px-3 py-1.5 rounded-full border border-stadium-border bg-stadium-bg text-stadium-text hover:border-accent-blue/50 hover:text-accent-blue transition-colors">
                   {s}
                 </button>
@@ -359,10 +386,13 @@ function Search() {
           </div>
         )}
       </div>
-      {q && (loading
+      {hasSearched && (loading
         ? <div className="text-center py-12 text-stadium-muted">Searching…</div>
         : <div className="space-y-3">
-            <div className="text-[10px] font-display tracking-widest text-accent-blue mb-1">{results.length} {results.length === 1 ? "RESULT" : "RESULTS"}</div>
+            <div className="flex items-center justify-between mb-1">
+              <div className="text-[10px] font-display tracking-widest text-accent-blue">{results.length} {results.length === 1 ? "RESULT" : "RESULTS"}</div>
+              {mode && <div className="text-[10px] uppercase tracking-wider text-stadium-muted">{mode === "semantic" ? "Semantic" : "Keyword fallback"}</div>}
+            </div>
             {results.map((it) => <ItemCard key={it.id} item={it} compact={true} />)}
             {results.length === 0 && <div className="text-center py-12 text-stadium-muted">No matches.</div>}
           </div>)}
