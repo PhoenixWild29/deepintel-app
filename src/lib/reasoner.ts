@@ -3,6 +3,7 @@
 
 import { getServiceClient } from "./supabase";
 import { scoreItem } from "./claude";
+import { embedMany } from "./embeddings";
 import type { RawItem } from "@/types";
 
 export interface ReasonResult {
@@ -69,6 +70,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     tags: string[];
     published_at: string;
     reasoned_at: string;
+    embedding?: number[] | null;
   };
   const scored: ScoredRow[] = [];
 
@@ -109,6 +111,16 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
   }
 
   if (scored.length === 0) return result;
+
+  // Generate embeddings for the scored items (best-effort — if it fails
+  // the items still get inserted with NULL embedding, and a separate
+  // /api/admin/backfill-embeddings sweep can fill them in later).
+  // One batched OpenAI call for all scored items in this run.
+  const embeddingInputs = scored.map((s) => `${s.headline}\n\n${s.ai_summary}`);
+  const embeddings = await embedMany(embeddingInputs);
+  scored.forEach((s, i) => {
+    s.embedding = embeddings[i] ?? null;
+  });
 
   // Bulk upsert with ignoreDuplicates so a single conflicting external_id
   // can't atomically nuke the whole batch (defense in depth — the dedup
