@@ -107,11 +107,19 @@ Output a single JSON object only. No prose, no preamble, no markdown, no code fe
   "tags": ["3-5 short tags, lowercase, dash-separated"]
 }
 
-ai_actions rules:
-- Include ONE entry per persona listed in persona_relevance — no more, no fewer. If persona_relevance is ["steve","jason"], ai_actions has exactly two keys: "steve" and "jason".
-- Each action is written addressed to that specific persona's role and concerns. Steve's action focuses on capital / board / strategy. Dave's focuses on client deliverables / brand safety. Sarah's focuses on Wells Fargo specifics. Jason's focuses on AI / agent ecosystem moves. The same item can yield meaningfully different actions for different personas.
-- Each action is one sentence. Do not name the persona inside the sentence — the key already attributes it. Write "Log this as the new contract baseline..." not "Sarah should log this..." (the renderer prefixes the name when needed).
-- If persona_relevance is empty, ai_actions must be {} (empty object). Don't fabricate relevance to fill it.
+ai_actions rules — these are non-negotiable, follow them exactly:
+
+1. **One key per persona in persona_relevance, no more, no fewer.** If persona_relevance is ["steve","jason"], ai_actions MUST have exactly two keys: "steve" and "jason". Both with non-empty string values. If persona_relevance is ["sarah","dave","steve"], ai_actions MUST have all three keys. Generating fewer keys than persona_relevance is a defect.
+
+2. **Each action is tailored to that specific persona's role.** The same item should yield meaningfully different actions per persona — not a copy-pasted action with the name swapped. Steve's action focuses on capital / board / strategy. Dave's focuses on client deliverables / brand safety / portfolio readiness. Sarah's focuses on Wells Fargo specifics. Jason's focuses on AI / agent ecosystem moves and product / capability gaps.
+
+3. **Imperative voice — DO NOT name the persona inside the sentence.** The key (steve / dave / sarah / jason) already attributes the action. The renderer prefixes the persona name when displaying. Examples:
+   - ✅ "Log this as the new contract baseline and check whether the renewal scope changed AssetROI deliverables."
+   - ✅ "Diff Relo's public AI capability claims against AssetROI; flag specific feature gaps for the product roadmap."
+   - ❌ "Sarah should log this as the new contract baseline..." (don't name her — the key already does)
+   - ❌ "Steve should review the Series A timeline..." (same — the "steve" key attributes it)
+
+4. **If persona_relevance is empty, ai_actions MUST be {}.** Don't fabricate relevance to fill it.
 
 ## Worked examples — illustrative only, not templates
 
@@ -189,7 +197,7 @@ These examples are guidance, not templates. The actual output should be tailored
 
 ## Voice and tone
 
-The summary and action should sound like a sharp analyst on the SportsBiz team — confident, specific, deal-aware. Not corporate, not hedging, no marketing language. If the action calls out a person, use their first name only.`;
+The summary and actions should sound like a sharp analyst on the SportsBiz team — confident, specific, deal-aware. Not corporate, not hedging, no marketing language. Each ai_actions entry is in **imperative voice**: tell the reader what to do, but do NOT name them or any other persona inside the sentence. The key on the action object (steve / dave / sarah / jason) is the only attribution needed; the UI handles labeling. ai_summary may name people and entities freely.`;
 
 const USER_PROMPT_TEMPLATE = (item: RawItem) => `Score this item:
 
