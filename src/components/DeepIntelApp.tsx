@@ -3,30 +3,30 @@
 import { useEffect, useState } from "react";
 
 const PERSONAS = [
-  { id: "steve",  name: "Steve Feuerstein",  role: "Founder / CEO",                   initials: "SF", color: "bg-indigo-700" },
-  { id: "dave",   name: "Dave Whorton",      role: "CMO / Founding Partner",          initials: "DW", color: "bg-emerald-700" },
-  { id: "sarah",  name: "Sarah Chen",        role: "Account Manager — Wells Fargo",   initials: "SC", color: "bg-amber-600" },
-  { id: "jason",  name: "Jason Sroka",       role: "Chief AI Officer",                initials: "JS", color: "bg-rose-600" },
+  { id: "steve",  name: "Steve Feuerstein",  role: "Founder / CEO",                   initials: "SF", color: "bg-gradient-to-br from-indigo-500 to-violet-600" },
+  { id: "dave",   name: "Dave Whorton",      role: "CMO / Founding Partner",          initials: "DW", color: "bg-gradient-to-br from-emerald-500 to-teal-600" },
+  { id: "sarah",  name: "Sarah Chen",        role: "Account Manager — Wells Fargo",   initials: "SC", color: "bg-gradient-to-br from-amber-500 to-orange-500" },
+  { id: "jason",  name: "Jason Sroka",       role: "Chief AI Officer",                initials: "JS", color: "bg-gradient-to-br from-rose-500 to-pink-600" },
 ];
 
-const SOURCES: Record<string, { label: string; color: string; chip: string }> = {
-  capital:    { label: "Capital / M&A",       color: "bg-slate-700",   chip: "bg-slate-100 text-slate-800 border-slate-300" },
-  client:     { label: "Client News",         color: "bg-indigo-700",  chip: "bg-indigo-50 text-indigo-800 border-indigo-200" },
-  deals:      { label: "Sponsorship Deals",   color: "bg-amber-600",   chip: "bg-amber-50 text-amber-900 border-amber-200" },
-  competitor: { label: "Competitor Intel",    color: "bg-rose-700",    chip: "bg-rose-50 text-rose-800 border-rose-200" },
-  property:   { label: "Property / League",   color: "bg-teal-700",    chip: "bg-teal-50 text-teal-800 border-teal-200" },
-  athlete:    { label: "NIL / Athletes",      color: "bg-purple-700",  chip: "bg-purple-50 text-purple-800 border-purple-200" },
-  regulatory: { label: "Regulatory",          color: "bg-orange-700",  chip: "bg-orange-50 text-orange-900 border-orange-200" },
-  safety:     { label: "Brand Safety",        color: "bg-red-700",     chip: "bg-red-50 text-red-800 border-red-200" },
-  internal:   { label: "Internal Signal",     color: "bg-emerald-700", chip: "bg-emerald-50 text-emerald-800 border-emerald-200" },
-  news:       { label: "Sports News",         color: "bg-sky-700",     chip: "bg-sky-50 text-sky-800 border-sky-200" },
+const SOURCES: Record<string, { label: string; dot: string; chip: string }> = {
+  capital:    { label: "CAPITAL / M&A",       dot: "bg-violet-400",   chip: "bg-violet-500/10 text-violet-300 border-violet-500/30" },
+  client:     { label: "CLIENT NEWS",         dot: "bg-cyan-400",     chip: "bg-cyan-500/10 text-cyan-300 border-cyan-500/30" },
+  deals:      { label: "SPONSORSHIP DEALS",   dot: "bg-amber-400",    chip: "bg-amber-500/10 text-amber-300 border-amber-500/30" },
+  competitor: { label: "COMPETITOR INTEL",    dot: "bg-rose-400",     chip: "bg-rose-500/10 text-rose-300 border-rose-500/30" },
+  property:   { label: "PROPERTY / LEAGUE",   dot: "bg-teal-400",     chip: "bg-teal-500/10 text-teal-300 border-teal-500/30" },
+  athlete:    { label: "NIL / ATHLETES",      dot: "bg-fuchsia-400",  chip: "bg-fuchsia-500/10 text-fuchsia-300 border-fuchsia-500/30" },
+  regulatory: { label: "REGULATORY",          dot: "bg-orange-400",   chip: "bg-orange-500/10 text-orange-300 border-orange-500/30" },
+  safety:     { label: "BRAND SAFETY",        dot: "bg-red-400",      chip: "bg-red-500/10 text-red-300 border-red-500/30" },
+  internal:   { label: "INTERNAL SIGNAL",     dot: "bg-emerald-400",  chip: "bg-emerald-500/10 text-emerald-300 border-emerald-500/30" },
+  news:       { label: "SPORTS NEWS",         dot: "bg-sky-400",      chip: "bg-sky-500/10 text-sky-300 border-sky-500/30" },
 };
 
-const SEVERITY: Record<string, { label: string; dot: string; ring: string }> = {
-  critical: { label: "Critical", dot: "bg-red-500",     ring: "ring-red-300" },
-  high:     { label: "High",     dot: "bg-orange-500",  ring: "ring-orange-300" },
-  medium:   { label: "Medium",   dot: "bg-amber-500",   ring: "ring-amber-300" },
-  low:      { label: "Low",      dot: "bg-emerald-500", ring: "ring-emerald-300" },
+const SEVERITY: Record<string, { label: string; dot: string; ring: string; glow: string; pulse: boolean }> = {
+  critical: { label: "CRITICAL", dot: "bg-red-500",     ring: "ring-red-500/40",    glow: "shadow-critical", pulse: true  },
+  high:     { label: "HIGH",     dot: "bg-amber-400",   ring: "ring-amber-400/40",  glow: "shadow-high",     pulse: false },
+  medium:   { label: "MEDIUM",   dot: "bg-cyan-400",    ring: "ring-cyan-400/40",   glow: "",                pulse: false },
+  low:      { label: "LOW",      dot: "bg-slate-400",   ring: "ring-slate-400/30",  glow: "",                pulse: false },
 };
 
 interface Item {
@@ -65,18 +65,18 @@ function timeAgo(iso: string): string {
 function SourceBadge({ source }: { source: string }) {
   const s = SOURCES[source] || SOURCES.news;
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${s.chip}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${s.color} mr-1.5`}></span>
+    <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border ${s.chip}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${s.dot} mr-1.5`}></span>
       {s.label}
     </span>
   );
 }
 
-function SeverityDot({ sev }: { sev: string }) {
+function SeverityBadge({ sev }: { sev: string }) {
   const s = SEVERITY[sev] || SEVERITY.low;
   return (
-    <span className="inline-flex items-center text-xs font-medium text-slate-600">
-      <span className={`w-2 h-2 rounded-full ${s.dot} mr-1.5 ring-2 ${s.ring}`}></span>
+    <span className="inline-flex items-center text-[10px] font-bold tracking-wider text-stadium-muted">
+      <span className={`w-2 h-2 rounded-full ${s.dot} mr-1.5 ring-2 ${s.ring} ${s.pulse ? "animate-pulse" : ""}`}></span>
       {s.label}
     </span>
   );
@@ -97,48 +97,49 @@ function ItemCard({ item, compact = false, onFeedback, viewerPersona }: { item: 
   const displayAction = displayPersonaId ? actions[displayPersonaId] : "";
   const showAttributionLabel = displayPersonaId && (!viewerPersona || displayPersonaId !== viewerPersona);
   const attributionName = displayPersonaId ? PERSONAS.find((p) => p.id === displayPersonaId)?.name.split(" ")[0] : null;
+  const sevSpec = SEVERITY[item.severity] || SEVERITY.low;
   return (
-    <div className={`bg-white border border-slate-200 rounded-xl p-4 hover:shadow-md transition-shadow ${item.severity === "critical" ? "ring-1 ring-red-200" : ""}`}>
+    <div className={`bg-stadium-panel border border-stadium-border rounded-xl p-4 hover:bg-stadium-panelHover hover:border-accent-blue/40 transition-all ${item.severity === "critical" ? `ring-1 ring-red-500/40 ${sevSpec.glow}` : ""}`}>
       <div className="flex items-center gap-2 flex-wrap mb-2">
         <SourceBadge source={item.source_category} />
-        <SeverityDot sev={item.severity} />
-        <span className="text-xs text-slate-400">·</span>
-        <span className="text-xs text-slate-500">{timeAgo(item.published_at)}</span>
-        <span className="text-xs text-slate-400">·</span>
-        <span className="text-xs text-slate-500">{item.source_name}</span>
+        <SeverityBadge sev={item.severity} />
+        <span className="text-xs text-stadium-muted">·</span>
+        <span className="text-xs text-stadium-muted font-mono">{timeAgo(item.published_at)}</span>
+        <span className="text-xs text-stadium-muted">·</span>
+        <span className="text-xs text-stadium-muted">{item.source_name}</span>
       </div>
-      <h3 className="font-semibold text-slate-900 leading-snug mb-1.5">
+      <h3 className="font-semibold text-white leading-snug mb-1.5">
         {item.url ? (
-          <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:underline">{item.headline}</a>
+          <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:text-accent-blue transition-colors">{item.headline}</a>
         ) : item.headline}
       </h3>
-      <p className="text-sm text-slate-600 leading-relaxed mb-2">{item.ai_summary}</p>
+      <p className="text-sm text-stadium-text/80 leading-relaxed mb-2">{item.ai_summary}</p>
       {(expanded || !compact) && displayAction && (
-        <div className="mt-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
-          <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">
-            {showAttributionLabel && attributionName ? `Recommended action for ${attributionName}` : "Recommended action"}
+        <div className="mt-3 bg-stadium-bg/60 border-l-2 border-accent-blue rounded-r-lg p-3">
+          <div className="text-[10px] font-display tracking-widest text-accent-blue mb-1">
+            {showAttributionLabel && attributionName ? `RECOMMENDED ACTION — ${attributionName.toUpperCase()}` : "RECOMMENDED ACTION"}
           </div>
-          <div className="text-sm text-slate-800">{displayAction}</div>
+          <div className="text-sm text-white">{displayAction}</div>
         </div>
       )}
-      <div className="flex items-center gap-2 mt-3 flex-wrap">
+      <div className="flex items-center gap-1.5 mt-3 flex-wrap">
         {(item.tags || []).slice(0, 5).map((t) => (
-          <span key={t} className="text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded">#{t}</span>
+          <span key={t} className="text-[10px] text-stadium-muted bg-stadium-bg/60 border border-stadium-border px-2 py-0.5 rounded font-mono">#{t}</span>
         ))}
       </div>
-      <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100">
-        <div className="text-xs text-slate-500">
-          For: {(item.persona_relevance || []).map((p) => PERSONAS.find((x) => x.id === p)?.name.split(" ")[0]).filter(Boolean).join(", ") || "team"}
+      <div className="flex items-center justify-between mt-3 pt-3 border-t border-stadium-border">
+        <div className="text-[10px] uppercase tracking-wider text-stadium-muted">
+          For: <span className="text-stadium-text">{(item.persona_relevance || []).map((p) => PERSONAS.find((x) => x.id === p)?.name.split(" ")[0]).filter(Boolean).join(" · ") || "team"}</span>
         </div>
         <div className="flex items-center gap-1">
           {compact && (
-            <button onClick={() => setExpanded(!expanded)} className="text-xs px-2 py-1 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded">
+            <button onClick={() => setExpanded(!expanded)} className="text-[10px] uppercase tracking-wider px-2 py-1 text-stadium-muted hover:text-accent-blue hover:bg-stadium-bg rounded transition-colors">
               {expanded ? "Hide action" : "Show action"}
             </button>
           )}
-          <button onClick={() => onFeedback?.("thumbs_up")} className="text-xs px-2 py-1 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded">👍</button>
-          <button onClick={() => onFeedback?.("thumbs_down")} className="text-xs px-2 py-1 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded">👎</button>
-          <button onClick={() => onFeedback?.("save")} className="text-xs px-2 py-1 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded">Save</button>
+          <button onClick={() => onFeedback?.("thumbs_up")} className="text-xs px-2 py-1 text-stadium-muted hover:text-emerald-400 hover:bg-stadium-bg rounded transition-colors">👍</button>
+          <button onClick={() => onFeedback?.("thumbs_down")} className="text-xs px-2 py-1 text-stadium-muted hover:text-red-400 hover:bg-stadium-bg rounded transition-colors">👎</button>
+          <button onClick={() => onFeedback?.("save")} className="text-[10px] uppercase tracking-wider px-2 py-1 text-stadium-muted hover:text-accent-blue hover:bg-stadium-bg rounded transition-colors">Save</button>
         </div>
       </div>
     </div>
@@ -148,14 +149,14 @@ function ItemCard({ item, compact = false, onFeedback, viewerPersona }: { item: 
 function PersonaSwitcher({ personaId, setPersonaId }: { personaId: string; setPersonaId: (s: string) => void }) {
   return (
     <div className="flex items-center gap-2 flex-wrap">
-      <span className="text-xs uppercase tracking-wider text-slate-400 mr-1">Viewing as</span>
+      <span className="text-[10px] font-display tracking-widest text-stadium-muted mr-1">VIEWING AS</span>
       {PERSONAS.map((p) => (
         <button key={p.id} onClick={() => setPersonaId(p.id)}
-          className={`flex items-center space-x-2 px-3 py-1.5 rounded-lg transition-all ${personaId === p.id ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200" : "text-slate-300 hover:text-white hover:bg-slate-800"}`}>
-          <span className={`w-7 h-7 rounded-full ${p.color} text-white text-xs font-bold flex items-center justify-center`}>{p.initials}</span>
+          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all ${personaId === p.id ? "bg-stadium-panel ring-1 ring-accent-blue/60 shadow-[0_0_12px_rgba(0,180,216,0.25)]" : "hover:bg-stadium-panel/50"}`}>
+          <span className={`w-7 h-7 rounded-full ${p.color} text-white text-xs font-bold flex items-center justify-center shadow-sm`}>{p.initials}</span>
           <div className="text-left">
-            <div className="text-xs font-semibold leading-tight">{p.name.split(" ")[0]}</div>
-            <div className={`text-[10px] leading-tight ${personaId === p.id ? "text-slate-500" : "text-slate-400"}`}>{p.role.split(" / ")[0].split(" — ")[0]}</div>
+            <div className={`text-xs font-semibold leading-tight ${personaId === p.id ? "text-white" : "text-stadium-text"}`}>{p.name.split(" ")[0]}</div>
+            <div className="text-[9px] uppercase tracking-wider leading-tight text-stadium-muted">{p.role.split(" / ")[0].split(" — ")[0]}</div>
           </div>
         </button>
       ))}
@@ -183,8 +184,8 @@ function MyBriefing({ personaId }: { personaId: string }) {
     }).catch(() => {});
   };
 
-  if (loading) return <div className="text-center py-12 text-slate-500">Loading briefing…</div>;
-  if (!data || !data.user) return <div className="text-center py-12 text-slate-500">No briefing yet. Run the cron to fetch sources.</div>;
+  if (loading) return <div className="text-center py-12 text-stadium-muted">Loading briefing…</div>;
+  if (!data || !data.user) return <div className="text-center py-12 text-stadium-muted">No briefing yet. Run the cron to fetch sources.</div>;
 
   const sectionKeys = Object.keys(data.sections || {}).sort(
     (a, b) => Object.keys(SOURCES).indexOf(a) - Object.keys(SOURCES).indexOf(b)
@@ -192,19 +193,26 @@ function MyBriefing({ personaId }: { personaId: string }) {
 
   return (
     <div className="space-y-8">
-      <div className="bg-gradient-to-br from-indigo-700 to-indigo-900 text-white rounded-2xl p-6 shadow-lg">
-        <div className="text-sm font-medium text-indigo-200 mb-1">{new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric" })}</div>
-        <h1 className="text-2xl font-bold mb-1">Good morning, {data.user.name.split(" ")[0]}.</h1>
-        <p className="text-indigo-200 leading-relaxed">
-          {data.total_items > 0
-            ? `Your DeepIntel briefing is ready. ${data.top_three?.length || 0} top items today, drawn from ${sectionKeys.length + 1} source streams.`
-            : "No new items above your threshold. We'll keep watching."}
-        </p>
+      <div className="relative bg-gradient-to-br from-stadium-panel via-stadium-bg to-stadium-bg border border-accent-blue/30 rounded-2xl p-6 overflow-hidden">
+        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent-blue to-transparent"></div>
+        <div className="absolute -right-16 -top-16 w-64 h-64 bg-accent-blue/10 rounded-full blur-3xl"></div>
+        <div className="relative">
+          <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">{new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
+          <h1 className="font-display text-4xl tracking-wide text-white mb-2">GOOD MORNING, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
+          <p className="text-stadium-text/80 leading-relaxed">
+            {data.total_items > 0
+              ? <>Your DeepIntel briefing is ready. <span className="text-accent-blue font-semibold">{data.top_three?.length || 0} top items</span> today, drawn from <span className="text-accent-blue font-semibold">{sectionKeys.length + 1} source streams</span>.</>
+              : "No new items above your threshold. We'll keep watching."}
+          </p>
+        </div>
       </div>
 
       {(data.top_three || []).length > 0 && (
         <div>
-          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">Top to act on today</h2>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-1 h-6 bg-accent-gold rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">TOP TO ACT ON TODAY</h2>
+          </div>
           <div className="space-y-3">
             {data.top_three.map((it: Item) => (
               <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} onFeedback={(a) => sendFeedback(it.id, a)} />
@@ -215,9 +223,12 @@ function MyBriefing({ personaId }: { personaId: string }) {
 
       {sectionKeys.map((k) => (
         <div key={k}>
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500">{SOURCES[k]?.label || k}</h2>
-            <span className="text-xs text-slate-400">{data.sections[k].length} items</span>
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className={`w-1 h-6 ${SOURCES[k]?.dot || "bg-sky-400"} rounded-full`}></div>
+              <h2 className="font-display text-lg tracking-widest text-white">{SOURCES[k]?.label || k.toUpperCase()}</h2>
+            </div>
+            <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">{data.sections[k].length} items</span>
           </div>
           <div className="space-y-3">
             {data.sections[k].map((it: Item) => (
@@ -247,36 +258,36 @@ function TeamFeed() {
 
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-        <div className="flex items-start justify-between mb-3">
+      <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-5">
+        <div className="flex items-start justify-between mb-4 gap-4 flex-wrap">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 mb-1">Team Intel Feed</h1>
-            <p className="text-sm text-slate-600">Every signal across SportsBiz, in one place. {items.length} items in the last 72 hours.</p>
+            <h1 className="font-display text-3xl tracking-wide text-white mb-1">TEAM INTEL FEED</h1>
+            <p className="text-sm text-stadium-text/70">Every signal across SportsBiz, in one place. <span className="text-accent-blue font-semibold">{items.length} items</span> in the last 72 hours.</p>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-500">Sort:</span>
-            <select value={sort} onChange={(e) => setSort(e.target.value)} className="text-xs border border-slate-300 rounded px-2 py-1 bg-white">
+            <span className="text-[10px] uppercase tracking-wider text-stadium-muted">Sort:</span>
+            <select value={sort} onChange={(e) => setSort(e.target.value)} className="text-xs border border-stadium-border rounded px-2 py-1 bg-stadium-bg text-stadium-text focus:outline-none focus:ring-1 focus:ring-accent-blue">
               <option value="severity">Highest severity</option>
               <option value="recent">Most recent</option>
             </select>
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-100">
+        <div className="flex items-center gap-2 flex-wrap pt-3 border-t border-stadium-border">
           <button onClick={() => setFilter("all")}
-            className={`text-xs px-3 py-1.5 rounded-full border transition-all ${filter === "all" ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-300 hover:border-slate-400"}`}>
+            className={`text-[10px] uppercase tracking-wider font-semibold px-3 py-1.5 rounded-full border transition-all ${filter === "all" ? "bg-accent-blue text-stadium-bg border-accent-blue shadow-[0_0_12px_rgba(0,180,216,0.4)]" : "bg-stadium-bg text-stadium-muted border-stadium-border hover:border-accent-blue/50 hover:text-accent-blue"}`}>
             All sources
           </button>
           {Object.entries(SOURCES).map(([k, v]) => (
             <button key={k} onClick={() => setFilter(k)}
-              className={`inline-flex items-center text-xs px-3 py-1.5 rounded-full border transition-all ${filter === k ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-300 hover:border-slate-400"}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${v.color} mr-1.5`}></span>
+              className={`inline-flex items-center text-[10px] uppercase tracking-wider font-semibold px-3 py-1.5 rounded-full border transition-all ${filter === k ? "bg-accent-blue text-stadium-bg border-accent-blue shadow-[0_0_12px_rgba(0,180,216,0.4)]" : "bg-stadium-bg text-stadium-muted border-stadium-border hover:border-accent-blue/50 hover:text-accent-blue"}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${v.dot} mr-1.5`}></span>
               {v.label}
             </button>
           ))}
         </div>
       </div>
-      {loading ? <div className="text-center py-12 text-slate-500">Loading feed…</div>
-        : items.length === 0 ? <div className="text-center py-12 text-slate-500">No items match. Try a different filter, or run the cron to fetch sources.</div>
+      {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
+        : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter, or run the cron to fetch sources.</div>
         : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} />)}</div>}
     </div>
   );
@@ -313,21 +324,21 @@ function Search() {
 
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
-        <h1 className="text-2xl font-bold text-slate-900 mb-1">Ask DeepIntel</h1>
-        <p className="text-sm text-slate-600 mb-4">Search across every source agent. v0.1: keyword-based. Semantic search coming in v0.2.</p>
+      <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-6">
+        <h1 className="font-display text-3xl tracking-wide text-white mb-1">ASK DEEPINTEL</h1>
+        <p className="text-sm text-stadium-text/70 mb-4">Search across every source agent. v0.1: keyword-based. Semantic search coming in v0.2.</p>
         <div className="relative">
           <input type="text" value={q} onChange={(e) => run(e.target.value)}
             placeholder="Ask anything about your accounts, the market, or your watchlist…"
-            className="w-full px-4 py-3 text-base border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500" />
+            className="w-full px-4 py-3 text-base bg-stadium-bg border border-stadium-border rounded-xl text-white placeholder:text-stadium-muted focus:outline-none focus:ring-2 focus:ring-accent-blue/60 focus:border-accent-blue/60 transition-all" />
         </div>
         {!q && (
           <div className="mt-4">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Try</div>
+            <div className="text-[10px] font-display tracking-widest text-stadium-muted mb-2">TRY</div>
             <div className="flex flex-wrap gap-2">
               {suggestions.map((s) => (
                 <button key={s} onClick={() => run(s)}
-                  className="text-xs px-3 py-1.5 rounded-full border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100">
+                  className="text-xs px-3 py-1.5 rounded-full border border-stadium-border bg-stadium-bg text-stadium-text hover:border-accent-blue/50 hover:text-accent-blue transition-colors">
                   {s}
                 </button>
               ))}
@@ -336,11 +347,11 @@ function Search() {
         )}
       </div>
       {q && (loading
-        ? <div className="text-center py-12 text-slate-500">Searching…</div>
+        ? <div className="text-center py-12 text-stadium-muted">Searching…</div>
         : <div className="space-y-3">
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">{results.length} {results.length === 1 ? "result" : "results"}</div>
+            <div className="text-[10px] font-display tracking-widest text-accent-blue mb-1">{results.length} {results.length === 1 ? "RESULT" : "RESULTS"}</div>
             {results.map((it) => <ItemCard key={it.id} item={it} compact={true} />)}
-            {results.length === 0 && <div className="text-center py-12 text-slate-500">No matches.</div>}
+            {results.length === 0 && <div className="text-center py-12 text-stadium-muted">No matches.</div>}
           </div>)}
     </div>
   );
@@ -351,28 +362,30 @@ export default function DeepIntelApp() {
   const [view, setView] = useState("briefing");
 
   const VIEWS = [
-    { id: "briefing", label: "My Briefing" },
-    { id: "feed",     label: "Team Feed" },
-    { id: "search",   label: "Ask" },
+    { id: "briefing", label: "MY BRIEFING" },
+    { id: "feed",     label: "TEAM FEED" },
+    { id: "search",   label: "ASK" },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-slate-900 text-white sticky top-0 z-10 shadow-lg">
+    <div className="min-h-screen">
+      <header className="bg-stadium-bg/95 backdrop-blur-sm border-b border-stadium-border sticky top-0 z-10">
+        <div className="absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-accent-blue/60 to-transparent"></div>
         <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-8">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-indigo-500 to-indigo-700 flex items-center justify-center font-bold text-sm">DI</div>
+              <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-accent-blue to-cyan-500 flex items-center justify-center font-display text-base text-stadium-bg shadow-[0_0_16px_rgba(0,180,216,0.4)]">DI</div>
               <div>
-                <div className="font-bold text-lg leading-tight">DeepIntel</div>
-                <div className="text-[10px] text-slate-400 leading-tight">SportsBiz · v0.1</div>
+                <div className="font-display text-xl tracking-wider text-white leading-tight">DEEPINTEL</div>
+                <div className="text-[9px] uppercase tracking-widest text-accent-gold leading-tight">SportsBiz · v0.1</div>
               </div>
             </div>
             <nav className="flex items-center gap-1">
               {VIEWS.map((v) => (
                 <button key={v.id} onClick={() => setView(v.id)}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${view === v.id ? "bg-white text-slate-900" : "text-slate-300 hover:bg-slate-800"}`}>
+                  className={`relative px-3 py-1.5 rounded-lg font-display tracking-widest text-sm transition-colors ${view === v.id ? "text-white" : "text-stadium-muted hover:text-stadium-text"}`}>
                   {v.label}
+                  {view === v.id && <span className="absolute -bottom-3 left-3 right-3 h-0.5 bg-accent-blue rounded-full shadow-[0_0_8px_rgba(0,180,216,0.6)]"></span>}
                 </button>
               ))}
             </nav>
@@ -387,7 +400,7 @@ export default function DeepIntelApp() {
         {view === "search"   && <Search />}
       </main>
 
-      <footer className="max-w-7xl mx-auto px-6 py-8 text-center text-xs text-slate-400">
+      <footer className="max-w-7xl mx-auto px-6 py-8 text-center text-[10px] uppercase tracking-widest text-stadium-muted">
         DeepIntel v0.1 · Free public data sources · Reasoning by Claude · Built on the Block Goose + MCP architecture
       </footer>
     </div>
