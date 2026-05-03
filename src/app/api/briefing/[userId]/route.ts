@@ -2,8 +2,10 @@
 // Returns the personalized briefing for one persona for the current day.
 
 import { NextRequest, NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { getServiceClient } from "@/lib/supabase";
 import { SEVERITY_RANK, type Item } from "@/types";
+import { SESSION_COOKIE, isDemoUserId } from "@/lib/auth-demo";
 
 type ScoredItem = Item & { _score: number };
 
@@ -14,7 +16,19 @@ export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ userId: string }> }
 ) {
-  const { userId } = await params;
+  const { userId: urlUserId } = await params;
+  // Demo gate: trust the session cookie, not the URL. The route still
+  // takes a [userId] segment for legacy compatibility but the only
+  // briefing the caller can ever see is their own.
+  const cookieStore = await cookies();
+  const session = cookieStore.get(SESSION_COOKIE)?.value;
+  if (!session || !isDemoUserId(session)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (urlUserId !== session) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  const userId = session;
   const supa = getServiceClient();
 
   // Look up the profile for source-weight scoring.

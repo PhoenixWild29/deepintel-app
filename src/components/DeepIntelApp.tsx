@@ -146,20 +146,33 @@ function ItemCard({ item, compact = false, onFeedback, viewerPersona }: { item: 
   );
 }
 
-function PersonaSwitcher({ personaId, setPersonaId }: { personaId: string; setPersonaId: (s: string) => void }) {
+function UserBadge({ userId, userName, userRole }: { userId: string; userName: string; userRole: string }) {
+  const persona = PERSONAS.find((p) => p.id === userId);
+  const color = persona?.color || "bg-gradient-to-br from-slate-500 to-slate-700";
+  const initials = persona?.initials || userId.slice(0, 2).toUpperCase();
+  const onSignOut = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      window.location.href = "/login";
+    }
+  };
   return (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span className="text-[10px] font-display tracking-widest text-stadium-muted mr-1">VIEWING AS</span>
-      {PERSONAS.map((p) => (
-        <button key={p.id} onClick={() => setPersonaId(p.id)}
-          className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg transition-all ${personaId === p.id ? "bg-stadium-panel ring-1 ring-accent-blue/60 shadow-[0_0_12px_rgba(0,180,216,0.25)]" : "hover:bg-stadium-panel/50"}`}>
-          <span className={`w-7 h-7 rounded-full ${p.color} text-white text-xs font-bold flex items-center justify-center shadow-sm`}>{p.initials}</span>
-          <div className="text-left">
-            <div className={`text-xs font-semibold leading-tight ${personaId === p.id ? "text-white" : "text-stadium-text"}`}>{p.name.split(" ")[0]}</div>
-            <div className="text-[9px] uppercase tracking-wider leading-tight text-stadium-muted">{p.role.split(" / ")[0].split(" — ")[0]}</div>
-          </div>
-        </button>
-      ))}
+    <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-stadium-panel ring-1 ring-accent-blue/30">
+        <span className={`w-8 h-8 rounded-full ${color} text-white text-xs font-bold flex items-center justify-center shadow-sm`}>{initials}</span>
+        <div className="text-left">
+          <div className="text-xs font-semibold leading-tight text-white">{userName.split(" ")[0]}</div>
+          <div className="text-[9px] uppercase tracking-wider leading-tight text-stadium-muted">{userRole.split(" / ")[0].split(" — ")[0]}</div>
+        </div>
+      </div>
+      <button
+        onClick={onSignOut}
+        className="text-[10px] uppercase tracking-widest font-display px-2.5 py-1.5 rounded-lg text-stadium-muted hover:text-accent-blue hover:bg-stadium-panel transition-colors"
+        title="Sign out"
+      >
+        Sign Out
+      </button>
     </div>
   );
 }
@@ -357,8 +370,13 @@ function Search() {
   );
 }
 
-export default function DeepIntelApp() {
-  const [personaId, setPersonaId] = useState("steve");
+interface DeepIntelAppProps {
+  userId: string;
+  userName: string;
+  userRole: string;
+}
+
+export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAppProps) {
   const [view, setView] = useState("briefing");
 
   const VIEWS = [
@@ -390,12 +408,12 @@ export default function DeepIntelApp() {
               ))}
             </nav>
           </div>
-          <PersonaSwitcher personaId={personaId} setPersonaId={setPersonaId} />
+          <UserBadge userId={userId} userName={userName} userRole={userRole} />
         </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-6 py-6">
-        {view === "briefing" && <MyBriefing personaId={personaId} />}
+        {view === "briefing" && <MyBriefing personaId={userId} />}
         {view === "feed"     && <TeamFeed />}
         {view === "search"   && <Search />}
       </main>

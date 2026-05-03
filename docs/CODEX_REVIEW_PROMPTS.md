@@ -11,6 +11,22 @@ Copy-paste prompts for OpenAI Codex (or any reviewer-mode coding agent) to perfo
 
 ---
 
+## What v0.1 actually shipped (context every reviewer should have)
+
+These are non-obvious facts about the codebase that reviewers regularly miss. Skim before your first review on this repo:
+
+- **Four source agents are live**, not three. Reddit RSS shipped in v0.1 alongside Google News, SEC EDGAR, and Federal Register. Don't flag the absence of Reddit; do flag if a new agent doesn't follow the same pattern.
+- **`ai_actions` is `Partial<Record<PersonaId, string>>`**, not a single `ai_action: string`. Every item carries different recommended actions for different personas. Any change that flattens this back to a single string is a 🛑 architectural regression.
+- **The cron route streams NDJSON with a 10-second heartbeat** (`/api/cron/refresh-sources`). This is required because Vercel's edge proxy enforces a ~60s response-start timeout independent of `maxDuration`. Any PR that reverts to a single JSON response is breaking production.
+- **The Reasoner dedup query is chunked (DEDUP_BATCH=20).** A single `.in("external_id", [...])` with long Google News URLs blows past PostgREST's ~8KB URL cap and silently returns empty data. Any PR that removes the chunking is a stealth bug.
+- **Bulk insert is actually upsert** with `onConflict: "external_id", ignoreDuplicates: true`. Race-safe between concurrent cron runs. Don't refactor to plain insert.
+- **The Claude system prompt is deliberately >2048 tokens** to trigger Sonnet 4.6 prompt caching. Don't let a PR shorten it without verifying the token count stays above the cache threshold.
+- **UI uses the stadium-dark theme** — custom `stadium.bg`, `stadium.panel`, `accent.blue`, `accent.gold` from `tailwind.config.ts`, plus Inter and Bebas Neue fonts. Any new UI that uses raw Tailwind colors (e.g., `bg-slate-50`) instead of the stadium tokens is inconsistent.
+- **Cron is every 4 hours**, not hourly (`0 */4 * * *` in `vercel.json`).
+- **ESLint runs via flat config** — `npm run lint` is `eslint .`, not `next lint`.
+
+---
+
 ## Phase A reviews — initial setup
 
 ### Review A1 — git init + first commit
@@ -41,12 +57,13 @@ Check:
 1. `node_modules` exists and `npm ls` shows no missing peer deps.
 2. `.env.local` exists. DO NOT print its contents. Just confirm it exists and that all 5 required keys (NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, ANTHROPIC_API_KEY, CRON_SECRET) are non-empty.
 3. `npm run type-check` passes.
-4. `npm run lint` passes.
-5. Hit http://localhost:3000 and confirm the DeepIntel UI loads with the persona switcher visible.
-6. Hit http://localhost:3000/api/feed and confirm a JSON response with items.
-7. In Supabase SQL editor, run `select count(*), source from items group by source` and confirm we have items from at least 2 sources (google_news + sec_edgar minimum).
+4. `npm run lint` passes (note: lint runs via `eslint .` flat config, not `next lint`).
+5. Hit http://localhost:3000 and confirm the stadium-dark UI loads with the persona switcher visible.
+6. Hit http://localhost:3000/api/feed and confirm a JSON response with items. Verify the items include `ai_actions` as an object (per-persona map), not `ai_action` as a string.
+7. Curl the cron with the bearer secret and confirm the response is NDJSON streaming (multiple lines starting with {"event":...}), not a single JSON object. The stream should include "start", at least one "heartbeat", "fetched", and "complete" events.
+8. In Supabase SQL editor, run `select count(*), source from items group by source` and confirm we have items from at least 3 of the 4 sources (google_news, sec_edgar, federal_register, reddit).
 
-Use the standard review output format. Pay extra attention to whether real items have plausible AI summaries and recommended actions, not just headline echoes.
+Use the standard review output format. Pay extra attention to whether real items have plausible AI summaries and per-persona recommended actions — not just headline echoes, and not just one generic action repeated across personas.
 ```
 
 ### Review A3 — Vercel production deploy
@@ -55,15 +72,15 @@ Use the standard review output format. Pay extra attention to whether real items
 Review A3 (Vercel deployment).
 
 Check:
-1. The production URL returns 200 and renders the UI.
+1. The production URL returns 200 and renders the stadium-dark UI.
 2. Vercel project env vars are all set (don't print values, just count: should be 5).
-3. Vercel Cron is registered (vercel.json contains the entry, Vercel dashboard shows it scheduled).
-4. Manually triggered the production cron and got a 200 response with `{ ok: true, ... }`.
-5. Production Supabase has new items written within the last 5 minutes after the manual trigger.
+3. Vercel Cron is registered (vercel.json contains the entry with schedule "0 */4 * * *", Vercel dashboard shows it scheduled).
+4. Manually triggered the production cron with the bearer secret. Response is NDJSON streaming — confirm at least one "heartbeat" event arrives within 15 seconds of "start", and a final "complete" event with `ok: true`.
+5. Production Supabase has new items written within the last 5 minutes after the manual trigger. Spot-check one item and confirm `ai_actions` is a non-empty object with per-persona keys.
 6. The Vercel function logs show no unhandled errors in the cron run.
 7. The deployed git SHA matches `git log -1 --format=%H` locally.
 
-Use the standard review output format. Flag if the cron took >60s — that's a yellow flag for a future maxDuration issue.
+Use the standard review output format. The cron should take 60–90 seconds — that's expected and the streaming design accounts for it. Flag only if it exceeds the 300s `maxDuration`.
 ```
 
 ### Review A4 — custom domain
@@ -130,12 +147,13 @@ This is medium-risk because it touches the core reasoner. Be thorough.
 Check:
 1. SLACK_WEBHOOK_URL added to .env.example with comment.
 2. README updated to mark Slack alerts as v0.2 capability.
-3. The webhook POST happens AFTER the item is successfully inserted (not before) — so we don't alert on items that fail to persist.
-4. Webhook failures are caught and logged but don't crash the cron — Slack being down shouldn't kill the entire refresh.
+3. The webhook POST happens AFTER the item is successfully upserted to items (not before) — so we don't alert on items that fail to persist. Note: the upsert is in `reasonAndStore`, after the chunked dedup + score loop.
+4. Webhook failures are caught and logged but don't crash the cron — Slack being down shouldn't kill the entire refresh. The cron route's NDJSON streaming should still emit a "complete" event.
 5. The audit_log entry includes notification metadata.
 6. Rate limiting: if 5 critical items hit at once, do we send 5 separate messages or batch them? Either is valid but should be intentional.
-7. The Slack message format is readable on mobile (test on a phone if possible) and includes a clickable link to the source.
+7. The Slack message format is readable on mobile (test on a phone if possible) and includes a clickable link to the source. Per-persona context: the alert should reference WHICH persona the action is for (the `ai_actions` map), not a generic action.
 8. NO sensitive data leaked into the webhook payload — sponsor data, internal account IDs, etc.
+9. The webhook send doesn't break the streaming heartbeat — if Slack takes >10s, the cron's heartbeat ticker should still fire on schedule.
 
 Use the standard review output format. Flag any IDOR-style concern even if it seems unlikely.
 ```
@@ -233,9 +251,10 @@ Check:
 1. Migration adds the persona via INSERT, not via re-seeding the whole profiles table.
 2. The persona's source_weights JSON is well-formed and sums into a reasonable distribution (no all-zeros, no all-ones).
 3. The persona's watchlist is non-empty.
-4. PERSONAS array in DeepIntelApp.tsx is updated with consistent color/initial scheme.
-5. SYSTEM_PROMPT in claude.ts mentions the new persona's role and concerns — without this, the Reasoner won't tag items for them and they'll get empty briefings.
-6. The PR includes a screenshot of this persona's first briefing showing actual items.
+4. PERSONAS array in DeepIntelApp.tsx is updated using the existing stadium-dark gradient color pattern (e.g., `bg-gradient-to-br from-X-500 to-Y-600`), not raw Tailwind solid colors.
+5. SYSTEM_PROMPT in claude.ts mentions the new persona's role and concerns under the "## Personas" section — without this, the Reasoner won't tag items for them in `ai_actions` or `persona_relevance` and they'll get empty briefings. Watch the system prompt token count: this addition should NOT push the prompt below the 2048-token cache threshold (it should push it higher, which is fine).
+6. PersonaId type in src/types/index.ts is updated to include the new persona's id.
+7. The PR includes a screenshot of this persona's first briefing showing actual items with the new gradient avatar.
 
 Use the standard review output format.
 ```

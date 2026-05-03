@@ -12,11 +12,12 @@ GitHub: `https://github.com/PhoenixWild29/deepintel-app`
 ## Stack
 
 - Next.js 15 App Router (TypeScript strict mode)
-- Tailwind CSS v3 (utility classes only — no inline `<style>`, no separate CSS files except `globals.css`)
+- Tailwind CSS v3 — utility classes only, no inline `<style>`, no separate CSS files except `globals.css`. **Stadium-dark theme** (custom `stadium.*` and `accent.*` colors in `tailwind.config.ts`; Inter for body, Bebas Neue for display fonts). When adding UI, use these tokens — don't reach for raw Tailwind colors.
 - Supabase (Postgres + Auth)
-- Anthropic SDK (`@anthropic-ai/sdk`) — model: `claude-sonnet-4-6`
-- Vercel for hosting + Cron
-- `fast-xml-parser` for RSS feeds
+- Anthropic SDK (`@anthropic-ai/sdk` ^0.92) — model: `claude-sonnet-4-6`
+- Vercel for hosting + Cron (every 4 hours: `0 */4 * * *`)
+- `fast-xml-parser` ^5.7 for RSS feeds
+- ESLint flat config v9 (lint script is `eslint .`, not `next lint`)
 
 ## Repo layout (memorize this)
 
@@ -56,7 +57,10 @@ supabase/
 - **Never commit `.env.local`** or any file with real keys. The `.gitignore` excludes it; double-check before staging.
 - **Service-role Supabase client (`getServiceClient()`)** is server-only. Never import it from a `"use client"` component.
 - **All source agents are read-only.** They return `RawItem[]`. They never write to external systems.
-- **`reasonAndStore()` is the only path for new items.** It dedups by `external_id`, caps Claude calls at 30/run, scores with concurrency=3, bulk-inserts to Postgres.
+- **`reasonAndStore()` is the only path for new items.** It dedups by `external_id` via **chunked `.in()` queries** (DEDUP_BATCH=20 — Supabase REST URL has an ~8KB cap; long Google News URLs blow past it in a single unchunked `.in()` and silently return empty), caps Claude calls at MAX_PER_RUN=30, scores with CONCURRENCY=3, **upserts** with `onConflict: "external_id", ignoreDuplicates: true` (race-safe between concurrent cron runs).
+- **`ai_actions` is a per-persona map**, not a single string. Each item carries `Record<PersonaId, string>` so different personas see different recommended actions on the same item. The UI shows attribution ("Recommended action for Sarah") when displaying a non-viewer's action.
+- **The cron route streams NDJSON with a 10-second heartbeat ticker.** Don't refactor it to a single JSON response — Vercel's edge proxy enforces a ~60s response-start timeout independent of `maxDuration`. Without periodic output the connection dies before the function finishes.
+- **The Claude system prompt is deliberately >2048 tokens** to trip Sonnet 4.6's minimum cacheable prefix. Don't shorten it. Per-item user prompts must stay small so the cached prefix shares across all ~30 calls in a run.
 - **Branch naming:** `feat/`, `fix/`, `chore/`, `docs/`, `refactor/`. See `CONTRIBUTING.md`.
 - **Commit messages:** conventional-commits style. `feat(sources): add Reddit RSS source` etc.
 - **PRs always use the template** in `.github/PULL_REQUEST_TEMPLATE.md`. Don't open empty PRs.
