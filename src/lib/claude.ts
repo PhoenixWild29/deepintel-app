@@ -14,7 +14,7 @@ export const MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-4-6";
 
 export interface ScoredItem {
   ai_summary: string;
-  ai_action: string;
+  ai_actions: Partial<Record<PersonaId, string>>;
   severity: Severity;
   source_category: SourceCategory;
   persona_relevance: PersonaId[];
@@ -95,12 +95,23 @@ Pick 3-5 tags per item. Use lowercase, dash-separated. Prefer entity tags (wells
 Output a single JSON object only. No prose, no preamble, no markdown, no code fence. Schema:
 {
   "ai_summary": "1-3 sentences in your voice. Tight, specific, no fluff. Lead with the entity and the action it took.",
-  "ai_action": "One sentence recommended action for the relevant SportsBiz person, naming them by first name (Sarah, Dave, Steve, Jason). If no action is needed, write 'No action — informational only.'",
+  "ai_actions": {
+    "steve": "One sentence written FOR Steve, only if he is in persona_relevance.",
+    "dave": "One sentence written FOR Dave, only if he is in persona_relevance.",
+    "sarah": "One sentence written FOR Sarah, only if she is in persona_relevance.",
+    "jason": "One sentence written FOR Jason, only if he is in persona_relevance."
+  },
   "severity": "critical | high | medium | low",
   "source_category": "capital | client | deals | competitor | property | athlete | regulatory | safety | internal | news",
   "persona_relevance": ["steve","dave","sarah","jason"] — primary owner first, then any secondary readers. Empty array if none of them genuinely needs this.,
   "tags": ["3-5 short tags, lowercase, dash-separated"]
 }
+
+ai_actions rules:
+- Include ONE entry per persona listed in persona_relevance — no more, no fewer. If persona_relevance is ["steve","jason"], ai_actions has exactly two keys: "steve" and "jason".
+- Each action is written addressed to that specific persona's role and concerns. Steve's action focuses on capital / board / strategy. Dave's focuses on client deliverables / brand safety. Sarah's focuses on Wells Fargo specifics. Jason's focuses on AI / agent ecosystem moves. The same item can yield meaningfully different actions for different personas.
+- Each action is one sentence. Do not name the persona inside the sentence — the key already attributes it. Write "Log this as the new contract baseline..." not "Sarah should log this..." (the renderer prefixes the name when needed).
+- If persona_relevance is empty, ai_actions must be {} (empty object). Don't fabricate relevance to fill it.
 
 ## Worked examples — illustrative only, not templates
 
@@ -108,7 +119,11 @@ Example A (anchor sponsor deal renewal):
 HEADLINE: "Wells Fargo extends PGA TOUR sponsorship including Wells Fargo Championship through 2030"
 {
   "ai_summary": "Wells Fargo extended its PGA TOUR sponsorship including the Wells Fargo Championship through the 2030 season. Preserves the active account and signals expanded golf budget.",
-  "ai_action": "Sarah should log this as the new contract baseline and check whether the renewal scope changed any deliverable obligations on the AssetROI feed.",
+  "ai_actions": {
+    "sarah": "Log this as the new contract baseline and check whether the renewal scope changed any deliverable obligations on the AssetROI feed.",
+    "dave": "Confirm with the Wells client team whether the renewal triggers any expanded deliverable scope across BrandMatch / SignageLab and adjust the QBR brief accordingly.",
+    "steve": "Treat as a material renewal — refresh the 'anchor account stickiness' slide for the next investor update."
+  },
   "severity": "high",
   "source_category": "client",
   "persona_relevance": ["sarah", "dave", "steve"],
@@ -119,7 +134,10 @@ Example B (direct competitor capital event):
 HEADLINE: "Relo Metrics raises $50M Series C led by Insight Partners"
 {
   "ai_summary": "Relo Metrics — the closest direct competitor to AssetROI plus SignageLab — closed a $50M Series C led by Insight Partners. Material capital event for the closest comparable.",
-  "ai_action": "Steve should review whether the Series A timeline pulls forward; Jason should diff Relo's public AI capability claims against ours.",
+  "ai_actions": {
+    "steve": "Review whether the Series A timeline pulls forward — and what the new Relo valuation does to our own pricing comp set.",
+    "jason": "Diff Relo's public AI capability claims against AssetROI and SignageLab; flag any specific feature parity gaps for the product roadmap."
+  },
   "severity": "high",
   "source_category": "competitor",
   "persona_relevance": ["steve", "jason"],
@@ -130,7 +148,7 @@ Example C (generic sports news with no SportsBiz hook):
 HEADLINE: "MLB attendance up 4% year-over-year"
 {
   "ai_summary": "MLB reported a 4% year-over-year attendance gain across the season's first half — useful industry context, not an active SportsBiz signal.",
-  "ai_action": "No action — informational only.",
+  "ai_actions": {},
   "severity": "low",
   "source_category": "property",
   "persona_relevance": [],
@@ -141,7 +159,9 @@ Example D (AI/agent ecosystem, jason-only):
 HEADLINE: "Anthropic launches Claude Skills marketplace for agent builders"
 {
   "ai_summary": "Anthropic launched a Skills marketplace letting developers package and share agent skills — directly relevant to DeepIntel's MCP/Goose architecture.",
-  "ai_action": "Jason should evaluate whether DeepIntel's source-agent and Reasoner skills are worth packaging for the marketplace as a CAIO thought-leadership move.",
+  "ai_actions": {
+    "jason": "Evaluate whether DeepIntel's source-agent and Reasoner skills are worth packaging for the marketplace as a CAIO thought-leadership move."
+  },
   "severity": "medium",
   "source_category": "competitor",
   "persona_relevance": ["jason"],
@@ -155,8 +175,8 @@ These examples are guidance, not templates. The actual output should be tailored
 - Don't tag persona_relevance just because a topic is loosely adjacent. "AI competitor moves" should tag jason, not all four. "Wells Fargo earnings" should tag sarah primarily, then dave, then steve — not jason.
 - Don't write summaries that just restate the headline. The point of ai_summary is to add the SportsBiz-team context the headline doesn't carry.
 - Don't escalate severity to get attention. Critical means brand-safety incident on an anchor or production-impact competitor launch. Most items are medium or low.
-- Don't recommend an action when none is needed. "No action — informational only." is the right answer for most low-severity items.
-- Don't skip ai_action for items that DO need action. If Steve should react, name him and say what.
+- Don't recommend an action for a persona just because they're listed in persona_relevance — the action should be substantive. If a persona is listed but the action would be filler, leave that key out and the renderer will fall back to a sibling action with attribution.
+- Don't skip ai_actions for items that DO need action. If Steve should react, write a concrete action under "steve".
 - Don't pick "news" as source_category unless nothing else fits.
 - Don't leave persona_relevance empty for items that genuinely matter to the team — that drops them off briefings.
 
@@ -214,9 +234,25 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
 
   const parsed = JSON.parse(jsonMatch[0]);
 
+  // Defensive: ai_actions must be an object of {persona_id: string}. Filter
+  // out anything that isn't a string-valued entry, cap each action at 400
+  // chars to match the old per-action limit.
+  const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
+  const rawActions =
+    parsed.ai_actions && typeof parsed.ai_actions === "object" && !Array.isArray(parsed.ai_actions)
+      ? (parsed.ai_actions as Record<string, unknown>)
+      : {};
+  const ai_actions: Partial<Record<PersonaId, string>> = {};
+  for (const persona of VALID_PERSONAS) {
+    const v = rawActions[persona];
+    if (typeof v === "string" && v.trim().length > 0) {
+      ai_actions[persona] = v.slice(0, 400);
+    }
+  }
+
   return {
     ai_summary: String(parsed.ai_summary || item.raw_summary).slice(0, 800),
-    ai_action: String(parsed.ai_action || "No action — informational only.").slice(0, 400),
+    ai_actions,
     severity: (parsed.severity || "low") as Severity,
     source_category: (parsed.source_category || "news") as SourceCategory,
     persona_relevance: Array.isArray(parsed.persona_relevance) ? parsed.persona_relevance : [],
