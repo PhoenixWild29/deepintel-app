@@ -11,7 +11,13 @@ import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
 const STRONG_SIMILARITY_THRESHOLD = 0.5;
 const MIN_ITEMS_TO_SYNTHESIZE = 3;
 const MAX_ITEMS_IN_PROMPT = 10;
-const TIMEOUT_MS = 10_000;
+// Timeout sized for cold-cache calls. The shared SYSTEM_PROMPT is ~3279
+// tokens; synthesis runs on a one-off search request, so unlike the
+// cron's back-to-back calls it usually pays the full prefix compute
+// cost (cache TTL is 5 min). Empirically Sonnet 4.6 produces this
+// 2-paragraph output in 12-20s cold-cache. 25s leaves headroom without
+// blocking the search response indefinitely.
+const TIMEOUT_MS = 25_000;
 
 export interface SynthInputItem {
   severity: string;
