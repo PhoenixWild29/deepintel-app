@@ -8,7 +8,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { embed } from "@/lib/embeddings";
+import { generateSynthesis, type SynthInputItem } from "@/lib/synthesis";
 import { SEVERITY_RANK, type Item } from "@/types";
+
+interface SemanticItem extends Item {
+  similarity?: number;
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,10 +35,27 @@ export async function POST(req: NextRequest) {
       console.error("[search] match_items rpc error:", error.message);
       // Fall through to keyword fallback
     } else {
+      const items = (data as SemanticItem[]) || [];
+      const synthInputs: SynthInputItem[] = items.map((it) => ({
+        severity: it.severity,
+        source_category: it.source_category,
+        headline: it.headline,
+        ai_summary: it.ai_summary,
+        similarity: typeof it.similarity === "number" ? it.similarity : null,
+      }));
+      const synth = await generateSynthesis(query, synthInputs);
+      console.log(
+        `[synthesis] q="${query.slice(0, 50)}" items=${items.length} ` +
+        `tokens_in=${synth.tokensIn} tokens_out=${synth.tokensOut} ` +
+        `cache_read=${synth.cacheReadTokens} cache_create=${synth.cacheCreateTokens} ` +
+        `duration_ms=${synth.durationMs} fallback=${synth.fallback}`
+      );
       return NextResponse.json({
-        items: (data as Item[]) || [],
-        total: (data || []).length,
+        items,
+        total: items.length,
         mode: "semantic",
+        synthesis: synth.text,
+        synthesis_fallback: synth.fallback,
       });
     }
   }
