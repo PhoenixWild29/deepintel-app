@@ -64,3 +64,27 @@ export const SEVERITY_RANK: Record<Severity, number> = {
   medium: 2,
   low: 3,
 };
+
+// PR-3 sales-intel surface — populated by the heuristic resolver +
+// owner recommender, served by /api/items/:id/sales-context and
+// (later) hydrated inline on /api/feed and /api/briefing.
+export interface SalesContextAccount {
+  account_id: string;
+  name: string;
+  confidence: number;
+  link_type: string;
+}
+
+export interface SalesContextOwner {
+  user_id: PersonaId;
+  name: string;
+  confidence: number;
+  source: string;
+  reason: string | null;
+}
+
+export interface SalesContext {
+  item_id: string;
+  accounts: SalesContextAccount[];
+  recommended_owner: SalesContextOwner | null;
+}

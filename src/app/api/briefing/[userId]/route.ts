@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getServiceClient } from "@/lib/supabase";
 import { computeBriefingForPersona, utcDateString } from "@/lib/briefing-compute";
+import { getSalesContextBulk } from "@/lib/sales-context";
 import { SESSION_COOKIE, isDemoUserId } from "@/lib/auth-demo";
 import type { Item, PersonaId } from "@/types";
 
@@ -118,12 +119,19 @@ async function renderFromStored(
       .filter((x): x is Item => Boolean(x));
   }
 
+  const allRenderedIds = [
+    ...top_three.map((i) => i.id),
+    ...Object.values(sections).flatMap((arr) => arr.map((i) => i.id)),
+  ];
+  const sales_context = await getSalesContextBulk(allRenderedIds, supa);
+
   return NextResponse.json({
     user: { id: profile.user_id, name: profile.name, role: profile.role },
     generated_at: stored.generated_at,
     morning_brief: stored.morning_brief,
     top_three,
     sections,
+    sales_context,
     total_items: top_three.length + Object.values(sections).reduce((acc, arr) => acc + arr.length, 0),
     source: "stored",
   });
@@ -133,12 +141,19 @@ async function renderFromLive(userId: PersonaId) {
   const result = await computeBriefingForPersona(userId);
   if (!result) return NextResponse.json({ error: "profile not found" }, { status: 404 });
   const { profile, computed } = result;
+  const supa = getServiceClient();
+  const allRenderedIds = [
+    ...computed.top_three.map((i) => i.id),
+    ...Object.values(computed.sections).flatMap((arr) => arr.map((i) => i.id)),
+  ];
+  const sales_context = await getSalesContextBulk(allRenderedIds, supa);
   return NextResponse.json({
     user: { id: profile.user_id, name: profile.name, role: profile.role },
     generated_at: new Date().toISOString(),
     morning_brief: null,
     top_three: computed.top_three,
     sections: computed.sections,
+    sales_context,
     total_items: computed.ordered_items.length,
     source: "live",
   });
