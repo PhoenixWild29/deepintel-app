@@ -6,6 +6,7 @@ import { fetchFederalRegister } from "./federal-register";
 import { fetchReddit } from "./reddit";
 import { fetchHackerNews } from "./hackernews";
 import { fetchPrNewswire } from "./pr-newswire";
+import { fetchSportsTechInvestments } from "./sports-tech-investments";
 import type { RawItem } from "@/types";
 
 // Each source agent returns RawItem[]. The cron route runs them in parallel,
@@ -18,6 +19,7 @@ export const SOURCE_AGENTS: { name: string; fetch: () => Promise<RawItem[]> }[] 
   { name: "reddit", fetch: fetchReddit },
   { name: "hackernews", fetch: fetchHackerNews },
   { name: "pr_newswire", fetch: fetchPrNewswire },
+  { name: "sports_tech_investments", fetch: fetchSportsTechInvestments },
 ];
 
 export async function fetchAllSources(): Promise<RawItem[]> {
