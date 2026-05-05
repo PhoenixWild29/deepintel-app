@@ -25,9 +25,10 @@
 create table if not exists owner_overrides (
   id uuid primary key default uuid_generate_v4(),
   account_id uuid not null references accounts(id) on delete cascade,
-  -- "What did the system recommend at vote time?" Stored for audit.
-  -- DO NOT use this column to find the current winner — read
-  -- corrected_user_id instead. Set null on persona deletion to
+  -- Stores the LATEST system recommendation observed at correction
+  -- time (it gets overwritten on every conflict, see record_owner_override
+  -- function below). DO NOT use this column to find the current winner
+  -- — read corrected_user_id instead. Set null on persona deletion to
   -- preserve historical context.
   recommended_user_id text references profiles(user_id) on delete set null,
   -- "Who did the user say it should be?" The recommender consults
@@ -53,13 +54,20 @@ alter table feedback
 -- corrected_user_id; if TRUE, corrected_user_id must be NULL. The API
 -- route also enforces this, but a CHECK constraint makes data
 -- corruption from any future writer impossible.
+--
+-- IMPORTANT: use `is true` / `is false` (not `= true` / `= false`).
+-- Postgres CHECK passes when the expression is TRUE *or NULL*, and
+-- `owner_correct = false` evaluates to NULL when owner_correct is
+-- NULL — which would let a row with owner_correct=NULL and
+-- corrected_user_id='x' silently pass. `is true` / `is false` always
+-- evaluate to a strict boolean, closing that gap.
 alter table feedback
   drop constraint if exists feedback_owner_correct_coherence;
 alter table feedback
   add constraint feedback_owner_correct_coherence check (
     (owner_correct is null and corrected_user_id is null)
-    or (owner_correct = false and corrected_user_id is not null)
-    or (owner_correct = true and corrected_user_id is null)
+    or (owner_correct is false and corrected_user_id is not null)
+    or (owner_correct is true and corrected_user_id is null)
   );
 
 -- B4a posture: RLS on, service-role-only.
