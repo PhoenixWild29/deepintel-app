@@ -38,6 +38,7 @@ alter table items               enable row level security;
 alter table feedback            enable row level security;
 alter table alerts              enable row level security;
 alter table briefings           enable row level security;
+alter table audit_log           enable row level security;
 alter table accounts            enable row level security;
 alter table account_people      enable row level security;
 alter table crm_links           enable row level security;
@@ -80,6 +81,11 @@ create policy alerts_service_role on alerts
 -- briefings
 drop policy if exists briefings_service_role on briefings;
 create policy briefings_service_role on briefings
+  for all to service_role using (true) with check (true);
+
+-- audit_log — governance trail; service-role-only is the right v0.1 stance.
+drop policy if exists audit_log_service_role on audit_log;
+create policy audit_log_service_role on audit_log
   for all to service_role using (true) with check (true);
 
 -- accounts
