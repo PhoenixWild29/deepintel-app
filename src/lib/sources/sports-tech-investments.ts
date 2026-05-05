@@ -40,7 +40,40 @@ interface FeedSpec {
   perFeedLimit: number;
 }
 
+// Build Google News RSS URLs for sports-tech investment queries. Google
+// News is the primary feed because Crunchbase News rarely tags
+// sports-tech in titles and SportTechie's RSS has been unreliable
+// (cert expirations etc.). These queries are scoped tightly to keep
+// signal high.
+const GN_QUERIES = [
+  '"sports tech" funding OR "Series A" OR "Series B" OR "Series C" OR "Series D"',
+  '"sports technology" investment OR acquisition',
+  'sports tech startup raises',
+  '"sports betting" funding round',
+  'sports-tech VC OR "venture capital"',
+  'fan engagement startup funding',
+  'esports investment OR funding',
+];
+
+function buildGoogleNewsFeeds(): FeedSpec[] {
+  const root = "https://news.google.com/rss/search";
+  return GN_QUERIES.map((q, idx) => {
+    const params = new URLSearchParams({ q, hl: "en-US", gl: "US", ceid: "US:en" });
+    return {
+      source: `gn_invest_${idx}`,
+      source_name: "Google News",
+      url: `${root}?${params.toString()}`,
+      // Google News results are already filtered by the query, so
+      // passthrough — Claude will downgrade anything off-topic during
+      // scoring.
+      filter: "passthrough",
+      perFeedLimit: 5,
+    };
+  });
+}
+
 const FEEDS: FeedSpec[] = [
+  ...buildGoogleNewsFeeds(),
   {
     source: "crunchbase",
     source_name: "Crunchbase News",
@@ -233,6 +266,8 @@ export async function fetchSportsTechInvestments(): Promise<RawItem[]> {
     try {
       const items = await fetchFeed(feed, allowlist);
       all.push(...items);
+      // Polite delay between feeds, matching google-news.ts pattern.
+      await new Promise((r) => setTimeout(r, 250));
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.warn(`[sports-tech-investments] ${feed.source} error:`, msg);
