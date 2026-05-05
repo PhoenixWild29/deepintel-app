@@ -132,16 +132,66 @@ function AccountChips({ accounts }: { accounts: SalesContextAccount[] }) {
   );
 }
 
-function OwnerBadge({ owner, viewerPersona }: { owner: SalesContextOwner | null; viewerPersona?: string }) {
+function OwnerBadge({
+  owner,
+  viewerPersona,
+  onCorrect,
+  correctedJustNow,
+}: {
+  owner: SalesContextOwner | null;
+  viewerPersona?: string;
+  onCorrect?: (correctedUserId: string) => void;
+  correctedJustNow?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
   if (!owner) return null;
   if (viewerPersona && owner.user_id === viewerPersona) return null;
   const firstName = owner.name.split(" ")[0];
+  const isOverride = owner.source === "override" || correctedJustNow;
+  const baseClass = isOverride
+    ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/40"
+    : "bg-amber-500/10 text-accent-gold border-amber-500/30";
   return (
-    <span
-      className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-amber-500/10 text-accent-gold border-amber-500/30"
-      title={owner.reason || "heuristic recommendation"}
-    >
-      RECOMMENDED FOR {firstName.toUpperCase()}
+    <span className="relative inline-flex">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border ${baseClass} hover:opacity-90`}
+        title={owner.reason || "heuristic recommendation"}
+      >
+        {isOverride && <span className="mr-1">✓</span>}
+        RECOMMENDED FOR {firstName.toUpperCase()}
+        {isOverride && <span className="ml-1 opacity-70">(corrected)</span>}
+      </button>
+      {open && onCorrect && (
+        <div className="absolute z-20 top-full left-0 mt-1 w-56 bg-stadium-panel border border-stadium-border rounded-lg shadow-xl p-2">
+          <div className="text-[10px] uppercase tracking-widest text-stadium-muted mb-2 px-1">
+            Wrong owner? Pick the right one:
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {PERSONAS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  onCorrect(p.id);
+                }}
+                className="text-[10px] uppercase tracking-wider px-2 py-1 rounded border border-stadium-border bg-stadium-bg hover:border-accent-blue hover:text-accent-blue text-stadium-text transition-colors"
+              >
+                {p.name.split(" ")[0]}
+              </button>
+            ))}
+          </div>
+          <div className="text-[9px] text-stadium-muted px-1 mt-2 italic">
+            Future items linked to the same accounts will route to your pick.
+          </div>
+        </div>
+      )}
     </span>
   );
 }
@@ -150,16 +200,19 @@ function ItemCard({
   item,
   compact = false,
   onFeedback,
+  onOwnerCorrect,
   viewerPersona,
   salesContext,
 }: {
   item: Item;
   compact?: boolean;
   onFeedback?: (action: string) => void;
+  onOwnerCorrect?: (correctedUserId: string) => void;
   viewerPersona?: string;
   salesContext?: SalesContext;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [correctedJustNow, setCorrectedJustNow] = useState(false);
   // Pick which persona's action to display:
   //  - if a viewerPersona is set (My Briefing), prefer their action
   //  - else fall back to the primary persona's action (first in persona_relevance)
@@ -192,7 +245,19 @@ function ItemCard({
         {salesContext?.recommended_owner && (
           <>
             <span className="text-xs text-stadium-muted">·</span>
-            <OwnerBadge owner={salesContext.recommended_owner} viewerPersona={viewerPersona} />
+            <OwnerBadge
+              owner={salesContext.recommended_owner}
+              viewerPersona={viewerPersona}
+              correctedJustNow={correctedJustNow}
+              onCorrect={
+                onOwnerCorrect
+                  ? (id) => {
+                      setCorrectedJustNow(true);
+                      onOwnerCorrect(id);
+                    }
+                  : undefined
+              }
+            />
           </>
         )}
       </div>
@@ -285,6 +350,19 @@ function MyBriefing({ personaId }: { personaId: string }) {
     }).catch(() => {});
   };
 
+  const sendOwnerCorrection = (item_id: string, corrected_user_id: string) => {
+    fetch("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        item_id,
+        action: "thumbs_down",
+        owner_correct: false,
+        corrected_user_id,
+      }),
+    }).catch(() => {});
+  };
+
   if (loading) return <div className="text-center py-12 text-stadium-muted">Loading briefing…</div>;
   if (!data || !data.user) return <div className="text-center py-12 text-stadium-muted">No briefing yet. Run the cron to fetch sources.</div>;
 
@@ -324,7 +402,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
           </div>
           <div className="space-y-3">
             {data.top_three.map((it: Item) => (
-              <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} />
+              <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} onOwnerCorrect={(uid) => sendOwnerCorrection(it.id, uid)} />
             ))}
           </div>
         </div>
@@ -341,7 +419,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
           </div>
           <div className="space-y-3">
             {data.sections[k].map((it: Item) => (
-              <ItemCard key={it.id} item={it} compact={true} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} />
+              <ItemCard key={it.id} item={it} compact={true} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} onOwnerCorrect={(uid) => sendOwnerCorrection(it.id, uid)} />
             ))}
           </div>
         </div>
@@ -402,7 +480,13 @@ function TeamFeed() {
       </div>
       {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
         : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter, or run the cron to fetch sources.</div>
-        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} />)}</div>}
+        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} onOwnerCorrect={(uid) => {
+            fetch("/api/feedback", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ item_id: it.id, action: "thumbs_down", owner_correct: false, corrected_user_id: uid }),
+            }).catch(() => {});
+          }} />)}</div>}
     </div>
   );
 }

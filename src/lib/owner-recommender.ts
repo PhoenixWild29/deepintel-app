@@ -36,6 +36,12 @@ interface AccountLinkRow {
   accounts: { canonical_name: string }[] | { canonical_name: string } | null;
 }
 
+interface OverrideRow {
+  account_id: string;
+  corrected_user_id: PersonaId;
+  votes_count: number;
+}
+
 export interface RecommendStats {
   items_scanned: number;
   recommendations_written: number;
@@ -152,15 +158,42 @@ export async function recommendOwnersForItems(
       continue;
     }
     const linksByItem = new Map<string, string[]>();
+    const accountIdsByItem = new Map<string, string[]>();
+    const allAccountIds = new Set<string>();
     for (const row of (linkRows as AccountLinkRow[] | null) || []) {
       const accountsField = row.accounts;
       const name = Array.isArray(accountsField)
         ? accountsField[0]?.canonical_name
         : accountsField?.canonical_name;
       if (!name) continue;
-      const list = linksByItem.get(row.item_id) || [];
-      list.push(name);
-      linksByItem.set(row.item_id, list);
+      const nameList = linksByItem.get(row.item_id) || [];
+      nameList.push(name);
+      linksByItem.set(row.item_id, nameList);
+      const idList = accountIdsByItem.get(row.item_id) || [];
+      idList.push(row.account_id);
+      accountIdsByItem.set(row.item_id, idList);
+      allAccountIds.add(row.account_id);
+    }
+
+    // PR-7: pull overrides for every account these items reference.
+    // Overrides take precedence over the heuristic. Tiebreak across
+    // multiple linked accounts: highest votes_count, then deterministic
+    // persona order.
+    const overridesByAccount = new Map<string, OverrideRow[]>();
+    if (allAccountIds.size > 0) {
+      const { data: overrideRows, error: overrideErr } = await supa
+        .from("owner_overrides")
+        .select("account_id, corrected_user_id, votes_count")
+        .in("account_id", Array.from(allAccountIds));
+      if (overrideErr) {
+        console.warn(`[owner-recommender] overrides fetch chunk ${i}: ${overrideErr.message}`);
+      } else {
+        for (const row of (overrideRows as OverrideRow[] | null) || []) {
+          const list = overridesByAccount.get(row.account_id) || [];
+          list.push(row);
+          overridesByAccount.set(row.account_id, list);
+        }
+      }
     }
 
     const items = (itemRows as ItemRow[] | null) || [];
@@ -169,6 +202,31 @@ export async function recommendOwnersForItems(
       const linkedNames = linksByItem.get(it.id) || [];
       if (linkedNames.length === 0) {
         stats.skipped_no_links++;
+        continue;
+      }
+
+      // PR-7 override-first routing.
+      const itemAccountIds = accountIdsByItem.get(it.id) || [];
+      const overrideCandidates: OverrideRow[] = [];
+      for (const accId of itemAccountIds) {
+        const list = overridesByAccount.get(accId) || [];
+        for (const o of list) overrideCandidates.push(o);
+      }
+      if (overrideCandidates.length > 0) {
+        // Sort by votes_count desc, then deterministic persona order.
+        overrideCandidates.sort((a, b) => {
+          if (b.votes_count !== a.votes_count) return b.votes_count - a.votes_count;
+          return PERSONA_ORDER.indexOf(a.corrected_user_id) - PERSONA_ORDER.indexOf(b.corrected_user_id);
+        });
+        const winner = overrideCandidates[0];
+        recs.push({
+          item_id: it.id,
+          recommended_user_id: winner.corrected_user_id,
+          recommended_owner_source: "override",
+          confidence: 1.0,
+          reason: `user-corrected (${winner.votes_count} vote${winner.votes_count === 1 ? "" : "s"})`,
+          updated_at: new Date().toISOString(),
+        });
         continue;
       }
 
