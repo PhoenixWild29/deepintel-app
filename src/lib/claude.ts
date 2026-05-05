@@ -70,7 +70,8 @@ DeepIntel renders a personalized morning briefing for four people. Score persona
 
 ## Source categories — pick the most specific that fits
 
-- capital — funding rounds, M&A, IPO/SPAC activity, valuations in sports tech or sports media
+- capital — capital markets activity broadly: anchor sponsor IPO/SPAC, public-company M&A in adjacent industries, debt or convertible raises that don't fit a more specific bucket
+- investment — sports-tech and adjacent venture funding rounds, sports-tech M&A, sports-tech valuations. Specifically about company-building money flowing into the sports / sports-tech / fan-engagement / sports-betting / sports-media stack. Items naming the round (Seed/A/B/C/etc), an investor, or a sports-tech company should land here, not capital.
 - client — news about an anchor sponsor (Wells Fargo, Prudential, AAA, AWS, HSBC, UnitedHealth)
 - deals — sponsorship deal announcements, renewals, expirations across the broader industry, not specifically anchor sponsors
 - competitor — anything about a direct competitor (Kantar, Relo Metrics, Hookit, Blinkfire, GumGum, TwelveLabs, Genius Sports)
@@ -106,7 +107,7 @@ Output a single JSON object only. No prose, no preamble, no markdown, no code fe
     "jason": "One sentence written FOR Jason, only if he is in persona_relevance."
   },
   "severity": "critical | high | medium | low",
-  "source_category": "capital | client | deals | competitor | property | athlete | regulatory | safety | internal | news",
+  "source_category": "capital | investment | client | deals | competitor | property | athlete | regulatory | safety | internal | news",
   "persona_relevance": ["steve","dave","sarah","jason"] — primary owner first, then any secondary readers. Empty array if none of them genuinely needs this.,
   "tags": ["3-5 short tags, lowercase, dash-separated"]
 }

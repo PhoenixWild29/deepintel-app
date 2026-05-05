@@ -10,6 +10,7 @@ export type SourceCategory =
   | "regulatory"
   | "safety"
   | "internal"
+  | "investment"
   | "news";
 
 export type Severity = "critical" | "high" | "medium" | "low";

@@ -11,6 +11,7 @@ const PERSONAS = [
 
 const SOURCES: Record<string, { label: string; dot: string; chip: string }> = {
   capital:    { label: "CAPITAL / M&A",       dot: "bg-violet-400",   chip: "bg-violet-500/10 text-violet-300 border-violet-500/30" },
+  investment: { label: "SPORTS TECH INVESTMENTS", dot: "bg-lime-400", chip: "bg-lime-500/10 text-lime-300 border-lime-500/30" },
   client:     { label: "CLIENT NEWS",         dot: "bg-cyan-400",     chip: "bg-cyan-500/10 text-cyan-300 border-cyan-500/30" },
   deals:      { label: "SPONSORSHIP DEALS",   dot: "bg-amber-400",    chip: "bg-amber-500/10 text-amber-300 border-amber-500/30" },
   competitor: { label: "COMPETITOR INTEL",    dot: "bg-rose-400",     chip: "bg-rose-500/10 text-rose-300 border-rose-500/30" },
