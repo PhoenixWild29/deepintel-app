@@ -6,6 +6,8 @@ import { scoreItem } from "./claude";
 import { embedMany } from "./embeddings";
 import { computeBriefingForPersona, utcDateString } from "./briefing-compute";
 import { generateMorningBrief, type BriefInputItem } from "./morning-brief";
+import { resolveAccountsForItems } from "./account-resolver";
+import { recommendOwnersForItems } from "./owner-recommender";
 import type { RawItem, PersonaId } from "@/types";
 
 const PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
@@ -139,6 +141,36 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     result.errors += scored.length;
   } else {
     result.inserted = scored.length;
+  }
+
+  // Resolve accounts + owner recommendations for the items we just
+  // upserted. Best-effort: failures log a warning and the cron run
+  // still returns success. We re-fetch the IDs because upsert with
+  // ignoreDuplicates doesn't return them.
+  try {
+    const externalIdsToResolve = scored.map((s) => s.external_id);
+    const { data: idRows, error: idErr } = await supa
+      .from("items")
+      .select("id, external_id")
+      .in("external_id", externalIdsToResolve);
+    if (idErr) {
+      console.warn(`[reasoner] id-fetch for resolver failed: ${idErr.message}`);
+    } else {
+      const newIds = ((idRows as { id: string; external_id: string }[] | null) || []).map((r) => r.id);
+      if (newIds.length > 0) {
+        const linkStats = await resolveAccountsForItems(newIds, supa);
+        const ownerStats = await recommendOwnersForItems(newIds, supa);
+        console.log(
+          `[reasoner] resolver scanned=${newIds.length} ` +
+          `links=${linkStats.links_inserted} ` +
+          `owners=${ownerStats.recommendations_written} ` +
+          `errors=${linkStats.errors + ownerStats.errors}`
+        );
+      }
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(`[reasoner] resolver step failed:`, msg);
   }
 
   // After items land, regenerate the morning brief for each persona. This is

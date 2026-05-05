@@ -44,12 +44,36 @@ interface Item {
   published_at: string;
 }
 
+interface SalesContextAccount {
+  account_id: string;
+  name: string;
+  confidence: number;
+  link_type: string;
+}
+
+interface SalesContextOwner {
+  user_id: string;
+  name: string;
+  confidence: number;
+  source: string;
+  reason: string | null;
+}
+
+interface SalesContext {
+  item_id: string;
+  accounts: SalesContextAccount[];
+  recommended_owner: SalesContextOwner | null;
+}
+
+type SalesContextMap = Record<string, SalesContext>;
+
 interface BriefingResponse {
   user: { id: string; name: string; role: string };
   generated_at: string;
   morning_brief: string | null;
   top_three: Item[];
   sections: Record<string, Item[]>;
+  sales_context?: SalesContextMap;
   total_items: number;
   source?: "stored" | "live";
 }
@@ -84,7 +108,56 @@ function SeverityBadge({ sev }: { sev: string }) {
   );
 }
 
-function ItemCard({ item, compact = false, onFeedback, viewerPersona }: { item: Item; compact?: boolean; onFeedback?: (action: string) => void; viewerPersona?: string }) {
+function AccountChips({ accounts }: { accounts: SalesContextAccount[] }) {
+  if (!accounts || accounts.length === 0) return null;
+  const visible = accounts.slice(0, 2);
+  const more = accounts.length - visible.length;
+  return (
+    <span className="inline-flex items-center gap-1 flex-wrap">
+      {visible.map((a) => (
+        <span
+          key={a.account_id}
+          className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-cyan-500/10 text-cyan-300 border-cyan-500/30"
+          title={`Heuristic match · confidence ${a.confidence.toFixed(2)}`}
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mr-1.5"></span>
+          {a.name}
+        </span>
+      ))}
+      {more > 0 && (
+        <span className="text-[10px] uppercase tracking-wider text-stadium-muted">+{more} more</span>
+      )}
+    </span>
+  );
+}
+
+function OwnerBadge({ owner, viewerPersona }: { owner: SalesContextOwner | null; viewerPersona?: string }) {
+  if (!owner) return null;
+  if (viewerPersona && owner.user_id === viewerPersona) return null;
+  const firstName = owner.name.split(" ")[0];
+  return (
+    <span
+      className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-amber-500/10 text-accent-gold border-amber-500/30"
+      title={owner.reason || "heuristic recommendation"}
+    >
+      RECOMMENDED FOR {firstName.toUpperCase()}
+    </span>
+  );
+}
+
+function ItemCard({
+  item,
+  compact = false,
+  onFeedback,
+  viewerPersona,
+  salesContext,
+}: {
+  item: Item;
+  compact?: boolean;
+  onFeedback?: (action: string) => void;
+  viewerPersona?: string;
+  salesContext?: SalesContext;
+}) {
   const [expanded, setExpanded] = useState(false);
   // Pick which persona's action to display:
   //  - if a viewerPersona is set (My Briefing), prefer their action
@@ -109,6 +182,18 @@ function ItemCard({ item, compact = false, onFeedback, viewerPersona }: { item: 
         <span className="text-xs text-stadium-muted font-mono">{timeAgo(item.published_at)}</span>
         <span className="text-xs text-stadium-muted">·</span>
         <span className="text-xs text-stadium-muted">{item.source_name}</span>
+        {salesContext && salesContext.accounts.length > 0 && (
+          <>
+            <span className="text-xs text-stadium-muted">·</span>
+            <AccountChips accounts={salesContext.accounts} />
+          </>
+        )}
+        {salesContext?.recommended_owner && (
+          <>
+            <span className="text-xs text-stadium-muted">·</span>
+            <OwnerBadge owner={salesContext.recommended_owner} viewerPersona={viewerPersona} />
+          </>
+        )}
       </div>
       <h3 className="font-semibold text-white leading-snug mb-1.5">
         {item.url ? (
@@ -238,7 +323,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
           </div>
           <div className="space-y-3">
             {data.top_three.map((it: Item) => (
-              <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} onFeedback={(a) => sendFeedback(it.id, a)} />
+              <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} />
             ))}
           </div>
         </div>
@@ -255,7 +340,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
           </div>
           <div className="space-y-3">
             {data.sections[k].map((it: Item) => (
-              <ItemCard key={it.id} item={it} compact={true} viewerPersona={personaId} onFeedback={(a) => sendFeedback(it.id, a)} />
+              <ItemCard key={it.id} item={it} compact={true} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} />
             ))}
           </div>
         </div>
@@ -266,6 +351,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
 
 function TeamFeed() {
   const [items, setItems] = useState<Item[]>([]);
+  const [salesContext, setSalesContext] = useState<SalesContextMap>({});
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("severity");
   const [loading, setLoading] = useState(true);
@@ -275,7 +361,11 @@ function TeamFeed() {
     const params = new URLSearchParams({ source: filter, sort });
     fetch(`/api/feed?${params}`)
       .then((r) => r.json())
-      .then((j) => { setItems(j.items || []); setLoading(false); })
+      .then((j) => {
+        setItems(j.items || []);
+        setSalesContext(j.sales_context || {});
+        setLoading(false);
+      })
       .catch(() => setLoading(false));
   }, [filter, sort]);
 
@@ -311,7 +401,7 @@ function TeamFeed() {
       </div>
       {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
         : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter, or run the cron to fetch sources.</div>
-        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} />)}</div>}
+        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} />)}</div>}
     </div>
   );
 }

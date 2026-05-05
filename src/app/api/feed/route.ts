@@ -3,6 +3,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
+import { getSalesContextBulk } from "@/lib/sales-context";
 import { SEVERITY_RANK, type Item } from "@/types";
 
 export const runtime = "nodejs";
@@ -34,5 +35,7 @@ export async function GET(req: NextRequest) {
     list.sort((a, b) => new Date(b.published_at).getTime() - new Date(a.published_at).getTime());
   }
 
-  return NextResponse.json({ items: list, total: list.length });
+  const salesContext = await getSalesContextBulk(list.map((i) => i.id), supa);
+
+  return NextResponse.json({ items: list, total: list.length, sales_context: salesContext });
 }
