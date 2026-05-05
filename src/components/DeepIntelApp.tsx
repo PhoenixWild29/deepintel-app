@@ -509,6 +509,197 @@ function Search() {
   );
 }
 
+interface DealCard {
+  deal_id: string;
+  deal_name: string;
+  account_name: string;
+  end_date: string | null;
+  renewal_target_date: string | null;
+  days_to_renewal: number | null;
+  amount: number | null;
+  currency: string | null;
+  task_id: string | null;
+  task_due_date: string | null;
+  task_status: string | null;
+  escalation_state: string | null;
+  assigned_user_id: string | null;
+  assigned_user_name: string | null;
+  notes: string | null;
+}
+
+interface MaintenanceDashboardResponse {
+  upcoming_renewals: DealCard[];
+  overdue_followups: DealCard[];
+  escalations: DealCard[];
+  generated_at: string;
+}
+
+function formatMoney(amount: number | null, currency: string | null): string {
+  if (amount === null || amount === undefined) return "";
+  const c = currency || "USD";
+  if (amount >= 1_000_000) return `${c} ${(amount / 1_000_000).toFixed(1)}M`;
+  if (amount >= 1_000) return `${c} ${(amount / 1_000).toFixed(0)}K`;
+  return `${c} ${amount}`;
+}
+
+function DealOpsCard({ card, tone, onMark }: { card: DealCard; tone: "renewal" | "overdue" | "escalation"; onMark: (taskId: string) => void }) {
+  const ringClass =
+    tone === "overdue"
+      ? "border-red-500/40 ring-1 ring-red-500/30"
+      : tone === "escalation"
+      ? "border-amber-500/40 ring-1 ring-amber-500/30"
+      : "border-stadium-border";
+  const dueLabel =
+    card.days_to_renewal === null
+      ? "no renewal date"
+      : card.days_to_renewal < 0
+      ? `${Math.abs(card.days_to_renewal)} days overdue`
+      : card.days_to_renewal === 0
+      ? "renewal target today"
+      : `renewal in ${card.days_to_renewal} days`;
+  return (
+    <div className={`bg-stadium-panel rounded-xl p-4 border ${ringClass} hover:bg-stadium-panelHover transition-all`}>
+      <div className="flex items-center gap-2 flex-wrap mb-2">
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-cyan-500/10 text-cyan-300 border-cyan-500/30">
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mr-1.5"></span>
+          {card.account_name}
+        </span>
+        <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">{dueLabel}</span>
+        {card.escalation_state === "aged" && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-amber-500/10 text-accent-gold border-amber-500/30">
+            ESCALATED — AGED
+          </span>
+        )}
+        {card.task_status === "overdue" && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-red-500/10 text-red-300 border-red-500/30">
+            OVERDUE
+          </span>
+        )}
+      </div>
+      <h3 className="font-semibold text-white leading-snug mb-1">{card.deal_name}</h3>
+      <div className="flex items-center gap-3 mb-2 text-xs text-stadium-muted">
+        {card.end_date && <span>contract ends {card.end_date}</span>}
+        {card.amount !== null && <span>· {formatMoney(card.amount, card.currency)}</span>}
+        {card.assigned_user_name && (
+          <span>· owner <span className="text-accent-gold font-semibold">{card.assigned_user_name.split(" ")[0]}</span></span>
+        )}
+      </div>
+      {card.notes && (
+        <p className="text-xs text-stadium-text/70 italic mb-2">{card.notes}</p>
+      )}
+      {card.task_id && card.task_status !== "done" && (
+        <div className="flex items-center gap-2 mt-3">
+          <button
+            onClick={() => onMark(card.task_id!)}
+            className="text-[10px] uppercase tracking-wider px-3 py-1.5 rounded border border-accent-blue/40 text-accent-blue hover:bg-accent-blue hover:text-stadium-bg transition-colors"
+          >
+            Mark followed up
+          </button>
+          {card.task_due_date && (
+            <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">task due {card.task_due_date}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DealOps() {
+  const [data, setData] = useState<MaintenanceDashboardResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+
+  useEffect(() => {
+    setLoading(true);
+    fetch("/api/deals/maintenance/dashboard")
+      .then((r) => r.json())
+      .then((j) => {
+        setData(j);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, [refreshNonce]);
+
+  const markFollowup = async (taskId: string) => {
+    try {
+      await fetch(`/api/tasks/${taskId}/mark-followup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ completed: false }),
+      });
+    } finally {
+      setRefreshNonce((n) => n + 1);
+    }
+  };
+
+  if (loading) return <div className="text-center py-12 text-stadium-muted">Loading deal ops…</div>;
+  if (!data) return <div className="text-center py-12 text-stadium-muted">No deal data yet.</div>;
+
+  const empty =
+    data.upcoming_renewals.length === 0 &&
+    data.overdue_followups.length === 0 &&
+    data.escalations.length === 0;
+
+  return (
+    <div className="space-y-8">
+      <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-5">
+        <h1 className="font-display text-3xl tracking-wide text-white mb-1">DEAL OPS</h1>
+        <p className="text-sm text-stadium-text/70">
+          Sponsorship lifecycle dashboard. <span className="text-accent-blue font-semibold">{data.upcoming_renewals.length}</span> upcoming · <span className="text-red-300 font-semibold">{data.overdue_followups.length}</span> overdue · <span className="text-accent-gold font-semibold">{data.escalations.length}</span> escalated.
+        </p>
+      </div>
+
+      {empty && (
+        <div className="text-center py-12 text-stadium-muted">
+          No deals tracked yet. Run the demo seed migration or POST to /api/deals/upsert to populate.
+        </div>
+      )}
+
+      {data.upcoming_renewals.length > 0 && (
+        <div>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-1 h-6 bg-accent-blue rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">UPCOMING RENEWALS</h2>
+          </div>
+          <div className="space-y-3">
+            {data.upcoming_renewals.map((c) => (
+              <DealOpsCard key={c.deal_id} card={c} tone="renewal" onMark={markFollowup} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {data.overdue_followups.length > 0 && (
+        <div>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-1 h-6 bg-red-500 rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">OVERDUE FOLLOW-UPS</h2>
+          </div>
+          <div className="space-y-3">
+            {data.overdue_followups.map((c) => (
+              <DealOpsCard key={c.task_id || c.deal_id} card={c} tone="overdue" onMark={markFollowup} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {data.escalations.length > 0 && (
+        <div>
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-1 h-6 bg-accent-gold rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">ESCALATIONS</h2>
+          </div>
+          <div className="space-y-3">
+            {data.escalations.map((c) => (
+              <DealOpsCard key={c.task_id || c.deal_id} card={c} tone="escalation" onMark={markFollowup} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface DeepIntelAppProps {
   userId: string;
   userName: string;
@@ -521,6 +712,7 @@ export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAp
   const VIEWS = [
     { id: "briefing", label: "MY BRIEFING" },
     { id: "feed",     label: "TEAM FEED" },
+    { id: "deals",    label: "DEAL OPS" },
     { id: "search",   label: "ASK" },
   ];
 
@@ -554,6 +746,7 @@ export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAp
       <main className="max-w-7xl mx-auto px-6 py-6">
         {view === "briefing" && <MyBriefing personaId={userId} />}
         {view === "feed"     && <TeamFeed />}
+        {view === "deals"    && <DealOps />}
         {view === "search"   && <Search />}
       </main>
 

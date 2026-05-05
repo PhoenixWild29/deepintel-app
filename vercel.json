@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/refresh-sources",
       "schedule": "0 */4 * * *"
+    },
+    {
+      "path": "/api/cron/deals-maintenance",
+      "schedule": "0 9 * * *"
     }
   ]
 }

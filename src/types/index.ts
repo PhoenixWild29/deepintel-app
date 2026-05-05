@@ -89,3 +89,30 @@ export interface SalesContext {
   accounts: SalesContextAccount[];
   recommended_owner: SalesContextOwner | null;
 }
+
+// PR-5/6 deal lifecycle — surfaced via /api/deals/maintenance/dashboard.
+export interface DealMaintenanceCard {
+  deal_id: string;
+  deal_name: string;
+  account_id: string;
+  account_name: string;
+  end_date: string | null;
+  renewal_target_date: string | null;
+  days_to_renewal: number | null;
+  amount: number | null;
+  currency: string | null;
+  task_id: string | null;
+  task_due_date: string | null;
+  task_status: string | null;
+  escalation_state: string | null;
+  assigned_user_id: string | null;
+  assigned_user_name: string | null;
+  notes: string | null;
+}
+
+export interface MaintenanceDashboard {
+  upcoming_renewals: DealMaintenanceCard[];
+  overdue_followups: DealMaintenanceCard[];
+  escalations: DealMaintenanceCard[];
+  generated_at: string;
+}
