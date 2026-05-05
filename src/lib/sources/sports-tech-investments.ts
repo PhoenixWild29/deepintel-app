@@ -185,10 +185,23 @@ function transformItem(rss: RssItem, feed: FeedSpec): RawItem | null {
   };
 }
 
+// Per-feed timeout. RSS fetches with no timeout can stall the whole
+// cron source phase if a feed degrades. 8s is plenty for these small
+// feeds; anything slower is operationally broken and should be skipped.
+const FEED_TIMEOUT_MS = 8_000;
+
 async function fetchFeed(feed: FeedSpec, allowlist: string[]): Promise<RawItem[]> {
-  const res = await fetch(feed.url, {
-    headers: { "User-Agent": "Mozilla/5.0 (DeepIntel-bot)" },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FEED_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(feed.url, {
+      headers: { "User-Agent": "Mozilla/5.0 (DeepIntel-bot)" },
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     console.warn(`[sports-tech-investments] ${feed.source}: HTTP ${res.status}`);
     return [];
@@ -225,11 +238,23 @@ export async function fetchSportsTechInvestments(): Promise<RawItem[]> {
       console.warn(`[sports-tech-investments] ${feed.source} error:`, msg);
     }
   }
-  // Dedup by external_id within this batch.
-  const seen = new Set<string>();
-  return all.filter((i) => {
-    if (seen.has(i.external_id)) return false;
-    seen.add(i.external_id);
-    return true;
-  });
+  // Dedup by external_id AND by normalized URL within this batch.
+  // Different feeds can echo the same story under different external_ids
+  // (different `${source}:${guid}` prefixes) but the underlying URL is
+  // usually identical. Strip query/fragment and trailing slash before
+  // comparing so tracking params don't break dedup.
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const out: RawItem[] = [];
+  for (const i of all) {
+    if (seenIds.has(i.external_id)) continue;
+    const normalizedUrl = i.url
+      ? i.url.replace(/[?#].*$/, "").replace(/\/$/, "").toLowerCase()
+      : "";
+    if (normalizedUrl && seenUrls.has(normalizedUrl)) continue;
+    seenIds.add(i.external_id);
+    if (normalizedUrl) seenUrls.add(normalizedUrl);
+    out.push(i);
+  }
+  return out;
 }
