@@ -44,9 +44,11 @@ export async function POST(
     update.status = "done";
     update.completed_at = new Date().toISOString();
   } else if (note) {
-    // Stash the note in deal_tasks doesn't have a notes column; we'd
-    // add one in PR-7 (feedback-driven ownership tuning). For now, the
-    // note shows up in the reminder_event row below.
+    // KNOWN DEBT: deal_tasks has no notes column, and reminder_events
+    // has no neutral-context note column either. We stash the note in
+    // reminder_events.error_message below for v0.1 — semantically muddy
+    // but the cleanest spot for a demo. PR-8 (governance) should add a
+    // proper notes/metadata jsonb column and stop overloading error_message.
   }
 
   const { data, error } = await supa

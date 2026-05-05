@@ -1,8 +1,19 @@
 -- 0009_seed_demo_deals.sql
--- OPTIONAL: demo seed data for the deal-maintenance dashboard.
--- Production environments can skip this migration entirely; the
--- dashboard will simply render empty until real deals are upserted via
--- POST /api/deals/upsert.
+--
+-- ============================================================
+-- OPTIONAL — DEMO SEED ONLY. SKIP IN PRODUCTION.
+-- ============================================================
+-- This migration ONLY exists to populate a demo. Production
+-- deployments should skip it entirely; the deal-maintenance
+-- dashboard renders empty cleanly until real deals are upserted
+-- via POST /api/deals/upsert.
+--
+-- Runbook for skipping:
+--   - When applying migrations manually via the Supabase SQL Editor,
+--     simply do not paste 0009_seed_demo_deals.sql.
+--   - When using a migration tool, exclude this file by name pattern
+--     (`*_seed_*.sql`) or add it to the tool's ignore list.
+-- ============================================================
 --
 -- All facts in this seed are PUBLIC KNOWLEDGE sponsorship pairings
 -- (Wells Fargo / PGA TOUR, AAA / NASCAR, etc.) with PLAUSIBLE BUT NOT

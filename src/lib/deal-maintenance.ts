@@ -244,6 +244,11 @@ export async function runDealMaintenance(
 
   // ------------------------------------------------------------------
   // 4) Total reminder_events count for visibility on growth.
+  //
+  // TODO(governance / PR-8): once retention policy is decided (e.g.
+  // archive events older than 365 days), add the deletion pass here and
+  // log both the new total and the rows pruned. For v0.1 we just surface
+  // the total so unbounded growth is visible in cron logs.
   // ------------------------------------------------------------------
   const { count, error: countErr } = await supa
     .from("reminder_events")
