@@ -42,9 +42,14 @@ create table if not exists account_people (
   source_confidence numeric(3,2) default 0.50,
   pii_level text default 'public_profile_only',
   created_at timestamptz default now(),
-  updated_at timestamptz default now(),
-  unique(account_id, full_name, coalesce(title, ''))
+  updated_at timestamptz default now()
 );
+
+-- Function-based uniqueness (coalesce on nullable title) goes in a unique
+-- index, not an inline table constraint — Postgres rejects function calls
+-- inside UNIQUE (...).
+create unique index if not exists account_people_unique_idx
+  on account_people(account_id, full_name, coalesce(title, ''));
 
 create index if not exists account_people_account_idx on account_people(account_id);
 create index if not exists account_people_name_idx on account_people(full_name);
@@ -63,9 +68,11 @@ create table if not exists crm_links (
   owner_name_cache text,
   owner_email_hash text,
   created_at timestamptz default now(),
-  updated_at timestamptz default now(),
-  unique(provider, external_company_id, coalesce(external_contact_id, ''))
+  updated_at timestamptz default now()
 );
+
+create unique index if not exists crm_links_unique_idx
+  on crm_links(provider, external_company_id, coalesce(external_contact_id, ''));
 
 create index if not exists crm_links_account_idx on crm_links(account_id);
 create index if not exists crm_links_owner_idx on crm_links(external_owner_id);
