@@ -39,3 +39,8 @@ Sportsbiz.docx
 # (these accumulate from script-generated docs and shouldn't pollute the repo)
 docs/*.docx
 docs/*.html
+
+# Strategic_Revenue_Engine/Archive/ holds binary copies of the four canonical
+# .md docs. The .md files are the source of truth and are tracked; the
+# .docx/.pdf duplicates are local-only.
+Strategic_Revenue_Engine/Archive/
