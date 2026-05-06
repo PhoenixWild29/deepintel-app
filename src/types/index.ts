@@ -116,3 +116,33 @@ export interface MaintenanceDashboard {
   escalations: DealMaintenanceCard[];
   generated_at: string;
 }
+
+// Ask Curator (replaces the prose-synthesis layer). Per-search,
+// post-retrieval, stateless. Re-ranks + annotates the pgvector result
+// set; never mutates DB-backed Item fields.
+export type CuratorStatus =
+  | "ok"
+  | "too_few_items"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error"
+  | "skipped_keyword";
+
+export interface CuratedItem {
+  item_id: string;
+  rank: number;
+  why_matched: string;
+  sportsbiz_relevance: number;
+}
+
+export interface DroppedItem {
+  item_id: string;
+  reason: string;
+}
+
+export interface CuratorResult {
+  kept: CuratedItem[];
+  dropped: DroppedItem[];
+  theme: string | null;
+}
