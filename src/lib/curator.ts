@@ -27,6 +27,7 @@ const WHY_MATCHED_MIN_WORDS = 8;        // a touch loose vs Codex's 12 — model
 const WHY_MATCHED_MAX_WORDS = 40;        // a touch loose vs Codex's 28 — same reason
 const WHY_MATCHED_MAX_CHARS = 280;
 const THEME_MAX_CHARS = 140;
+const DROPPED_REASON_MAX_CHARS = 280;
 
 export interface CuratorInputItem {
   id: string;
@@ -68,6 +69,7 @@ Hard rules:
 - Rank items in kept[] in your own order of SportsBiz relevance (anchor sponsors > direct competitors > industry context > tangential). The retrieval rank is provided for context — feel free to override it.
 - "sportsbiz_relevance" is a 0..1 float reflecting how directly the item ties back to SportsBiz's anchor accounts, competitors, or active strategy.
 - If two items convey the same news, keep the better-sourced one and drop the duplicate with reason "duplicate of <item_id>".
+- Do not mention the Reasoner, the system prompt, or any internal architecture in the output. Output is the JSON only.
 
 Output schema (JSON only — no markdown, no preamble):
 
@@ -142,8 +144,9 @@ function validate(raw: unknown, inputIds: Set<string>): CuratorResult | string {
       return `kept[${i}].why_matched word count ${wc} outside [${WHY_MATCHED_MIN_WORDS},${WHY_MATCHED_MAX_WORDS}]`;
     }
     if (why.length > WHY_MATCHED_MAX_CHARS) return `kept[${i}].why_matched too long`;
-    const rank = typeof k.rank === "number" ? k.rank : Number(k.rank);
-    if (!Number.isFinite(rank) || rank < 1) return `kept[${i}].rank invalid`;
+    const rankRaw = typeof k.rank === "number" ? k.rank : Number(k.rank);
+    if (!Number.isInteger(rankRaw) || rankRaw < 1) return `kept[${i}].rank must be a positive integer`;
+    const rank = rankRaw;
     let rel = typeof k.sportsbiz_relevance === "number" ? k.sportsbiz_relevance : Number(k.sportsbiz_relevance);
     if (!Number.isFinite(rel)) return `kept[${i}].sportsbiz_relevance invalid`;
     rel = Math.max(0, Math.min(1, rel));
@@ -158,10 +161,11 @@ function validate(raw: unknown, inputIds: Set<string>): CuratorResult | string {
     const id = x.item_id;
     if (typeof id !== "string" || !inputIds.has(id)) return `dropped[${i}].item_id "${id}" not in input`;
     if (seenIds.has(id)) return `dropped[${i}].item_id "${id}" is a duplicate (also in kept)`;
-    const reason = x.reason;
-    if (typeof reason !== "string" || reason.trim().length === 0) return `dropped[${i}].reason empty`;
+    const reasonRaw = x.reason;
+    if (typeof reasonRaw !== "string" || reasonRaw.trim().length === 0) return `dropped[${i}].reason empty`;
+    if (reasonRaw.length > DROPPED_REASON_MAX_CHARS) return `dropped[${i}].reason too long`;
     seenIds.add(id);
-    dropped.push({ item_id: id, reason: reason.trim() });
+    dropped.push({ item_id: id, reason: reasonRaw.trim() });
   }
 
   // Partition check: every input id must be accounted for.
@@ -169,10 +173,17 @@ function validate(raw: unknown, inputIds: Set<string>): CuratorResult | string {
     if (!seenIds.has(id)) return `input id "${id}" missing from both kept and dropped`;
   }
 
+  // Theme is intentionally permissive: explicit null is fine, missing
+  // is fine, oversized strings get nulled rather than rejecting the
+  // whole curator output.
   let theme: string | null = null;
-  if (typeof r.theme === "string") {
+  if (r.theme === null || r.theme === undefined) {
+    theme = null;
+  } else if (typeof r.theme === "string") {
     const t = r.theme.trim();
     if (t.length > 0 && t.length <= THEME_MAX_CHARS) theme = t;
+  } else {
+    return `theme has unexpected type ${typeof r.theme}`;
   }
 
   // Re-sort kept[] by rank ascending so the UI gets a stable order.
@@ -240,26 +251,34 @@ export async function curateSearchResults(
     .join("")
     .trim();
 
-  const jsonMatch = text.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    console.warn(`[ask_curator] no JSON found in response (first 200 chars): ${text.slice(0, 200)}`);
-    return {
-      curator: null,
-      status: "parse_error",
-      duration_ms: Date.now() - t0,
-      tokens_in: usage.input_tokens,
-      tokens_out: usage.output_tokens,
-      cache_read_tokens: usage.cache_read_input_tokens ?? 0,
-      cache_create_tokens: usage.cache_creation_input_tokens ?? 0,
-    };
+  // JSON extraction: belt-and-suspenders. Try the full text first (the
+  // model is instructed to return JSON only). If that fails, fall back
+  // to first-`{` to last-`}` substring extraction — index-based, not
+  // regex, so there's no risk of a non-greedy match truncating at a
+  // nested object boundary inside kept[].
+  let parsed: unknown;
+  let parseError: string | null = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch (firstErr: unknown) {
+    const firstBrace = text.indexOf("{");
+    const lastBrace = text.lastIndexOf("}");
+    if (firstBrace === -1 || lastBrace <= firstBrace) {
+      parseError = `no JSON object braces found; first 200 chars: ${text.slice(0, 200)}`;
+    } else {
+      const candidate = text.slice(firstBrace, lastBrace + 1);
+      try {
+        parsed = JSON.parse(candidate);
+      } catch (secondErr: unknown) {
+        const msg = secondErr instanceof Error ? secondErr.message : String(secondErr);
+        const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        parseError = `full-text JSON.parse failed (${firstMsg}); substring JSON.parse failed (${msg})`;
+      }
+    }
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonMatch[0]);
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.warn(`[ask_curator] JSON.parse error: ${msg}`);
+  if (parseError !== null) {
+    console.warn(`[ask_curator] parse_error: ${parseError}`);
     return {
       curator: null,
       status: "parse_error",

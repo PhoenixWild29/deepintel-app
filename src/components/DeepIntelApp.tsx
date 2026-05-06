@@ -610,18 +610,25 @@ function Search() {
       {hasSearched && (loading
         ? <div className="text-center py-12 text-stadium-muted">Searching…</div>
         : (() => {
-            const useCurator = curator && curatorStatus === "ok";
             const itemsById = new Map(results.map((r) => [r.id, r]));
-            const keptCards = useCurator
-              ? curator!.kept
+            const keptCardsRaw = curator
+              ? curator.kept
                   .map((k) => ({ k, item: itemsById.get(k.item_id) }))
                   .filter((x): x is { k: CuratedItemDTO; item: Item } => Boolean(x.item))
               : [];
-            const droppedCards = useCurator
-              ? curator!.dropped
+            const droppedCards = curator
+              ? curator.dropped
                   .map((d) => ({ d, item: itemsById.get(d.item_id) }))
                   .filter((x): x is { d: DroppedItemDTO; item: Item } => Boolean(x.item))
               : [];
+            // Defensive: validator should already guarantee kept ids hydrate,
+            // but if the mapping is somehow empty while we have raw results,
+            // fall back to embedding order rather than rendering an empty page.
+            const useCurator =
+              !!curator &&
+              curatorStatus === "ok" &&
+              (keptCardsRaw.length > 0 || results.length === 0);
+            const keptCards = useCurator ? keptCardsRaw : [];
             // Curator-unavailable notice fires only on semantic searches where
             // we tried to curate but couldn't — not on keyword fallback or the
             // intentional too-few-items skip.

@@ -73,8 +73,14 @@ export async function POST(req: NextRequest) {
       // Audit-log the curator decision (service-role insert; B4a-RLS-compliant).
       // We do NOT store the raw query — only its hash — because future search
       // queries may contain customer-sensitive context.
+      //
+      // Supabase's insert() resolves with { error } for PostgREST/RLS/schema
+      // failures (it doesn't throw), so we explicitly inspect the returned
+      // error in addition to wrapping in try/catch for runtime errors. A
+      // silent audit-write failure would mask an RLS misconfiguration or
+      // schema drift, which defeats the point of the audit trail.
       try {
-        await supa.from("audit_log").insert({
+        const { error: auditError } = await supa.from("audit_log").insert({
           agent_id: "ask_curator",
           tool: "curate_search_results",
           args: {
@@ -92,9 +98,12 @@ export async function POST(req: NextRequest) {
           },
           security_flags: [],
         });
+        if (auditError) {
+          console.warn("[ask_curator] audit_log insert returned error:", auditError.message);
+        }
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
-        console.warn("[ask_curator] audit_log insert failed:", msg);
+        console.warn("[ask_curator] audit_log insert threw:", msg);
       }
 
       return NextResponse.json({
