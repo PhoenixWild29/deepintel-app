@@ -132,7 +132,7 @@ export default function LoginPage() {
         </div>
 
         <div className="text-center text-[10px] uppercase tracking-widest text-stadium-muted">
-          Demo build · Credentials are fake · No real auth
+          Demo build · Credentials are public convenience values · Backed by real Supabase Auth
         </div>
       </div>
     </div>

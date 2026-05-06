@@ -8,9 +8,8 @@
 // Read-only.
 
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getServiceClient } from "@/lib/supabase";
-import { SESSION_COOKIE, isDemoUserId } from "@/lib/auth-demo";
+import { getSessionPersona } from "@/lib/auth";
 import { RENEWAL_WINDOW_DAYS } from "@/lib/deal-maintenance";
 
 export const runtime = "nodejs";
@@ -81,9 +80,8 @@ function daysUntil(dateStr: string | null): number | null {
 }
 
 export async function GET() {
-  const cookieStore = await cookies();
-  const session = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!session || !isDemoUserId(session)) {
+  const session = await getSessionPersona();
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
