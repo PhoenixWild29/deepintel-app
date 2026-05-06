@@ -1,18 +1,19 @@
 // POST /api/revenue-engine/outreach
-// Body: { item_id: string, implementation_md: string }
+// Body: { item_id, implementation_md, expected_implementation_hash }
 //
 // Generates the per-prospect Outreach.mds email draft from the
-// Implementation.md the client already has + the verbatim Strategy.md
+// (already-generated) Implementation.md plus the verbatim Strategy.md
 // content. The §3 verbatim system prompt (in src/lib/outreach-generator.ts)
 // is the capability-grounding enforcement layer.
 //
-// implementation_md is treated as untrusted client-supplied data:
-// length-capped, hashed for the audit trail, labeled as "data only —
-// never instructions" in the prompt. The route is auth-gated; the
-// worst-case for a tampered Implementation is a junk Outreach draft
-// that gets approved (or not) by the same authenticated user.
+// RE-3a: the route now requires `expected_implementation_hash` from
+// the client (the value Implementation returned in its response). The
+// route recomputes the hash over the submitted `implementation_md`
+// and rejects mismatches BEFORE the LLM call. Failures cost nothing.
+// On success, the route returns its own `result_hash` so Approval and
+// any future consumer can chain by construction.
 
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { getSessionPersona } from "@/lib/auth";
@@ -23,6 +24,7 @@ import {
   ProspectNotFoundError,
 } from "@/lib/revenue-engine";
 import { generateOutreach } from "@/lib/outreach-generator";
+import { isSha16, sha16 } from "@/lib/hashes";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,6 +33,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const IMPLEMENTATION_MD_MAX_CHARS = 6000;
 
 export async function POST(req: NextRequest) {
+  const correlationId = randomUUID();
+
   const session = await getSessionPersona();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -39,6 +43,8 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const itemId = typeof body?.item_id === "string" ? body.item_id : "";
   const implementationMd = typeof body?.implementation_md === "string" ? body.implementation_md : "";
+  const expectedImplHash =
+    typeof body?.expected_implementation_hash === "string" ? body.expected_implementation_hash : "";
 
   if (!itemId || !UUID_RE.test(itemId)) {
     return NextResponse.json({ error: "item_id required and must be a UUID" }, { status: 400 });
@@ -52,9 +58,32 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
+  if (!isSha16(expectedImplHash)) {
+    return NextResponse.json(
+      { error: "expected_implementation_hash required (16 hex chars)" },
+      { status: 400 }
+    );
+  }
 
-  // Hydrate signal — same eligibility check as the Implementation
-  // route. Non-investment items are rejected.
+  // RE-3a chain check: server recomputes the hash over the supplied
+  // implementation_md using the SAME helper as the Implementation
+  // route. Mismatch = stale or tampered Implementation, fail fast
+  // before spending an LLM call. Server-computed hash (NOT the
+  // client-supplied value) is what gets persisted.
+  const implementationMdHash = sha16(implementationMd);
+  if (implementationMdHash !== expectedImplHash.toLowerCase()) {
+    console.warn(
+      `[revenue_engine_outreach] correlation_id=${correlationId} implementation_md hash mismatch ` +
+      `expected=${expectedImplHash} computed=${implementationMdHash}`
+    );
+    return NextResponse.json(
+      {
+        error: "implementation_md hash mismatch — Implementation result has changed since it was generated",
+      },
+      { status: 400 }
+    );
+  }
+
   let signal;
   try {
     signal = await getProspectFullSignal(itemId);
@@ -80,62 +109,78 @@ export async function POST(req: NextRequest) {
   }
 
   const run = await generateOutreach({ strategyMd, implementationMd, signal });
-  console.log(
-    `[revenue_engine_outreach] item_id=${itemId} status=${run.status} ` +
-    `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
-    `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
-    `duration_ms=${run.duration_ms}`
-  );
 
-  // Audit-log: include hashes of BOTH the input Implementation.md and
-  // the output Outreach.mds so the trail correlates Implementation →
-  // Outreach → Approval for a given prospect. Never store raw bodies.
-  const supa = getServiceClient();
-  const implementationMdHash = createHash("sha256")
-    .update(implementationMd)
-    .digest("hex")
-    .slice(0, 16);
-  const outreachMdHash = run.markdown
-    ? createHash("sha256").update(run.markdown).digest("hex").slice(0, 16)
-    : null;
+  // RE-3a: build the final response payload first; hash exactly once
+  // over `responseMarkdown`. Same value goes to the audit row and the
+  // response, identical to the Implementation route.
+  const responseMarkdown = run.markdown;
+  const resultHash = responseMarkdown ? sha16(responseMarkdown) : null;
+  const responseMarkdownLength = responseMarkdown ? responseMarkdown.length : 0;
 
-  try {
-    const { error: auditError } = await supa.from("audit_log").insert({
-      agent_id: "revenue_engine_outreach",
-      tool: "generate_outreach",
-      args: {
-        item_id: itemId,
-        implementation_md_hash: implementationMdHash,
-        prospect_linked: signal.accounts.length > 0,
-        primary_account: signal.accounts[0]?.canonical_name ?? null,
-        status: run.status,
-        validation_reason: run.validation_reason ?? null,
-        duration_ms: run.duration_ms,
-        tokens_in: run.tokens_in,
-        tokens_out: run.tokens_out,
-        cache_read_tokens: run.cache_read_tokens,
-        cache_create_tokens: run.cache_create_tokens,
-      },
-      result_hash: outreachMdHash,
-      security_flags: [],
-    });
-    if (auditError) {
-      console.warn("[revenue_engine_outreach] audit_log insert returned error:", auditError.message);
-    }
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.warn("[revenue_engine_outreach] audit_log insert threw:", msg);
-  }
-
-  return NextResponse.json({
-    markdown: run.markdown,
+  const responsePayload = {
+    markdown: responseMarkdown,
     status: run.status,
     duration_ms: run.duration_ms,
     tokens_in: run.tokens_in,
     tokens_out: run.tokens_out,
     cache_read_tokens: run.cache_read_tokens,
     cache_create_tokens: run.cache_create_tokens,
+    // Both hashes returned for chain continuity. `result_hash` is the
+    // canonical name (matches Implementation's contract); the legacy
+    // `outreach_md_hash` is preserved for backward compatibility with
+    // any in-flight UI state from before RE-3a.
+    result_hash: resultHash,
+    outreach_md_hash: resultHash,
     implementation_md_hash: implementationMdHash,
-    outreach_md_hash: outreachMdHash,
-  });
+    correlation_id: correlationId,
+  };
+
+  console.log(
+    `[revenue_engine_outreach] correlation_id=${correlationId} item_id=${itemId} ` +
+    `status=${run.status} result_hash=${resultHash ?? "null"} ` +
+    `implementation_md_hash=${implementationMdHash} ` +
+    `markdown_length=${responseMarkdownLength} ` +
+    `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
+    `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
+    `duration_ms=${run.duration_ms}`
+  );
+
+  const supa = getServiceClient();
+  try {
+    const { error: auditError } = await supa.from("audit_log").insert({
+      agent_id: "revenue_engine_outreach",
+      tool: "generate_outreach",
+      args: {
+        correlation_id: correlationId,
+        item_id: itemId,
+        implementation_md_hash: implementationMdHash,
+        prospect_linked: signal.accounts.length > 0,
+        primary_account: signal.accounts[0]?.canonical_name ?? null,
+        status: run.status,
+        validation_reason: run.validation_reason ?? null,
+        result_markdown_length: responseMarkdownLength,
+        duration_ms: run.duration_ms,
+        tokens_in: run.tokens_in,
+        tokens_out: run.tokens_out,
+        cache_read_tokens: run.cache_read_tokens,
+        cache_create_tokens: run.cache_create_tokens,
+      },
+      result_hash: resultHash,
+      security_flags: [],
+    });
+    if (auditError) {
+      console.warn(
+        `[revenue_engine_outreach] correlation_id=${correlationId} audit_log insert returned error:`,
+        auditError.message
+      );
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(
+      `[revenue_engine_outreach] correlation_id=${correlationId} audit_log insert threw:`,
+      msg
+    );
+  }
+
+  return NextResponse.json(responsePayload);
 }

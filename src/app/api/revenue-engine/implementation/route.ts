@@ -6,11 +6,16 @@
 // verbatim Strategy.md content from the canonical Plan file.
 //
 // Auth-gated by B4b session. Service-role for the read; LLM call via
-// the existing claude.ts wrapper. Audit-logs every run with a hash of
-// the generated markdown (no raw body) so RLS / observability stays
-// honest under B4a.
+// the existing claude.ts wrapper.
+//
+// RE-3a: the response includes `result_hash` so the Outreach route
+// can validate cross-route hash continuity. The audit row's
+// `result_hash` is the SAME value that goes into the response —
+// computed once via the shared sha16() helper, threaded through.
+// Length + correlation_id are stored as audit metadata for forensics;
+// raw markdown content is never persisted in audit_log.
 
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { getSessionPersona } from "@/lib/auth";
@@ -21,6 +26,7 @@ import {
   ProspectNotFoundError,
 } from "@/lib/revenue-engine";
 import { generateImplementation } from "@/lib/implementation-generator";
+import { sha16 } from "@/lib/hashes";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,6 +34,8 @@ export const dynamic = "force-dynamic";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
+  const correlationId = randomUUID();
+
   const session = await getSessionPersona();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -39,7 +47,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "item_id required and must be a UUID" }, { status: 400 });
   }
 
-  // Hydrate signal. Distinct error classes drive 404 vs 400.
   let signal;
   try {
     signal = await getProspectFullSignal(itemId);
@@ -55,8 +62,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 
-  // Fetch Strategy.md from disk (RE-1 helper). Missing required
-  // sections surface as a 500 with a clear log.
   let strategyMd: string;
   try {
     strategyMd = await getStrategyMarkdown();
@@ -67,33 +72,54 @@ export async function POST(req: NextRequest) {
   }
 
   const run = await generateImplementation(strategyMd, signal);
+
+  // RE-3a: build the final response payload FIRST. Compute the hash
+  // exactly once over `responseMarkdown` (the same string that will
+  // ship in the response body). Both the audit row and the response
+  // reference the same `resultHash`, eliminating any conceptual drift
+  // between hash input and response body.
+  const responseMarkdown = run.markdown;
+  const resultHash = responseMarkdown ? sha16(responseMarkdown) : null;
+  const responseMarkdownLength = responseMarkdown ? responseMarkdown.length : 0;
+
+  const responsePayload = {
+    markdown: responseMarkdown,
+    status: run.status,
+    duration_ms: run.duration_ms,
+    tokens_in: run.tokens_in,
+    tokens_out: run.tokens_out,
+    cache_read_tokens: run.cache_read_tokens,
+    cache_create_tokens: run.cache_create_tokens,
+    result_hash: resultHash,
+    correlation_id: correlationId,
+  };
+
   console.log(
-    `[revenue_engine_implementation] item_id=${itemId} status=${run.status} ` +
+    `[revenue_engine_implementation] correlation_id=${correlationId} item_id=${itemId} ` +
+    `status=${run.status} result_hash=${resultHash ?? "null"} ` +
+    `markdown_length=${responseMarkdownLength} ` +
     `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
     `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
     `duration_ms=${run.duration_ms}`
   );
 
-  // Audit-log the run (B4a-compliant service-role write). Codex
-  // tightener: store result_hash, never the raw markdown body. Inspect
-  // the returned { error } in addition to try/catch — Supabase
-  // insert() resolves with { error } rather than throwing on
-  // PostgREST/RLS/schema failures.
+  // Audit-log row uses the SAME resultHash as the response payload.
+  // No raw markdown content is persisted; length + correlation_id are
+  // safe forensics metadata.
   const supa = getServiceClient();
-  const resultHash = run.markdown
-    ? createHash("sha256").update(run.markdown).digest("hex").slice(0, 16)
-    : null;
   try {
     const { error: auditError } = await supa.from("audit_log").insert({
       agent_id: "revenue_engine_implementation",
       tool: "generate_implementation",
       args: {
+        correlation_id: correlationId,
         item_id: itemId,
         prospect_linked: signal.accounts.length > 0,
         linked_account_count: signal.accounts.length,
         primary_account: signal.accounts[0]?.canonical_name ?? null,
         status: run.status,
         validation_reason: run.validation_reason ?? null,
+        result_markdown_length: responseMarkdownLength,
         duration_ms: run.duration_ms,
         tokens_in: run.tokens_in,
         tokens_out: run.tokens_out,
@@ -104,20 +130,18 @@ export async function POST(req: NextRequest) {
       security_flags: [],
     });
     if (auditError) {
-      console.warn("[revenue_engine_implementation] audit_log insert returned error:", auditError.message);
+      console.warn(
+        `[revenue_engine_implementation] correlation_id=${correlationId} audit_log insert returned error:`,
+        auditError.message
+      );
     }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.warn("[revenue_engine_implementation] audit_log insert threw:", msg);
+    console.warn(
+      `[revenue_engine_implementation] correlation_id=${correlationId} audit_log insert threw:`,
+      msg
+    );
   }
 
-  return NextResponse.json({
-    markdown: run.markdown,
-    status: run.status,
-    duration_ms: run.duration_ms,
-    tokens_in: run.tokens_in,
-    tokens_out: run.tokens_out,
-    cache_read_tokens: run.cache_read_tokens,
-    cache_create_tokens: run.cache_create_tokens,
-  });
+  return NextResponse.json(responsePayload);
 }

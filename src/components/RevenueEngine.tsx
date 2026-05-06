@@ -41,6 +41,10 @@ interface ImplementationDraft {
   markdown: string | null;
   status: ImplementationStatus;
   duration_ms?: number;
+  // RE-3a: server-computed sha16 of the response markdown. The UI
+  // threads this as `expected_implementation_hash` into the Outreach
+  // call so the chain correlates by construction.
+  result_hash?: string;
 }
 
 interface OutreachDraft {
@@ -48,6 +52,8 @@ interface OutreachDraft {
   markdown: string | null;
   status: OutreachStatus;
   duration_ms?: number;
+  result_hash?: string;
+  implementation_md_hash?: string;
 }
 
 function timeAgo(iso: string): string {
@@ -193,9 +199,9 @@ export default function RevenueEngine() {
 
   // Per-item Outreach.mds results. Same cache + in-flight pattern as
   // Implementation. Outreach also carries hashes for the audit trail.
-  const [outreachByItem, setOutreachByItem] = useState<
-    Record<string, OutreachDraft & { implementation_md_hash?: string; outreach_md_hash?: string }>
-  >({});
+  // OutreachDraft already carries result_hash and implementation_md_hash
+  // (RE-3a); the explicit Record type just keeps the cache shape clear.
+  const [outreachByItem, setOutreachByItem] = useState<Record<string, OutreachDraft>>({});
   const outreachInFlightRef = useRef<Set<string>>(new Set());
   const [outreachLoadingFor, setOutreachLoadingFor] = useState<string | null>(null);
   const [outreachError, setOutreachError] = useState<string | null>(null);
@@ -264,7 +270,12 @@ export default function RevenueEngine() {
       .then(async (r) => {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-        return j as { markdown: string | null; status: ImplementationStatus; duration_ms: number };
+        return j as {
+          markdown: string | null;
+          status: ImplementationStatus;
+          duration_ms: number;
+          result_hash?: string | null;
+        };
       })
       .then((j) => {
         setImplByItem((prev) => ({
@@ -274,6 +285,7 @@ export default function RevenueEngine() {
             markdown: j.markdown,
             status: j.status,
             duration_ms: j.duration_ms,
+            result_hash: j.result_hash ?? undefined,
           },
         }));
       })
@@ -292,17 +304,30 @@ export default function RevenueEngine() {
   }, [selectedId, implByItem]);
 
   // Outreach.mds generation chains off a successful Implementation.md.
-  // Same in-flight + cache-by-item-id discipline; failures cache so we
-  // don't infinite-loop, and re-click on the prospect card retries.
+  // RE-3a: requires impl.result_hash to be present. If a stale cached
+  // Implementation entry is missing result_hash (e.g. UI loaded before
+  // the deploy that started returning it), clear that entry so a
+  // fresh Implementation generation kicks off and produces the hash.
   useEffect(() => {
     if (!selectedId) return;
     const impl = implByItem[selectedId];
     if (!impl || impl.status !== "ok" || !impl.markdown) return;
+    if (!impl.result_hash) {
+      // Stale pre-RE-3a cache. Drop it; the Implementation effect will
+      // re-fire and produce a result_hash.
+      setImplByItem((prev) => {
+        const next = { ...prev };
+        delete next[selectedId];
+        return next;
+      });
+      return;
+    }
     if (outreachByItem[selectedId]) return;
     if (outreachInFlightRef.current.has(selectedId)) return;
 
     const itemId = selectedId;
     const implementationMd = impl.markdown;
+    const expectedImplementationHash = impl.result_hash;
     outreachInFlightRef.current.add(itemId);
     setOutreachLoadingFor(itemId);
     setOutreachError(null);
@@ -310,7 +335,11 @@ export default function RevenueEngine() {
     fetch("/api/revenue-engine/outreach", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ item_id: itemId, implementation_md: implementationMd }),
+      body: JSON.stringify({
+        item_id: itemId,
+        implementation_md: implementationMd,
+        expected_implementation_hash: expectedImplementationHash,
+      }),
     })
       .then(async (r) => {
         const j = await r.json();
@@ -321,6 +350,7 @@ export default function RevenueEngine() {
           duration_ms: number;
           implementation_md_hash?: string;
           outreach_md_hash?: string | null;
+          result_hash?: string | null;
         };
       })
       .then((j) => {
@@ -331,7 +361,10 @@ export default function RevenueEngine() {
             markdown: j.markdown,
             status: j.status,
             implementation_md_hash: j.implementation_md_hash,
-            outreach_md_hash: j.outreach_md_hash ?? undefined,
+            // Prefer the canonical RE-3a `result_hash`; fall back to
+            // the legacy `outreach_md_hash` field for any in-flight
+            // call that overlapped the deploy.
+            result_hash: j.result_hash ?? j.outreach_md_hash ?? undefined,
           },
         }));
       })
@@ -380,13 +413,18 @@ export default function RevenueEngine() {
       // state change (the demo-narrative point is that the click
       // happened, not whether the audit row landed).
       setApproval(selectedId, { approved: true });
+      // RE-3a: post-RE-3a Outreach responses always carry result_hash.
+      // (The fall-back compatibility window for in-flight calls during
+      // the deploy is handled in the response-parse step that already
+      // sets result_hash from either j.result_hash or j.outreach_md_hash.)
+      const outreachHash = currentOutreach.result_hash;
       await fetch("/api/revenue-engine/approval", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           item_id: selectedId,
           implementation_md_hash: currentOutreach.implementation_md_hash,
-          outreach_md_hash: currentOutreach.outreach_md_hash,
+          outreach_md_hash: outreachHash,
         }),
       }).catch((e) => console.warn("[revenue-engine] approval audit POST failed:", e));
     } finally {
