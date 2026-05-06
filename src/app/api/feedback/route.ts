@@ -18,9 +18,8 @@
 //     linked to those accounts route to corrected_user_id.
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getServiceClient } from "@/lib/supabase";
-import { SESSION_COOKIE, isDemoUserId } from "@/lib/auth-demo";
+import { getSessionPersona } from "@/lib/auth";
 import type { PersonaId } from "@/types";
 
 export const runtime = "nodejs";
@@ -30,12 +29,11 @@ const VALID_ACTIONS = new Set(["open", "dismiss", "forward", "thumbs_up", "thumb
 const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
 
 export async function POST(req: NextRequest) {
-  // Demo gate: derive user_id from session, not from request body. The
-  // body's user_id field is ignored — feedback is always attributed to
-  // the logged-in user.
-  const cookieStore = await cookies();
-  const session = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!session || !isDemoUserId(session)) {
+  // B4b: derive user_id from the Supabase session's app_metadata, not
+  // from the request body. The body's user_id field is ignored —
+  // feedback is always attributed to the logged-in user.
+  const session = await getSessionPersona();
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

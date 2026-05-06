@@ -10,11 +10,10 @@
 //    fall back to live computation from the items table. Brief is null.
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getServiceClient } from "@/lib/supabase";
 import { computeBriefingForPersona, utcDateString } from "@/lib/briefing-compute";
 import { getSalesContextBulk } from "@/lib/sales-context";
-import { SESSION_COOKIE, isDemoUserId } from "@/lib/auth-demo";
+import { getSessionPersona } from "@/lib/auth";
 import type { Item, PersonaId } from "@/types";
 
 export const runtime = "nodejs";
@@ -35,16 +34,15 @@ export async function GET(
 ) {
   const { userId: urlUserId } = await params;
 
-  // Demo gate: trust the session cookie, not the URL.
-  const cookieStore = await cookies();
-  const session = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!session || !isDemoUserId(session)) {
+  // B4b: trust the Supabase session's app_metadata.persona_id, not the URL.
+  const sessionPersona = await getSessionPersona();
+  if (!sessionPersona) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (urlUserId !== session) {
+  if (urlUserId !== sessionPersona) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
-  const userId = session as PersonaId;
+  const userId: PersonaId = sessionPersona;
   const supa = getServiceClient();
 
   // 1. Try the stored briefing for today's UTC date.

@@ -10,9 +10,8 @@
 // resets escalation_state to 'none' so the cron stops aging it.
 
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { getServiceClient } from "@/lib/supabase";
-import { SESSION_COOKIE, isDemoUserId } from "@/lib/auth-demo";
+import { getSessionPersona } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,9 +22,8 @@ export async function POST(
 ) {
   const { id } = await params;
 
-  const cookieStore = await cookies();
-  const session = cookieStore.get(SESSION_COOKIE)?.value;
-  if (!session || !isDemoUserId(session)) {
+  const session = await getSessionPersona();
+  if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
