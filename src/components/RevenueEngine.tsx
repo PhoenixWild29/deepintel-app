@@ -210,9 +210,14 @@ export default function RevenueEngine() {
   }, []);
 
   // Kick off Implementation.md generation when a prospect gets selected.
-  // Skip if we already have a result cached or an in-flight POST for the
-  // same item_id (Codex tightener: prevents duplicate Claude calls /
-  // duplicate audit_log rows on rapid clicks).
+  // Skip if we already have ANY result cached (success or failure) or
+  // an in-flight POST for the same item_id. Caching failures here
+  // prevents an infinite retry loop on persistent errors. Retry-after-
+  // failure works via the card click handler: if the user clicks an
+  // already-selected card that has a failed cached result, the click
+  // handler clears the cache entry, which re-triggers this effect on
+  // the next render. (Codex final-checklist: "re-pick should allow
+  // retry after failure.")
   useEffect(() => {
     if (!selectedId) return;
     if (implByItem[selectedId]) return;
@@ -307,7 +312,26 @@ export default function RevenueEngine() {
                 key={p.item_id}
                 prospect={p}
                 selected={p.item_id === selectedId}
-                onSelect={() => setSelectedId(p.item_id)}
+                onSelect={() => {
+                  // If the user re-clicks the same card that's
+                  // currently selected AND its cached result is a
+                  // failure, clear the cache so the generation effect
+                  // re-fires for a retry. Successful cache entries
+                  // stick (no point regenerating identical input).
+                  if (p.item_id === selectedId) {
+                    const cur = implByItem[p.item_id];
+                    if (cur && cur.status !== "ok") {
+                      setImplByItem((prev) => {
+                        const next = { ...prev };
+                        delete next[p.item_id];
+                        return next;
+                      });
+                      setImplError(null);
+                    }
+                    return;
+                  }
+                  setSelectedId(p.item_id);
+                }}
               />
             ))}
           </div>
@@ -341,7 +365,7 @@ export default function RevenueEngine() {
           error={
             implError ||
             (currentImpl && currentImpl.status !== "ok"
-              ? `Generator unavailable ${statusLabel(currentImpl.status)} — pick a different prospect or retry by deselecting and re-selecting this one.`
+              ? `Generator unavailable ${statusLabel(currentImpl.status)} — click this prospect's card again to retry.`
               : null)
           }
           emptyState={
