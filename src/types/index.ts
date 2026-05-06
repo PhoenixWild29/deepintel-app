@@ -181,3 +181,21 @@ export interface ImplementationDraft {
   status: ImplementationStatus;
   generated_at?: string;
 }
+
+// RE-3 Outreach.mds generation. Mirrors the ImplementationDraft shape
+// so the UI's per-item state machine handles both panes uniformly.
+export type OutreachStatus =
+  | "ok"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error"
+  | "ineligible"
+  | "not_found";
+
+export interface OutreachDraft {
+  item_id: string;
+  markdown: string | null;
+  status: OutreachStatus;
+  generated_at?: string;
+}

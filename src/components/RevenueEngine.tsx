@@ -22,7 +22,7 @@ interface Prospect {
   account_name: string | null;
 }
 
-type ImplementationStatus =
+type GenStatus =
   | "ok"
   | "timeout"
   | "parse_error"
@@ -31,10 +31,22 @@ type ImplementationStatus =
   | "ineligible"
   | "not_found";
 
+// Implementation and Outreach share the same status union; alias them
+// so the UI's per-pane state machines look uniform.
+type ImplementationStatus = GenStatus;
+type OutreachStatus = GenStatus;
+
 interface ImplementationDraft {
   item_id: string;
   markdown: string | null;
   status: ImplementationStatus;
+  duration_ms?: number;
+}
+
+interface OutreachDraft {
+  item_id: string;
+  markdown: string | null;
+  status: OutreachStatus;
   duration_ms?: number;
 }
 
@@ -148,7 +160,7 @@ function MarkdownPane({
   );
 }
 
-function statusLabel(s: ImplementationStatus): string {
+function statusLabel(s: GenStatus): string {
   switch (s) {
     case "timeout": return "[timeout]";
     case "parse_error": return "[parse error]";
@@ -175,9 +187,25 @@ export default function RevenueEngine() {
   // which item_ids currently have an outstanding POST so rapid clicks
   // can't double-trigger generation.
   const [implByItem, setImplByItem] = useState<Record<string, ImplementationDraft>>({});
-  const inFlightRef = useRef<Set<string>>(new Set());
+  const implInFlightRef = useRef<Set<string>>(new Set());
   const [implLoadingFor, setImplLoadingFor] = useState<string | null>(null);
   const [implError, setImplError] = useState<string | null>(null);
+
+  // Per-item Outreach.mds results. Same cache + in-flight pattern as
+  // Implementation. Outreach also carries hashes for the audit trail.
+  const [outreachByItem, setOutreachByItem] = useState<
+    Record<string, OutreachDraft & { implementation_md_hash?: string; outreach_md_hash?: string }>
+  >({});
+  const outreachInFlightRef = useRef<Set<string>>(new Set());
+  const [outreachLoadingFor, setOutreachLoadingFor] = useState<string | null>(null);
+  const [outreachError, setOutreachError] = useState<string | null>(null);
+
+  // Approval gate state, per item_id. `checked` toggles the checkbox;
+  // `approved` flips when Send is clicked (UI-only state per spec).
+  const [approvalByItem, setApprovalByItem] = useState<
+    Record<string, { checked: boolean; approved: boolean }>
+  >({});
+  const [approvalSubmitting, setApprovalSubmitting] = useState(false);
 
   useEffect(() => {
     setProspectsLoading(true);
@@ -221,10 +249,10 @@ export default function RevenueEngine() {
   useEffect(() => {
     if (!selectedId) return;
     if (implByItem[selectedId]) return;
-    if (inFlightRef.current.has(selectedId)) return;
+    if (implInFlightRef.current.has(selectedId)) return;
 
     const itemId = selectedId;
-    inFlightRef.current.add(itemId);
+    implInFlightRef.current.add(itemId);
     setImplLoadingFor(itemId);
     setImplError(null);
 
@@ -258,14 +286,113 @@ export default function RevenueEngine() {
         }));
       })
       .finally(() => {
-        inFlightRef.current.delete(itemId);
+        implInFlightRef.current.delete(itemId);
         setImplLoadingFor((cur) => (cur === itemId ? null : cur));
       });
   }, [selectedId, implByItem]);
 
+  // Outreach.mds generation chains off a successful Implementation.md.
+  // Same in-flight + cache-by-item-id discipline; failures cache so we
+  // don't infinite-loop, and re-click on the prospect card retries.
+  useEffect(() => {
+    if (!selectedId) return;
+    const impl = implByItem[selectedId];
+    if (!impl || impl.status !== "ok" || !impl.markdown) return;
+    if (outreachByItem[selectedId]) return;
+    if (outreachInFlightRef.current.has(selectedId)) return;
+
+    const itemId = selectedId;
+    const implementationMd = impl.markdown;
+    outreachInFlightRef.current.add(itemId);
+    setOutreachLoadingFor(itemId);
+    setOutreachError(null);
+
+    fetch("/api/revenue-engine/outreach", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id: itemId, implementation_md: implementationMd }),
+    })
+      .then(async (r) => {
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        return j as {
+          markdown: string | null;
+          status: OutreachStatus;
+          duration_ms: number;
+          implementation_md_hash?: string;
+          outreach_md_hash?: string | null;
+        };
+      })
+      .then((j) => {
+        setOutreachByItem((prev) => ({
+          ...prev,
+          [itemId]: {
+            item_id: itemId,
+            markdown: j.markdown,
+            status: j.status,
+            implementation_md_hash: j.implementation_md_hash,
+            outreach_md_hash: j.outreach_md_hash ?? undefined,
+          },
+        }));
+      })
+      .catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        setOutreachError(msg);
+        setOutreachByItem((prev) => ({
+          ...prev,
+          [itemId]: { item_id: itemId, markdown: null, status: "error" },
+        }));
+      })
+      .finally(() => {
+        outreachInFlightRef.current.delete(itemId);
+        setOutreachLoadingFor((cur) => (cur === itemId ? null : cur));
+      });
+  }, [selectedId, implByItem, outreachByItem]);
+
   const selected = prospects.find((p) => p.item_id === selectedId) ?? null;
   const currentImpl = selectedId ? implByItem[selectedId] : null;
+  const currentOutreach = selectedId ? outreachByItem[selectedId] : null;
   const implLoading = implLoadingFor !== null && implLoadingFor === selectedId;
+  const outreachLoading = outreachLoadingFor !== null && outreachLoadingFor === selectedId;
+  const currentApproval = selectedId ? approvalByItem[selectedId] : undefined;
+  const approvalChecked = currentApproval?.checked ?? false;
+  const approved = currentApproval?.approved ?? false;
+  const sendEnabled =
+    !!selectedId && currentOutreach?.status === "ok" && approvalChecked && !approved && !approvalSubmitting;
+
+  const setApproval = (
+    itemId: string,
+    patch: Partial<{ checked: boolean; approved: boolean }>
+  ) => {
+    setApprovalByItem((prev) => {
+      const existing = prev[itemId] ?? { checked: false, approved: false };
+      return { ...prev, [itemId]: { ...existing, ...patch } };
+    });
+  };
+
+  const onSendClick = async () => {
+    if (!selectedId || !currentOutreach || currentOutreach.status !== "ok") return;
+    setApprovalSubmitting(true);
+    try {
+      // Optimistically flip approved so the pill renders even if the
+      // audit POST takes a moment. The audit row is best-effort —
+      // failures are logged to the console but don't block the UI
+      // state change (the demo-narrative point is that the click
+      // happened, not whether the audit row landed).
+      setApproval(selectedId, { approved: true });
+      await fetch("/api/revenue-engine/approval", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          item_id: selectedId,
+          implementation_md_hash: currentOutreach.implementation_md_hash,
+          outreach_md_hash: currentOutreach.outreach_md_hash,
+        }),
+      }).catch((e) => console.warn("[revenue-engine] approval audit POST failed:", e));
+    } finally {
+      setApprovalSubmitting(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -313,20 +440,49 @@ export default function RevenueEngine() {
                 prospect={p}
                 selected={p.item_id === selectedId}
                 onSelect={() => {
-                  // If the user re-clicks the same card that's
-                  // currently selected AND its cached result is a
-                  // failure, clear the cache so the generation effect
-                  // re-fires for a retry. Successful cache entries
-                  // stick (no point regenerating identical input).
+                  // Re-click semantics (Codex tightener):
+                  //  - Same card already selected:
+                  //    * If Implementation failed → clear Implementation,
+                  //      Outreach, and approval for that item and retrigger.
+                  //    * If Implementation OK but Outreach failed → clear
+                  //      ONLY Outreach + approval (avoid wasting an LLM
+                  //      call to regenerate Implementation).
+                  //    * If everything succeeded → no-op.
+                  //  - Different card → just select; the new card starts
+                  //    its own state cleanly.
                   if (p.item_id === selectedId) {
-                    const cur = implByItem[p.item_id];
-                    if (cur && cur.status !== "ok") {
+                    const impl = implByItem[p.item_id];
+                    const out = outreachByItem[p.item_id];
+                    if (impl && impl.status !== "ok") {
                       setImplByItem((prev) => {
                         const next = { ...prev };
                         delete next[p.item_id];
                         return next;
                       });
+                      setOutreachByItem((prev) => {
+                        const next = { ...prev };
+                        delete next[p.item_id];
+                        return next;
+                      });
+                      setApprovalByItem((prev) => {
+                        const next = { ...prev };
+                        delete next[p.item_id];
+                        return next;
+                      });
                       setImplError(null);
+                      setOutreachError(null);
+                    } else if (out && out.status !== "ok") {
+                      setOutreachByItem((prev) => {
+                        const next = { ...prev };
+                        delete next[p.item_id];
+                        return next;
+                      });
+                      setApprovalByItem((prev) => {
+                        const next = { ...prev };
+                        delete next[p.item_id];
+                        return next;
+                      });
+                      setOutreachError(null);
                     }
                     return;
                   }
@@ -376,36 +532,93 @@ export default function RevenueEngine() {
         />
         <MarkdownPane
           title="OUTREACH.MDS"
-          subtitle="Email draft"
-          body={null}
-          emptyState={
+          subtitle={
             selected
-              ? "Generator arrives in RE-3."
-              : "Select a prospect above. Outreach generator arrives in RE-3."
+              ? currentOutreach?.status === "ok"
+                ? "Email draft · Generated"
+                : outreachLoading
+                  ? "Generating outreach…"
+                  : currentOutreach
+                    ? `Generator unavailable ${statusLabel(currentOutreach.status)}`
+                    : currentImpl?.status === "ok"
+                      ? "Queued — generates after Implementation.md"
+                      : "Email draft"
+              : "Email draft"
+          }
+          body={currentOutreach?.status === "ok" ? currentOutreach.markdown : null}
+          loading={outreachLoading}
+          error={
+            outreachError ||
+            (currentOutreach && currentOutreach.status !== "ok"
+              ? `Generator unavailable ${statusLabel(currentOutreach.status)} — click this prospect's card again to retry.`
+              : null)
+          }
+          emptyState={
+            !selected
+              ? "Pick a prospect above. The Outreach.mds email draft generates automatically once the Implementation.md brief is ready."
+              : !currentImpl || currentImpl.status !== "ok"
+                ? "Waiting for Implementation.md to complete — Outreach.mds is grounded in that brief."
+                : undefined
           }
         />
       </div>
 
-      {/* Approval gate placeholder */}
+      {/* Approval gate (RE-3) — checkbox + send button. Send fires
+          a UI state change AND an audit POST. NO email is sent. */}
       <div className="bg-stadium-panel border border-stadium-border rounded-xl p-4">
-        <div className="text-[10px] font-display tracking-widest text-stadium-muted mb-2">
-          APPROVAL GATE
+        <div className="flex items-center justify-between mb-2">
+          <div className="text-[10px] font-display tracking-widest text-stadium-muted">
+            APPROVAL GATE
+          </div>
+          {selected && (
+            <div className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+              {selected.account_name || selected.headline.slice(0, 50)}
+            </div>
+          )}
         </div>
-        <div className="flex items-center gap-3 mb-2 opacity-50 cursor-not-allowed">
-          <input type="checkbox" disabled className="w-4 h-4 accent-accent-blue" />
-          <label className="text-xs text-stadium-text/80">
+        <div
+          className={`flex items-center gap-3 mb-3 ${
+            !selectedId || currentOutreach?.status !== "ok" ? "opacity-50 cursor-not-allowed" : ""
+          }`}
+        >
+          <input
+            type="checkbox"
+            id="approval-gate-checkbox"
+            checked={approvalChecked}
+            disabled={!selectedId || currentOutreach?.status !== "ok" || approved}
+            onChange={(e) => {
+              if (!selectedId) return;
+              setApproval(selectedId, { checked: e.target.checked });
+            }}
+            className="w-4 h-4 accent-accent-blue"
+          />
+          <label
+            htmlFor="approval-gate-checkbox"
+            className="text-xs text-stadium-text/80 select-none"
+          >
             I confirm every claim in this outreach is grounded in Strategy.md
           </label>
         </div>
-        <button
-          type="button"
-          disabled
-          className="text-xs uppercase tracking-widest font-display px-4 py-2 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
-        >
-          Send (locked)
-        </button>
+        {approved ? (
+          <span className="inline-flex items-center px-3 py-2 rounded-lg text-xs uppercase tracking-widest font-display border bg-emerald-500/10 text-emerald-300 border-emerald-500/40">
+            ✓ Approved (demo)
+          </span>
+        ) : (
+          <button
+            type="button"
+            disabled={!sendEnabled}
+            onClick={onSendClick}
+            className={`text-xs uppercase tracking-widest font-display px-4 py-2 rounded-lg border transition-colors ${
+              sendEnabled
+                ? "bg-accent-blue text-stadium-bg border-accent-blue hover:bg-cyan-400 shadow-[0_0_12px_rgba(0,180,216,0.4)]"
+                : "bg-stadium-bg border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
+            }`}
+          >
+            {approvalSubmitting ? "Sending…" : sendEnabled ? "Send" : "Send (locked)"}
+          </button>
+        )}
         <div className="text-[10px] uppercase tracking-wider text-stadium-muted mt-3 italic">
-          No actual email is sent in this prototype. Approval gate wires up in RE-3.
+          No actual email is sent in this prototype.
         </div>
       </div>
     </div>
