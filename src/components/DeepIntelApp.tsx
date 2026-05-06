@@ -497,13 +497,12 @@ function Search() {
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [mode, setMode] = useState<string>("");
-  const [synthesis, setSynthesis] = useState<string | null>(null);
 
   // Search runs on explicit submit (Enter / button / suggestion click) — NOT
-  // on every keystroke. Reason: each search hits OpenAI's embeddings API
-  // and Claude's synthesis call; per-keystroke would burn both budgets.
+  // on every keystroke. Each call hits OpenAI's embeddings API; per-keystroke
+  // would burn the budget.
   const run = async (query: string) => {
-    if (!query.trim()) { setResults([]); setHasSearched(false); setSynthesis(null); return; }
+    if (!query.trim()) { setResults([]); setHasSearched(false); return; }
     setLoading(true);
     setHasSearched(true);
     try {
@@ -515,7 +514,6 @@ function Search() {
       const j = await res.json();
       setResults(j.items || []);
       setMode(j.mode || "");
-      setSynthesis(j.synthesis ?? null);
     } finally { setLoading(false); }
   };
 
@@ -580,12 +578,6 @@ function Search() {
               <div className="text-[10px] font-display tracking-widest text-accent-blue">{results.length} {results.length === 1 ? "RESULT" : "RESULTS"}</div>
               {mode && <div className="text-[10px] uppercase tracking-wider text-stadium-muted">{mode === "semantic" ? "Semantic" : "Keyword fallback"}</div>}
             </div>
-            {synthesis && (
-              <div className="bg-stadium-panel border-l-2 border-accent-blue rounded-r-lg p-4 mb-2">
-                <div className="text-[10px] font-display tracking-widest text-accent-blue mb-2">SYNTHESIS</div>
-                <div className="text-sm text-stadium-text leading-relaxed italic whitespace-pre-line">{synthesis}</div>
-              </div>
-            )}
             {results.map((it) => <ItemCard key={it.id} item={it} compact={true} />)}
             {results.length === 0 && <div className="text-center py-12 text-stadium-muted">No matches.</div>}
           </div>)}
