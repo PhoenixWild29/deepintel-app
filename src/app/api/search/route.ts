@@ -4,12 +4,21 @@
 // works during an outage).
 //
 // Auth: middleware-gated. The route assumes a valid demo session.
+//
+// Ask Curator: when the semantic path returns >=3 items, the
+// retrieval set is passed to the Ask Curator agent (Claude Sonnet
+// 4.6) which re-ranks for SportsBiz relevance, annotates each kept
+// item with a "why this matched" line, drops irrelevant items with a
+// reason, and returns a one-line theme. Strict validation; fail-soft
+// on any error path returns the embedding-ranked set with a
+// curator_status indicating why the curator output is missing.
 
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { embed } from "@/lib/embeddings";
-import { generateSynthesis, type SynthInputItem } from "@/lib/synthesis";
-import { SEVERITY_RANK, type Item } from "@/types";
+import { curateSearchResults, type CuratorInputItem } from "@/lib/curator";
+import { SEVERITY_RANK, type Item, type PersonaId } from "@/types";
 
 interface SemanticItem extends Item {
   similarity?: number;
@@ -17,6 +26,10 @@ interface SemanticItem extends Item {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function hashQuery(q: string): string {
+  return createHash("sha256").update(q).digest("hex").slice(0, 16);
+}
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
@@ -33,39 +46,71 @@ export async function POST(req: NextRequest) {
     });
     if (error) {
       console.error("[search] match_items rpc error:", error.message);
-      // Fall through to keyword fallback
+      // Fall through to keyword fallback.
     } else {
       const items = (data as SemanticItem[]) || [];
-      // Synthesis still runs server-side so the analyst-layer Claude pass
-      // continues to log usage + telemetry; the UI no longer displays the
-      // text, but the field remains in the response for any future surface
-      // that wants to render it.
-      const synthInputs: SynthInputItem[] = items.map((it) => ({
-        severity: it.severity,
-        source_category: it.source_category,
+      const curatorInputs: CuratorInputItem[] = items.map((it, i) => ({
+        id: it.id,
+        rank: i + 1,
+        similarity: typeof it.similarity === "number" ? it.similarity : null,
         headline: it.headline,
         ai_summary: it.ai_summary,
-        similarity: typeof it.similarity === "number" ? it.similarity : null,
+        severity: it.severity,
+        source_category: it.source_category,
+        source_name: it.source_name || null,
+        published_at: it.published_at || null,
+        tags: Array.isArray(it.tags) ? it.tags : [],
+        persona_relevance: (Array.isArray(it.persona_relevance) ? it.persona_relevance : []) as PersonaId[],
       }));
-      const synth = await generateSynthesis(query, synthInputs);
+      const run = await curateSearchResults(query, curatorInputs);
       console.log(
-        `[synthesis] q="${query.slice(0, 50)}" items=${items.length} ` +
-        `tokens_in=${synth.tokensIn} tokens_out=${synth.tokensOut} ` +
-        `cache_read=${synth.cacheReadTokens} cache_create=${synth.cacheCreateTokens} ` +
-        `duration_ms=${synth.durationMs} fallback=${synth.fallback}`
+        `[ask_curator] q_hash=${hashQuery(query)} items=${items.length} status=${run.status} ` +
+        `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
+        `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
+        `duration_ms=${run.duration_ms}`
       );
+
+      // Audit-log the curator decision (service-role insert; B4a-RLS-compliant).
+      // We do NOT store the raw query — only its hash — because future search
+      // queries may contain customer-sensitive context.
+      try {
+        await supa.from("audit_log").insert({
+          agent_id: "ask_curator",
+          tool: "curate_search_results",
+          args: {
+            query_hash: hashQuery(query),
+            mode: "semantic",
+            input_item_ids: curatorInputs.map((c) => c.id),
+            kept_item_ids: run.curator?.kept.map((k) => k.item_id) ?? [],
+            dropped_item_ids: run.curator?.dropped.map((d) => d.item_id) ?? [],
+            status: run.status,
+            duration_ms: run.duration_ms,
+            tokens_in: run.tokens_in,
+            tokens_out: run.tokens_out,
+            cache_read_tokens: run.cache_read_tokens,
+            cache_create_tokens: run.cache_create_tokens,
+          },
+          security_flags: [],
+        });
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.warn("[ask_curator] audit_log insert failed:", msg);
+      }
+
       return NextResponse.json({
         items,
         total: items.length,
         mode: "semantic",
-        synthesis: synth.text,
-        synthesis_fallback: synth.fallback,
+        curator: run.curator,
+        curator_status: run.status,
       });
     }
   }
 
   // Keyword fallback — used when the embedding call failed (no API key,
-  // OpenAI outage, etc.) or the rpc errored. Same shape as before.
+  // OpenAI outage, etc.) or the rpc errored. Curator does NOT run on
+  // this path; keyword fallback is already a degraded resilience path
+  // and an extra Claude call there undermines the cost-control intent.
   const supa = getServiceClient();
   const since = new Date(Date.now() - 14 * 86400 * 1000).toISOString();
   const { data, error } = await supa
@@ -83,5 +128,11 @@ export async function POST(req: NextRequest) {
       (SEVERITY_RANK[a.severity] ?? 3) -
       (SEVERITY_RANK[b.severity] ?? 3)
   );
-  return NextResponse.json({ items: list, total: list.length, mode: "keyword" });
+  return NextResponse.json({
+    items: list,
+    total: list.length,
+    mode: "keyword",
+    curator: null,
+    curator_status: "skipped_keyword",
+  });
 }

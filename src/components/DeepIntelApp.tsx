@@ -203,6 +203,8 @@ function ItemCard({
   onOwnerCorrect,
   viewerPersona,
   salesContext,
+  whyMatched,
+  droppedReason,
 }: {
   item: Item;
   compact?: boolean;
@@ -210,6 +212,8 @@ function ItemCard({
   onOwnerCorrect?: (correctedUserId: string) => void;
   viewerPersona?: string;
   salesContext?: SalesContext;
+  whyMatched?: string;
+  droppedReason?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [correctedJustNow, setCorrectedJustNow] = useState(false);
@@ -261,6 +265,16 @@ function ItemCard({
           </>
         )}
       </div>
+      {whyMatched && (
+        <div className="mb-1.5 text-[11px] italic text-accent-blue/90 leading-snug">
+          Why this matched — {whyMatched}
+        </div>
+      )}
+      {droppedReason && (
+        <div className="mb-1.5 text-[11px] italic text-stadium-muted leading-snug">
+          Hidden by curator — {droppedReason}
+        </div>
+      )}
       <h3 className="font-semibold text-white leading-snug mb-1.5">
         {item.url ? (
           <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:text-accent-blue transition-colors">{item.headline}</a>
@@ -491,12 +505,31 @@ function TeamFeed() {
   );
 }
 
+interface CuratedItemDTO {
+  item_id: string;
+  rank: number;
+  why_matched: string;
+  sportsbiz_relevance: number;
+}
+interface DroppedItemDTO {
+  item_id: string;
+  reason: string;
+}
+interface CuratorDTO {
+  kept: CuratedItemDTO[];
+  dropped: DroppedItemDTO[];
+  theme: string | null;
+}
+
 function Search() {
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Item[]>([]);
+  const [curator, setCurator] = useState<CuratorDTO | null>(null);
+  const [curatorStatus, setCuratorStatus] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [mode, setMode] = useState<string>("");
+  const [showDropped, setShowDropped] = useState(false);
 
   // Search runs on explicit submit (Enter / button / suggestion click) — NOT
   // on every keystroke. Each call hits OpenAI's embeddings API; per-keystroke
@@ -505,6 +538,7 @@ function Search() {
     if (!query.trim()) { setResults([]); setHasSearched(false); return; }
     setLoading(true);
     setHasSearched(true);
+    setShowDropped(false);
     try {
       const res = await fetch("/api/search", {
         method: "POST",
@@ -514,6 +548,8 @@ function Search() {
       const j = await res.json();
       setResults(j.items || []);
       setMode(j.mode || "");
+      setCurator(j.curator || null);
+      setCuratorStatus(j.curator_status || "");
     } finally { setLoading(false); }
   };
 
@@ -573,14 +609,74 @@ function Search() {
       </div>
       {hasSearched && (loading
         ? <div className="text-center py-12 text-stadium-muted">Searching…</div>
-        : <div className="space-y-3">
-            <div className="flex items-center justify-between mb-1">
-              <div className="text-[10px] font-display tracking-widest text-accent-blue">{results.length} {results.length === 1 ? "RESULT" : "RESULTS"}</div>
-              {mode && <div className="text-[10px] uppercase tracking-wider text-stadium-muted">{mode === "semantic" ? "Semantic" : "Keyword fallback"}</div>}
-            </div>
-            {results.map((it) => <ItemCard key={it.id} item={it} compact={true} />)}
-            {results.length === 0 && <div className="text-center py-12 text-stadium-muted">No matches.</div>}
-          </div>)}
+        : (() => {
+            const useCurator = curator && curatorStatus === "ok";
+            const itemsById = new Map(results.map((r) => [r.id, r]));
+            const keptCards = useCurator
+              ? curator!.kept
+                  .map((k) => ({ k, item: itemsById.get(k.item_id) }))
+                  .filter((x): x is { k: CuratedItemDTO; item: Item } => Boolean(x.item))
+              : [];
+            const droppedCards = useCurator
+              ? curator!.dropped
+                  .map((d) => ({ d, item: itemsById.get(d.item_id) }))
+                  .filter((x): x is { d: DroppedItemDTO; item: Item } => Boolean(x.item))
+              : [];
+            // Curator-unavailable notice fires only on semantic searches where
+            // we tried to curate but couldn't — not on keyword fallback or the
+            // intentional too-few-items skip.
+            const showUnavailableNotice =
+              mode === "semantic" &&
+              !useCurator &&
+              curatorStatus &&
+              curatorStatus !== "ok" &&
+              curatorStatus !== "skipped_keyword" &&
+              curatorStatus !== "too_few_items";
+            return (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between mb-1">
+                  <div className="text-[10px] font-display tracking-widest text-accent-blue">
+                    {(useCurator ? keptCards.length : results.length)} {(useCurator ? keptCards.length : results.length) === 1 ? "RESULT" : "RESULTS"}
+                  </div>
+                  {mode && <div className="text-[10px] uppercase tracking-wider text-stadium-muted">{mode === "semantic" ? "Semantic" : "Keyword fallback"}</div>}
+                </div>
+                {useCurator && curator!.theme && (
+                  <div className="text-[11px] italic text-stadium-muted/90 mb-1">{curator!.theme}</div>
+                )}
+                {showUnavailableNotice && (
+                  <div className="text-[10px] uppercase tracking-wider text-stadium-muted/80 mb-1 italic">
+                    Curator unavailable — showing semantic-match order
+                  </div>
+                )}
+                {useCurator
+                  ? keptCards.map(({ k, item }) => (
+                      <ItemCard key={item.id} item={item} compact={true} whyMatched={k.why_matched} />
+                    ))
+                  : results.map((it) => <ItemCard key={it.id} item={it} compact={true} />)
+                }
+                {results.length === 0 && <div className="text-center py-12 text-stadium-muted">No matches.</div>}
+                {useCurator && droppedCards.length > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowDropped((v) => !v)}
+                      className="mt-3 text-[10px] uppercase tracking-widest text-stadium-muted hover:text-accent-blue transition-colors"
+                    >
+                      {showDropped ? `▾ Hide ${droppedCards.length} curated-out` : `▸ +${droppedCards.length} hidden by curator`}
+                    </button>
+                    {showDropped && (
+                      <div className="space-y-3 mt-3 opacity-70">
+                        {droppedCards.map(({ d, item }) => (
+                          <ItemCard key={item.id} item={item} compact={true} droppedReason={d.reason} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()
+      )}
     </div>
   );
 }
