@@ -61,12 +61,25 @@ export async function middleware(req: NextRequest) {
   const authed = !error && !!data?.user;
 
   if (!authed) {
+    // Codex SSR gotcha: getUser() may have written cookie-clear
+    // mutations into `response` via setAll (e.g. an expired refresh
+    // token gets cleared). If we return a fresh NextResponse here we
+    // lose those Set-Cookie headers. Copy them onto the new response
+    // so cookie clears actually propagate to the browser.
+    let out: NextResponse;
     if (path.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      out = NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    } else {
+      const loginUrl = req.nextUrl.clone();
+      loginUrl.pathname = "/login";
+      out = NextResponse.redirect(loginUrl);
     }
-    const url = req.nextUrl.clone();
-    url.pathname = "/login";
-    return NextResponse.redirect(url);
+    for (const c of response.cookies.getAll()) {
+      // ResponseCookie shape from NextResponse — set() accepts the
+      // same option fields it returns.
+      out.cookies.set(c);
+    }
+    return out;
   }
 
   return response;
