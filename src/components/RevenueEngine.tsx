@@ -1,17 +1,14 @@
 "use client";
 
-// Revenue Engine tab — RE-1 read-only foundation.
+// Revenue Engine tab.
 // Spec: Strategic_Revenue_Engine/Strategic_Revenue_Engine_Prototype_Spec.md
 //
-// What ships in RE-1:
-//   - Prospect picker (3-5 real cards from /api/revenue-engine/prospects)
-//   - Strategy.md pane (verbatim from /api/revenue-engine/strategy)
-//   - Implementation.md and Outreach.mds panes show empty states
-//   - Approval-gate placeholder (disabled checkbox + locked button + footer)
-//
-// LLM generators land in RE-2 / RE-3.
+// RE-1 shipped: tab, prospect picker, Strategy.md pane (read-only).
+// RE-2 (this PR): Implementation.md generator wired up — pick a prospect,
+//   the brief generates from real signal + Strategy.md and renders.
+// RE-3 (next): Outreach.mds generator + approval gate.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -23,6 +20,22 @@ interface Prospect {
   source_name: string | null;
   account_id: string | null;
   account_name: string | null;
+}
+
+type ImplementationStatus =
+  | "ok"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error"
+  | "ineligible"
+  | "not_found";
+
+interface ImplementationDraft {
+  item_id: string;
+  markdown: string | null;
+  status: ImplementationStatus;
+  duration_ms?: number;
 }
 
 function timeAgo(iso: string): string {
@@ -135,6 +148,18 @@ function MarkdownPane({
   );
 }
 
+function statusLabel(s: ImplementationStatus): string {
+  switch (s) {
+    case "timeout": return "[timeout]";
+    case "parse_error": return "[parse error]";
+    case "validation_error": return "[validation error]";
+    case "ineligible": return "[ineligible]";
+    case "not_found": return "[not found]";
+    case "error": return "[error]";
+    default: return "";
+  }
+}
+
 export default function RevenueEngine() {
   const [prospects, setProspects] = useState<Prospect[]>([]);
   const [prospectsLoading, setProspectsLoading] = useState(true);
@@ -144,6 +169,15 @@ export default function RevenueEngine() {
   const [strategy, setStrategy] = useState<string | null>(null);
   const [strategyLoading, setStrategyLoading] = useState(true);
   const [strategyError, setStrategyError] = useState<string | null>(null);
+
+  // Per-item Implementation.md results. Cache by item_id so re-picking
+  // the same prospect doesn't re-fire the LLM call. inFlight tracks
+  // which item_ids currently have an outstanding POST so rapid clicks
+  // can't double-trigger generation.
+  const [implByItem, setImplByItem] = useState<Record<string, ImplementationDraft>>({});
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const [implLoadingFor, setImplLoadingFor] = useState<string | null>(null);
+  const [implError, setImplError] = useState<string | null>(null);
 
   useEffect(() => {
     setProspectsLoading(true);
@@ -175,7 +209,58 @@ export default function RevenueEngine() {
       .finally(() => setStrategyLoading(false));
   }, []);
 
+  // Kick off Implementation.md generation when a prospect gets selected.
+  // Skip if we already have a result cached or an in-flight POST for the
+  // same item_id (Codex tightener: prevents duplicate Claude calls /
+  // duplicate audit_log rows on rapid clicks).
+  useEffect(() => {
+    if (!selectedId) return;
+    if (implByItem[selectedId]) return;
+    if (inFlightRef.current.has(selectedId)) return;
+
+    const itemId = selectedId;
+    inFlightRef.current.add(itemId);
+    setImplLoadingFor(itemId);
+    setImplError(null);
+
+    fetch("/api/revenue-engine/implementation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id: itemId }),
+    })
+      .then(async (r) => {
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        return j as { markdown: string | null; status: ImplementationStatus; duration_ms: number };
+      })
+      .then((j) => {
+        setImplByItem((prev) => ({
+          ...prev,
+          [itemId]: {
+            item_id: itemId,
+            markdown: j.markdown,
+            status: j.status,
+            duration_ms: j.duration_ms,
+          },
+        }));
+      })
+      .catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        setImplError(msg);
+        setImplByItem((prev) => ({
+          ...prev,
+          [itemId]: { item_id: itemId, markdown: null, status: "error" },
+        }));
+      })
+      .finally(() => {
+        inFlightRef.current.delete(itemId);
+        setImplLoadingFor((cur) => (cur === itemId ? null : cur));
+      });
+  }, [selectedId, implByItem]);
+
   const selected = prospects.find((p) => p.item_id === selectedId) ?? null;
+  const currentImpl = selectedId ? implByItem[selectedId] : null;
+  const implLoading = implLoadingFor !== null && implLoadingFor === selectedId;
 
   return (
     <div className="space-y-6">
@@ -240,12 +325,29 @@ export default function RevenueEngine() {
         />
         <MarkdownPane
           title="IMPLEMENTATION.MD"
-          subtitle="Per-prospect brief"
-          body={null}
-          emptyState={
+          subtitle={
             selected
-              ? "Generator arrives in RE-2."
-              : "Select a prospect above. Generator arrives in RE-2."
+              ? currentImpl?.status === "ok"
+                ? `Generated · ${currentImpl.duration_ms ? Math.round(currentImpl.duration_ms / 100) / 10 + "s" : "ok"}`
+                : implLoading
+                  ? "Generating brief…"
+                  : currentImpl
+                    ? `Generator unavailable ${statusLabel(currentImpl.status)}`
+                    : "Per-prospect brief"
+              : "Per-prospect brief"
+          }
+          body={currentImpl?.status === "ok" ? currentImpl.markdown : null}
+          loading={implLoading}
+          error={
+            implError ||
+            (currentImpl && currentImpl.status !== "ok"
+              ? `Generator unavailable ${statusLabel(currentImpl.status)} — pick a different prospect or retry by deselecting and re-selecting this one.`
+              : null)
+          }
+          emptyState={
+            !selected
+              ? "Pick a prospect above to generate a real Implementation.md brief grounded in Strategy.md and the prospect's signal."
+              : undefined
           }
         />
         <MarkdownPane

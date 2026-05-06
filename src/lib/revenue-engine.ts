@@ -11,7 +11,52 @@
 // is 3-5 cards reliably. If zero exist, return [].
 
 import { getServiceClient } from "./supabase";
-import type { RevenueProspect } from "@/types";
+import type { RevenueProspect, Severity, SourceCategory } from "@/types";
+
+// RE-2 helper types — full prospect signal hydrated for the
+// Implementation.md generator. Linked accounts come back ordered by
+// confidence desc, capped at LINKED_ACCOUNT_CAP. Anchor accounts
+// surface first when their confidence ties.
+const LINKED_ACCOUNT_CAP = 5;
+
+export interface ProspectAccountContext {
+  account_id: string;
+  canonical_name: string;
+  industry: string | null;
+  region: string | null;
+  is_anchor: boolean;
+  confidence: number | null;
+}
+
+export interface ProspectFullSignal {
+  item: {
+    id: string;
+    headline: string;
+    ai_summary: string | null;
+    raw_summary: string | null;
+    severity: Severity;
+    source_category: SourceCategory;
+    source_name: string | null;
+    published_at: string;
+    tags: string[];
+    persona_relevance: string[];
+  };
+  accounts: ProspectAccountContext[];
+}
+
+export class ProspectNotFoundError extends Error {
+  constructor(itemId: string) {
+    super(`item ${itemId} not found`);
+    this.name = "ProspectNotFoundError";
+  }
+}
+
+export class ProspectIneligibleError extends Error {
+  constructor(itemId: string, category: string) {
+    super(`item ${itemId} has source_category=${category}; only investment items are eligible`);
+    this.name = "ProspectIneligibleError";
+  }
+}
 
 // Spec target is 3-5 cards; we cap at 5 and let the UI render whatever
 // the data layer has. If the picker comes back empty/sparse we surface
@@ -126,4 +171,111 @@ export async function getProspectCandidates(): Promise<RevenueProspect[]> {
   // If we have fewer than TARGET_MIN, that's still fine — return what we
   // have and let the UI render an empty/sparse state honestly.
   return out;
+}
+
+interface ItemFullRow {
+  id: string;
+  headline: string;
+  ai_summary: string | null;
+  raw_summary: string | null;
+  severity: Severity;
+  source_category: SourceCategory;
+  source_name: string | null;
+  published_at: string;
+  tags: string[] | null;
+  persona_relevance: string[] | null;
+}
+
+interface AccountFullJoinRow {
+  account_id: string;
+  confidence: number | null;
+  accounts:
+    | { id: string; canonical_name: string; industry: string | null; region: string | null; is_anchor: boolean | null }
+    | { id: string; canonical_name: string; industry: string | null; region: string | null; is_anchor: boolean | null }[]
+    | null;
+}
+
+function pickAccount(field: AccountFullJoinRow["accounts"]) {
+  if (!field) return null;
+  return Array.isArray(field) ? field[0] ?? null : field;
+}
+
+/**
+ * Hydrate the full signal for a single item: the item record itself
+ * plus all linked accounts ordered by confidence desc (anchors first
+ * on confidence ties), capped at LINKED_ACCOUNT_CAP.
+ *
+ * Throws ProspectNotFoundError if the item doesn't exist, and
+ * ProspectIneligibleError if it isn't an investment-category item.
+ * Both are converted to clean HTTP responses by the route.
+ */
+export async function getProspectFullSignal(itemId: string): Promise<ProspectFullSignal> {
+  const supa = getServiceClient();
+
+  const { data: itemRow, error: itemErr } = await supa
+    .from("items")
+    .select("id, headline, ai_summary, raw_summary, severity, source_category, source_name, published_at, tags, persona_relevance")
+    .eq("id", itemId)
+    .maybeSingle();
+  if (itemErr) {
+    throw new Error(`item fetch error: ${itemErr.message}`);
+  }
+  if (!itemRow) {
+    throw new ProspectNotFoundError(itemId);
+  }
+  const item = itemRow as ItemFullRow;
+  if (item.source_category !== "investment") {
+    throw new ProspectIneligibleError(itemId, item.source_category);
+  }
+
+  const { data: linkRows, error: linksErr } = await supa
+    .from("item_account_links")
+    .select("account_id, confidence, accounts(id, canonical_name, industry, region, is_anchor)")
+    .eq("item_id", itemId)
+    .order("confidence", { ascending: false });
+  if (linksErr) {
+    // Non-fatal; we still return the item with no accounts attached.
+    console.warn("[revenue-engine] linked accounts fetch error:", linksErr.message);
+  }
+
+  const accounts: ProspectAccountContext[] = ((linkRows as AccountFullJoinRow[] | null) || [])
+    .map((row) => {
+      const acct = pickAccount(row.accounts);
+      if (!acct) return null;
+      return {
+        account_id: acct.id,
+        canonical_name: acct.canonical_name,
+        industry: acct.industry,
+        region: acct.region,
+        is_anchor: !!acct.is_anchor,
+        confidence: row.confidence,
+      };
+    })
+    .filter((x): x is ProspectAccountContext => x !== null);
+
+  // Anchors-first on confidence ties; otherwise preserve the
+  // confidence-desc ordering Postgres already gave us.
+  accounts.sort((a, b) => {
+    const ca = a.confidence ?? 0;
+    const cb = b.confidence ?? 0;
+    if (cb !== ca) return cb - ca;
+    if (a.is_anchor !== b.is_anchor) return a.is_anchor ? -1 : 1;
+    return 0;
+  });
+
+  return {
+    item: {
+      id: item.id,
+      headline: item.headline,
+      ai_summary: item.ai_summary,
+      raw_summary: item.raw_summary,
+      severity: item.severity,
+      source_category: item.source_category,
+      source_name: item.source_name,
+      published_at: item.published_at,
+      tags: item.tags ?? [],
+      persona_relevance: item.persona_relevance ?? [],
+    },
+    accounts: accounts.slice(0, LINKED_ACCOUNT_CAP),
+  };
 }

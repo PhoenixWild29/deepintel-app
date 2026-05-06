@@ -162,3 +162,22 @@ export interface RevenueProspect {
   account_id: string | null;
   account_name: string | null;
 }
+
+// RE-2 Implementation.md generation. The shape is intentionally
+// stable so RE-3 (Outreach.mds) can consume an `ImplementationDraft`
+// directly as its grounding input.
+export type ImplementationStatus =
+  | "ok"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error"
+  | "ineligible"
+  | "not_found";
+
+export interface ImplementationDraft {
+  item_id: string;
+  markdown: string | null;
+  status: ImplementationStatus;
+  generated_at?: string;
+}
