@@ -36,6 +36,10 @@ export async function POST(req: NextRequest) {
       // Fall through to keyword fallback
     } else {
       const items = (data as SemanticItem[]) || [];
+      // Synthesis still runs server-side so the analyst-layer Claude pass
+      // continues to log usage + telemetry; the UI no longer displays the
+      // text, but the field remains in the response for any future surface
+      // that wants to render it.
       const synthInputs: SynthInputItem[] = items.map((it) => ({
         severity: it.severity,
         source_category: it.source_category,
