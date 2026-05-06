@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import RevenueEngine from "./RevenueEngine";
 
 const PERSONAS = [
   { id: "steve",  name: "Steve Feuerstein",  role: "Founder / CEO",                   initials: "SF", color: "bg-gradient-to-br from-indigo-500 to-violet-600" },
@@ -892,6 +893,7 @@ export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAp
     { id: "briefing", label: "MY BRIEFING" },
     { id: "feed",     label: "TEAM FEED" },
     { id: "deals",    label: "DEAL OPS" },
+    { id: "revenue",  label: "REVENUE ENGINE" },
     { id: "search",   label: "ASK" },
   ];
 
@@ -926,6 +928,7 @@ export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAp
         {view === "briefing" && <MyBriefing personaId={userId} />}
         {view === "feed"     && <TeamFeed />}
         {view === "deals"    && <DealOps />}
+        {view === "revenue"  && <RevenueEngine />}
         {view === "search"   && <Search />}
       </main>
 

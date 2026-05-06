@@ -146,3 +146,19 @@ export interface CuratorResult {
   dropped: DroppedItem[];
   theme: string | null;
 }
+
+// RE-1 Revenue Engine prospect candidate.
+// Pulled from real items where source_category = 'investment'. Cards
+// with a linked account display the account_name as the prospect;
+// cards without a link display the headline as an "investment signal"
+// (we don't fabricate a normalized prospect when no account link
+// exists — staying honest about the data we have).
+export interface RevenueProspect {
+  item_id: string;
+  headline: string;
+  ai_summary: string | null;
+  published_at: string;
+  source_name: string | null;
+  account_id: string | null;
+  account_name: string | null;
+}
