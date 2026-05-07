@@ -307,3 +307,24 @@ export type OversightRunStatus =
   | OversightAgentStatus
   | "skipped"
   | "store_error";
+
+// SO-2 reader contract for the "Oversight flags" panel.
+// status_filter is the filter the caller asked for and is echoed back
+// so the client knows what slice of the table the counts represent —
+// per Codex SO-2 tightener: total_count and the severity histogram
+// must be internally consistent with the same filter applied to entries
+// (separate exact counts on the server, NOT client-side bucketing of a
+// capped row set, so a cap-engaged response can still surface accurate
+// counts).
+export type OversightFlagStatusFilter = "open" | "all";
+
+export interface OversightFlagSummary {
+  status_filter: OversightFlagStatusFilter;
+  total_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  entries: OversightFlag[];
+  join_key: { kind: "account_id" | "item_id"; value: string };
+  cap: number;
+}
