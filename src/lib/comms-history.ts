@@ -175,6 +175,7 @@ interface RawCommsRow {
   outreach_markdown: string;
   account_id: string | null;
   item_id: string | null;
+  correlation_id: string | null;
   profiles: { name: string }[] | { name: string } | null;
 }
 
@@ -213,7 +214,7 @@ export async function getCommsHistoryForProspect(
   let rowsQuery = supa
     .from("comms_history")
     .select(
-      "id, created_at, persona_id, subject, angle_summary, outreach_markdown, account_id, item_id, profiles:persona_id(name)"
+      "id, created_at, persona_id, subject, angle_summary, outreach_markdown, account_id, item_id, correlation_id, profiles:persona_id(name)"
     )
     .order("created_at", { ascending: false })
     .limit(COMMS_HISTORY_ENTRY_CAP);
@@ -249,6 +250,7 @@ export async function getCommsHistoryForProspect(
       subject: r.subject,
       angle_summary: r.angle_summary,
       outreach_markdown: r.outreach_markdown,
+      correlation_id: r.correlation_id,
     });
   }
 

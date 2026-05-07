@@ -239,6 +239,12 @@ export interface CommsHistoryEntryFull {
   subject: string | null;
   angle_summary: string | null;
   outreach_markdown: string;
+  // CH-3 (Codex tightener): expose the audit correlation_id so the
+  // Outreach route can stamp provenance — which prior comms_history
+  // rows actually influenced this generation — into audit_log.args.
+  // CommsHistoryEntry already has this column; this just lifts it into
+  // the read-side summary the Outreach route consumes.
+  correlation_id: string | null;
 }
 
 export interface CommsHistorySummary {
