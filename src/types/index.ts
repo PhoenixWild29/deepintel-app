@@ -254,3 +254,56 @@ export interface CommsHistorySummary {
   join_key: { kind: "account_id" | "item_id"; value: string };
   cap: number;
 }
+
+// SO-1 (Strategic Revenue Engine Order 2): Strategy Oversight Agent.
+// Detective layer that runs after each generation and emits structured
+// flags when the generated artifact doesn't ground in the source content.
+// Per Spec_Order_2 §2.2: severity drives whether the flag blocks
+// approval (high) or is advisory (medium/low). Status drives the
+// resolution lifecycle (open until acknowledged/escalated/regenerated
+// in SO-3).
+export type OversightFlagSeverity = "high" | "medium" | "low";
+
+export type OversightFlagStatus =
+  | "open"
+  | "acknowledged"
+  | "escalated"
+  | "regenerated";
+
+export type OversightSourceArtifact = "implementation" | "outreach";
+
+// Read-side shape for the oversight_flags table.
+export interface OversightFlag {
+  id: string;
+  account_id: string | null;
+  item_id: string | null;
+  source_artifact: OversightSourceArtifact;
+  source_correlation_id: string;
+  source_result_hash: string;
+  severity: OversightFlagSeverity;
+  quoted_claim: string;
+  source_grounded_against: string;
+  explanation: string;
+  status: OversightFlagStatus;
+  resolved_by_persona_id: PersonaId | null;
+  resolved_reason: string | null;
+  resolved_at: string | null;
+  oversight_correlation_id: string;
+  created_at: string;
+}
+
+// Status union for an oversight agent run. SO-1 covers the LLM-side
+// statuses and "skipped" (Implementation didn't succeed). The route
+// layer adds "store_error" when flag persistence fails — Codex SO-1
+// tightener: distinguish DB-write failure from LLM/parse failure.
+export type OversightAgentStatus =
+  | "ok"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error";
+
+export type OversightRunStatus =
+  | OversightAgentStatus
+  | "skipped"
+  | "store_error";

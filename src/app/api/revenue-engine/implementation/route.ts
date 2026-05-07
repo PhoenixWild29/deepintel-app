@@ -26,7 +26,10 @@ import {
   ProspectNotFoundError,
 } from "@/lib/revenue-engine";
 import { generateImplementation } from "@/lib/implementation-generator";
+import { runOversightAgent } from "@/lib/oversight-agent";
+import { writeOversightFlags } from "@/lib/oversight-flag-store";
 import { sha16 } from "@/lib/hashes";
+import type { OversightRunStatus } from "@/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -94,18 +97,118 @@ export async function POST(req: NextRequest) {
     correlation_id: correlationId,
   };
 
+  // SO-1: Strategy Oversight Agent Pass 1 runs after a successful
+  // Implementation generation, BEFORE the audit insert (Codex
+  // tightener — single audit row carries both generation and oversight
+  // metadata). Oversight failure is non-blocking: the Implementation
+  // route still returns 200 with the brief; the audit row records the
+  // oversight outcome. "preventive + detective" framing means a
+  // detective-pass failure must not take generation offline.
+  const oversightCorrelationId = randomUUID();
+  let oversightStatus: OversightRunStatus =
+    run.status === "ok" && responseMarkdown && resultHash ? "error" : "skipped";
+  let oversightFlagCountHigh = 0;
+  let oversightFlagCountMedium = 0;
+  let oversightFlagCountLow = 0;
+  let oversightFlagIds: string[] = [];
+  let oversightDurationMs = 0;
+  let oversightTokensIn = 0;
+  let oversightTokensOut = 0;
+  let oversightCacheRead = 0;
+  let oversightCacheCreate = 0;
+  let oversightError: string | null = null;
+  let oversightValidationReason: string | null = null;
+
+  if (run.status === "ok" && responseMarkdown && resultHash) {
+    try {
+      const oversightRun = await runOversightAgent({
+        artifactType: "implementation",
+        artifactMarkdown: responseMarkdown,
+        strategyMd,
+        signal,
+      });
+      oversightStatus = oversightRun.status;
+      oversightDurationMs = oversightRun.duration_ms;
+      oversightTokensIn = oversightRun.tokens_in;
+      oversightTokensOut = oversightRun.tokens_out;
+      oversightCacheRead = oversightRun.cache_read_tokens;
+      oversightCacheCreate = oversightRun.cache_create_tokens;
+      oversightValidationReason = oversightRun.validation_reason ?? null;
+
+      if (oversightRun.status === "ok") {
+        // Tally severity histogram from the parsed flags before
+        // persisting; counts go into audit even for the zero-flag
+        // "clean run" case.
+        for (const f of oversightRun.flags) {
+          if (f.severity === "high") oversightFlagCountHigh++;
+          else if (f.severity === "medium") oversightFlagCountMedium++;
+          else oversightFlagCountLow++;
+        }
+
+        if (oversightRun.flags.length > 0) {
+          try {
+            const written = await writeOversightFlags({
+              itemId,
+              sourceArtifact: "implementation",
+              sourceCorrelationId: correlationId,
+              sourceResultHash: resultHash,
+              oversightCorrelationId,
+              flags: oversightRun.flags,
+            });
+            oversightFlagIds = written.flagIds;
+          } catch (e: unknown) {
+            const msg = e instanceof Error ? e.message : String(e);
+            console.warn(
+              `[revenue_engine_implementation] correlation_id=${correlationId} oversight store_error:`,
+              msg
+            );
+            oversightStatus = "store_error";
+            oversightError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+            // Reset histogram counts; flags didn't actually persist.
+            oversightFlagCountHigh = 0;
+            oversightFlagCountMedium = 0;
+            oversightFlagCountLow = 0;
+            oversightFlagIds = [];
+          }
+        }
+      } else if (oversightRun.status === "validation_error" || oversightRun.status === "parse_error") {
+        oversightError = oversightValidationReason ?? `oversight ${oversightRun.status}`;
+      }
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn(
+        `[revenue_engine_implementation] correlation_id=${correlationId} oversight unexpected error:`,
+        msg
+      );
+      oversightStatus = "error";
+      oversightError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    }
+  }
+
+  const oversightFlagCountTotal =
+    oversightFlagCountHigh + oversightFlagCountMedium + oversightFlagCountLow;
+
   console.log(
     `[revenue_engine_implementation] correlation_id=${correlationId} item_id=${itemId} ` +
     `status=${run.status} result_hash=${resultHash ?? "null"} ` +
     `markdown_length=${responseMarkdownLength} ` +
     `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
     `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
-    `duration_ms=${run.duration_ms}`
+    `duration_ms=${run.duration_ms} ` +
+    `oversight_status=${oversightStatus} ` +
+    `oversight_correlation_id=${oversightCorrelationId} ` +
+    `oversight_flag_count_total=${oversightFlagCountTotal} ` +
+    `oversight_flag_count_high=${oversightFlagCountHigh} ` +
+    `oversight_flag_count_medium=${oversightFlagCountMedium} ` +
+    `oversight_flag_count_low=${oversightFlagCountLow} ` +
+    `oversight_duration_ms=${oversightDurationMs}`
   );
 
   // Audit-log row uses the SAME resultHash as the response payload.
   // No raw markdown content is persisted; length + correlation_id are
-  // safe forensics metadata.
+  // safe forensics metadata. Codex SO-1 tightener: oversight metadata
+  // is stamped onto THIS audit row (not a separate one) so a single
+  // audit query reconstructs the full Implementation+oversight event.
   const supa = getServiceClient();
   try {
     const { error: auditError } = await supa.from("audit_log").insert({
@@ -125,6 +228,24 @@ export async function POST(req: NextRequest) {
         tokens_out: run.tokens_out,
         cache_read_tokens: run.cache_read_tokens,
         cache_create_tokens: run.cache_create_tokens,
+        // SO-1 oversight metadata. oversight_source_artifact is fixed
+        // at 'implementation' here; SO-2 will stamp the Outreach pass
+        // onto the Outreach route's audit row with 'outreach'.
+        oversight_source_artifact: "implementation",
+        oversight_run_status: oversightStatus,
+        oversight_correlation_id: oversightCorrelationId,
+        oversight_flag_count_total: oversightFlagCountTotal,
+        oversight_flag_count_high: oversightFlagCountHigh,
+        oversight_flag_count_medium: oversightFlagCountMedium,
+        oversight_flag_count_low: oversightFlagCountLow,
+        oversight_flag_ids: oversightFlagIds,
+        oversight_duration_ms: oversightDurationMs,
+        oversight_tokens_in: oversightTokensIn,
+        oversight_tokens_out: oversightTokensOut,
+        oversight_cache_read_tokens: oversightCacheRead,
+        oversight_cache_create_tokens: oversightCacheCreate,
+        oversight_error: oversightError,
+        oversight_validation_reason: oversightValidationReason,
       },
       result_hash: resultHash,
       security_flags: [],
