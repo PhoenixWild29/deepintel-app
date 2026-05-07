@@ -260,6 +260,11 @@ export default function RevenueEngine() {
   // (selectedId, nonce) changed.
   const [commsByItem, setCommsByItem] = useState<Record<string, CommsHistorySummary>>({});
   const commsInFlightRef = useRef<Set<string>>(new Set());
+  // Codex CH-2 punch list: track the latest nonce per item_id so a
+  // stale response from an older fetch can't overwrite a newer one.
+  // The in-flight set alone only prevents duplicate concurrent fetches
+  // for the same key — it doesn't protect against late resolves.
+  const latestCommsNonceRef = useRef<Record<string, number>>({});
   const [commsRefreshNonce, setCommsRefreshNonce] = useState<Record<string, number>>({});
   const [commsLoadingFor, setCommsLoadingFor] = useState<string | null>(null);
   const [commsError, setCommsError] = useState<string | null>(null);
@@ -442,15 +447,26 @@ export default function RevenueEngine() {
   // prospect changes OR its refresh nonce bumps (post-approval). Cached
   // per item_id+nonce so re-picking the same prospect doesn't refetch
   // on every render. Errors are non-fatal — the panel just hides.
+  //
+  // Codex CH-2 punch list: stale-response guard via latestCommsNonceRef.
+  // The in-flight Set prevents duplicate concurrent fetches for the
+  // same (itemId, nonce) pair, but does NOT prevent an older fetch from
+  // resolving AFTER a newer one and overwriting the cache. Concretely:
+  // user selects → fetch A starts (nonce 0) → user approves → cache
+  // dropped, nonce bumps to 1 → fetch B starts (nonce 1) → fetch B
+  // returns first → fetch A returns late, overwrites with stale rows.
+  // Solution: each fetch captures its nonce at start; on resolve we
+  // compare against the latest nonce for that item and discard if
+  // different.
   useEffect(() => {
     if (!selectedId) return;
     const nonce = commsRefreshNonce[selectedId] ?? 0;
     const cacheKey = `${selectedId}::${nonce}`;
+    // Mark this nonce as the latest for this item BEFORE the in-flight
+    // early-return so concurrent newer effects update the latest pointer
+    // even if they short-circuit.
+    latestCommsNonceRef.current[selectedId] = nonce;
     if (commsInFlightRef.current.has(cacheKey)) return;
-    // If we already have a summary for this item AND the nonce hasn't
-    // changed since we wrote it, skip. We track "fetched at nonce" by
-    // storing the cacheKey on the entry itself implicitly: a nonce bump
-    // clears the cached entry below before the effect re-runs.
     if (commsByItem[selectedId]) return;
 
     const itemId = selectedId;
@@ -465,15 +481,19 @@ export default function RevenueEngine() {
         return j as CommsHistorySummary;
       })
       .then((j) => {
+        if ((latestCommsNonceRef.current[itemId] ?? 0) !== nonce) return;
         setCommsByItem((prev) => ({ ...prev, [itemId]: j }));
       })
       .catch((e) => {
+        if ((latestCommsNonceRef.current[itemId] ?? 0) !== nonce) return;
         const msg = e instanceof Error ? e.message : String(e);
         setCommsError(msg);
       })
       .finally(() => {
         commsInFlightRef.current.delete(cacheKey);
-        setCommsLoadingFor((cur) => (cur === itemId ? null : cur));
+        if ((latestCommsNonceRef.current[itemId] ?? 0) === nonce) {
+          setCommsLoadingFor((cur) => (cur === itemId ? null : cur));
+        }
       });
   }, [selectedId, commsRefreshNonce, commsByItem]);
 
