@@ -79,7 +79,7 @@ function ProspectCard({
   const isLinked = !!prospect.account_name;
   const headerLabel = isLinked
     ? prospect.account_name
-    : "Investment signal · account not linked";
+    : "Investment signal";
   return (
     <button
       type="button"
@@ -208,12 +208,12 @@ function formatShortDate(iso: string): string {
 
 function statusLabel(s: GenStatus): string {
   switch (s) {
-    case "timeout": return "[timeout]";
-    case "parse_error": return "[parse error]";
-    case "validation_error": return "[validation error]";
-    case "ineligible": return "[ineligible]";
-    case "not_found": return "[not found]";
-    case "error": return "[error]";
+    case "timeout": return "Took too long";
+    case "parse_error": return "Couldn't generate";
+    case "validation_error": return "Couldn't generate";
+    case "ineligible": return "Not eligible";
+    case "not_found": return "Not found";
+    case "error": return "Couldn't generate";
     default: return "";
   }
 }
@@ -224,9 +224,14 @@ export default function RevenueEngine() {
   const [prospectsError, setProspectsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const [strategy, setStrategy] = useState<string | null>(null);
-  const [strategyLoading, setStrategyLoading] = useState(true);
-  const [strategyError, setStrategyError] = useState<string | null>(null);
+  // Strategy state and fetch are intentionally retained even though
+  // the pane is not rendered — keeps the data path warm for an easy
+  // re-enable. The setters are still called by the fetch effect below.
+  /* eslint-disable @typescript-eslint/no-unused-vars */
+  const [_strategy, setStrategy] = useState<string | null>(null);
+  const [_strategyLoading, setStrategyLoading] = useState(true);
+  const [_strategyError, setStrategyError] = useState<string | null>(null);
+  /* eslint-enable @typescript-eslint/no-unused-vars */
 
   // Per-item Implementation.md results. Cache by item_id so re-picking
   // the same prospect doesn't re-fire the LLM call. inFlight tracks
@@ -588,11 +593,9 @@ export default function RevenueEngine() {
       <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-5">
         <h1 className="font-display text-3xl tracking-wide text-white mb-1">REVENUE ENGINE</h1>
         <p className="text-sm text-stadium-text/70">
-          External outreach generation.{" "}
-          <span className="text-accent-gold font-semibold">In prototype.</span>{" "}
-          Pick a real prospect from the live data, see SportsBiz capability grounding, and
-          (in the next two PRs) generate a per-prospect brief and a capability-grounded
-          outreach draft.
+          Pick a prospect from the live signal stream. We&apos;ll build a tailored brief
+          grounded in our strategic positioning, then draft an outreach email you can review
+          and send.
         </p>
       </div>
 
@@ -603,22 +606,21 @@ export default function RevenueEngine() {
           <h2 className="font-display text-xl tracking-widest text-white">PICK A PROSPECT</h2>
           {!prospectsLoading && !prospectsError && (
             <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
-              {prospects.length} real {prospects.length === 1 ? "candidate" : "candidates"} from
+              {prospects.length} {prospects.length === 1 ? "candidate" : "candidates"} from
               the investment signal stream
             </span>
           )}
         </div>
         {prospectsLoading && (
-          <div className="text-stadium-muted text-xs italic">Loading real candidates…</div>
+          <div className="text-stadium-muted text-xs italic">Loading candidates…</div>
         )}
         {prospectsError && (
           <div className="text-red-300 text-xs italic">Could not load prospects: {prospectsError}</div>
         )}
         {!prospectsLoading && !prospectsError && prospects.length === 0 && (
           <div className="text-stadium-muted text-xs italic">
-            No sports-tech investment signals yet. Run the source refresh cron or check back
-            after the next pipeline run. (No fixtures, no fake prospects — the picker only
-            shows real items from the live data.)
+            No sports-tech investment signals yet. Check back later — new candidates appear
+            as the signal stream picks up activity.
           </div>
         )}
         {!prospectsLoading && !prospectsError && prospects.length > 0 && (
@@ -702,9 +704,6 @@ export default function RevenueEngine() {
             <h2 className="font-display text-xl tracking-widest text-white">
               PREVIOUS OUTREACH TO {selected.account_name ? selected.account_name.toUpperCase() : "THIS SIGNAL"}
             </h2>
-            <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
-              {currentComms.join_key.kind === "account_id" ? "by account" : "by item"}
-            </span>
           </div>
           {currentComms.most_recent ? (
             <p className="text-xs text-stadium-text/80 leading-relaxed mb-3">
@@ -722,7 +721,7 @@ export default function RevenueEngine() {
             </p>
           ) : (
             <p className="text-xs text-stadium-muted italic mb-3">
-              {currentComms.total_count} prior {currentComms.total_count === 1 ? "touch" : "touches"}, but no entries returned.
+              {currentComms.total_count} prior {currentComms.total_count === 1 ? "touch" : "touches"}.
             </p>
           )}
           <button
@@ -799,17 +798,14 @@ export default function RevenueEngine() {
         </div>
       )}
 
-      {/* Three panes */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      {/* Two panes — Implementation + Outreach. Strategy state and
+          fetch are kept intact above (server-side generation still
+          grounds in Strategy.md), but the pane itself is intentionally
+          not rendered: end users (Dave/Steve) don't need to see the
+          internal strategic positioning document. */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <MarkdownPane
-          title="STRATEGY.MD"
-          subtitle="Read-only · from the Plan"
-          body={strategy}
-          loading={strategyLoading}
-          error={strategyError}
-        />
-        <MarkdownPane
-          title="IMPLEMENTATION.MD"
+          title="IMPLEMENTATION"
           subtitle={
             selected
               ? currentImpl?.status === "ok"
@@ -817,7 +813,7 @@ export default function RevenueEngine() {
                 : implLoading
                   ? "Generating brief…"
                   : currentImpl
-                    ? `Generator unavailable ${statusLabel(currentImpl.status)}`
+                    ? statusLabel(currentImpl.status)
                     : "Per-prospect brief"
               : "Per-prospect brief"
           }
@@ -826,17 +822,17 @@ export default function RevenueEngine() {
           error={
             implError ||
             (currentImpl && currentImpl.status !== "ok"
-              ? `Generator unavailable ${statusLabel(currentImpl.status)} — click this prospect's card again to retry.`
+              ? `${statusLabel(currentImpl.status)} — click this prospect's card again to retry.`
               : null)
           }
           emptyState={
             !selected
-              ? "Pick a prospect above to generate a real Implementation.md brief grounded in Strategy.md and the prospect's signal."
+              ? "Pick a prospect above to generate a tailored brief grounded in our strategic positioning."
               : undefined
           }
         />
         <MarkdownPane
-          title="OUTREACH.MDS"
+          title="OUTREACH"
           subtitle={
             selected
               ? currentOutreach?.status === "ok"
@@ -844,9 +840,9 @@ export default function RevenueEngine() {
                 : outreachLoading
                   ? "Generating outreach…"
                   : currentOutreach
-                    ? `Generator unavailable ${statusLabel(currentOutreach.status)}`
+                    ? statusLabel(currentOutreach.status)
                     : currentImpl?.status === "ok"
-                      ? "Queued — generates after Implementation.md"
+                      ? "Queued — generates after the brief"
                       : "Email draft"
               : "Email draft"
           }
@@ -855,14 +851,14 @@ export default function RevenueEngine() {
           error={
             outreachError ||
             (currentOutreach && currentOutreach.status !== "ok"
-              ? `Generator unavailable ${statusLabel(currentOutreach.status)} — click this prospect's card again to retry.`
+              ? `${statusLabel(currentOutreach.status)} — click this prospect's card again to retry.`
               : null)
           }
           emptyState={
             !selected
-              ? "Pick a prospect above. The Outreach.mds email draft generates automatically once the Implementation.md brief is ready."
+              ? "Pick a prospect above. The email draft generates automatically once the brief is ready."
               : !currentImpl || currentImpl.status !== "ok"
-                ? "Waiting for Implementation.md to complete — Outreach.mds is grounded in that brief."
+                ? "Waiting for the brief to complete — the email is grounded in it."
                 : undefined
           }
         />
@@ -901,12 +897,12 @@ export default function RevenueEngine() {
             htmlFor="approval-gate-checkbox"
             className="text-xs text-stadium-text/80 select-none"
           >
-            I confirm every claim in this outreach is grounded in Strategy.md
+            I confirm every claim in this outreach is grounded in our strategic positioning
           </label>
         </div>
         {approved ? (
           <span className="inline-flex items-center px-3 py-2 rounded-lg text-xs uppercase tracking-widest font-display border bg-emerald-500/10 text-emerald-300 border-emerald-500/40">
-            ✓ Approved (demo)
+            ✓ Approved
           </span>
         ) : (
           <button
@@ -923,7 +919,7 @@ export default function RevenueEngine() {
           </button>
         )}
         <div className="text-[10px] uppercase tracking-wider text-stadium-muted mt-3 italic">
-          No actual email is sent in this prototype.
+          No email is sent. Approval saves the draft to your team&apos;s outreach history.
         </div>
       </div>
     </div>
