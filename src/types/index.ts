@@ -216,3 +216,35 @@ export interface CommsHistoryEntry {
   correlation_id: string | null;
   created_at: string;
 }
+
+// CH-2 reader payload for the "Previous outreach to this prospect" panel.
+// `total_count` is the true DB count (not entries.length) so the UI can
+// show "Showing most recent N of M" when the cap engages. `join_key`
+// is surfaced so the UI can render the right header copy depending on
+// whether we resolved to an account_id or fell back to item_id lineage.
+export interface CommsHistoryEntrySummary {
+  id: string;
+  created_at: string;
+  persona_id: PersonaId;
+  persona_name: string | null;
+  subject: string | null;
+  angle_summary: string | null;
+}
+
+export interface CommsHistoryEntryFull {
+  id: string;
+  created_at: string;
+  persona_id: PersonaId;
+  persona_name: string | null;
+  subject: string | null;
+  angle_summary: string | null;
+  outreach_markdown: string;
+}
+
+export interface CommsHistorySummary {
+  total_count: number;
+  most_recent: CommsHistoryEntrySummary | null;
+  entries: CommsHistoryEntryFull[];
+  join_key: { kind: "account_id" | "item_id"; value: string };
+  cap: number;
+}
