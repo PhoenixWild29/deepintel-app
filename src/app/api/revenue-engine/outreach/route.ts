@@ -24,6 +24,8 @@ import {
   ProspectNotFoundError,
 } from "@/lib/revenue-engine";
 import { generateOutreach } from "@/lib/outreach-generator";
+import { getCommsHistoryForProspect } from "@/lib/comms-history";
+import type { CommsHistorySummary } from "@/types";
 import { isSha16, sha16 } from "@/lib/hashes";
 
 export const runtime = "nodejs";
@@ -108,7 +110,27 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Strategy.md unavailable: ${msg}` }, { status: 500 });
   }
 
-  const run = await generateOutreach({ strategyMd, implementationMd, signal });
+  // CH-3: fetch comms history for this prospect non-blocking. If the
+  // read errors out, log + audit the failure and proceed with
+  // commsHistory=null — the generator then behaves identically to
+  // RE-3 + RE-3a (no §2.3 rule, no COMMS_HISTORY block). A history
+  // read failure must not make Outreach generation unavailable.
+  let commsHistory: CommsHistorySummary | null = null;
+  let commsHistoryReadStatus: "ok" | "error" = "ok";
+  let commsHistoryError: string | null = null;
+  try {
+    commsHistory = await getCommsHistoryForProspect(itemId);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    commsHistoryReadStatus = "error";
+    commsHistoryError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_outreach] correlation_id=${correlationId} comms_history read failed:`,
+      msg
+    );
+  }
+
+  const run = await generateOutreach({ strategyMd, implementationMd, signal, commsHistory });
 
   // RE-3a: build the final response payload first; hash exactly once
   // over `responseMarkdown`. Same value goes to the audit row and the
@@ -142,7 +164,11 @@ export async function POST(req: NextRequest) {
     `markdown_length=${responseMarkdownLength} ` +
     `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
     `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
-    `duration_ms=${run.duration_ms}`
+    `duration_ms=${run.duration_ms} ` +
+    `comms_history_read=${commsHistoryReadStatus} ` +
+    `comms_history_count=${commsHistory?.total_count ?? 0} ` +
+    `comms_history_entries_used=${run.comms_history_entries_used} ` +
+    `comms_history_rule_applied=${run.comms_history_rule_applied}`
   );
 
   const supa = getServiceClient();
@@ -164,6 +190,22 @@ export async function POST(req: NextRequest) {
         tokens_out: run.tokens_out,
         cache_read_tokens: run.cache_read_tokens,
         cache_create_tokens: run.cache_create_tokens,
+        // CH-3 provenance: per Codex tightener, capture both counts
+        // AND the actual row IDs / correlation IDs that influenced
+        // generation so a reviewer can reconstruct the prior-touch
+        // context the model saw. Read-status is recorded so a silent
+        // history-read failure can't masquerade as "no prior touches."
+        comms_history_read_status: commsHistoryReadStatus,
+        comms_history_error: commsHistoryError,
+        comms_history_count: commsHistory?.total_count ?? 0,
+        comms_history_entries_used: run.comms_history_entries_used,
+        comms_history_cap_engaged: commsHistory
+          ? commsHistory.total_count > run.comms_history_entries_used
+          : false,
+        comms_history_rule_applied: run.comms_history_rule_applied,
+        comms_history_most_recent_id: run.comms_history_most_recent_id,
+        comms_history_entry_ids: run.comms_history_entry_ids,
+        comms_history_correlation_ids: run.comms_history_correlation_ids,
       },
       result_hash: resultHash,
       security_flags: [],
