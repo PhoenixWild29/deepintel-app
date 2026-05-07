@@ -199,3 +199,20 @@ export interface OutreachDraft {
   status: OutreachStatus;
   generated_at?: string;
 }
+
+// CH-1 Comms History entry — the substantive content store for
+// approved Outreach.mds drafts. Distinct from audit_log (which holds
+// metadata only).
+export interface CommsHistoryEntry {
+  id: string;
+  account_id: string | null;
+  item_id: string | null;
+  persona_id: PersonaId;
+  outreach_markdown: string;
+  subject: string | null;
+  angle_summary: string | null;
+  implementation_md_hash: string | null;
+  outreach_md_hash: string;
+  correlation_id: string | null;
+  created_at: string;
+}
