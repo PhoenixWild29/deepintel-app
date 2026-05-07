@@ -166,6 +166,27 @@ function MarkdownPane({
   );
 }
 
+/**
+ * CH-1: extract the body of "## Suggested outreach angle" from the
+ * Implementation.md the client has cached. Returns the first non-empty
+ * paragraph capped at 240 chars, or null if the section is missing or
+ * empty. Sent with the approval POST so comms_history.angle_summary
+ * grounds in real Implementation content rather than a server-derived
+ * fallback.
+ */
+function extractAngleFromImplementation(md: string | null | undefined): string | null {
+  if (!md) return null;
+  const start = md.indexOf("## Suggested outreach angle");
+  if (start === -1) return null;
+  const after = md.slice(start + "## Suggested outreach angle".length);
+  const nextHeadingIdx = after.indexOf("\n## ");
+  const body = (nextHeadingIdx === -1 ? after : after.slice(0, nextHeadingIdx)).trim();
+  if (!body) return null;
+  const firstPara = body.split(/\n{2,}/)[0].trim();
+  if (!firstPara) return null;
+  return firstPara.length > 240 ? firstPara.slice(0, 240).trimEnd() + "…" : firstPara;
+}
+
 function statusLabel(s: GenStatus): string {
   switch (s) {
     case "timeout": return "[timeout]";
@@ -405,28 +426,50 @@ export default function RevenueEngine() {
 
   const onSendClick = async () => {
     if (!selectedId || !currentOutreach || currentOutreach.status !== "ok") return;
+    if (!currentOutreach.markdown) return;
     setApprovalSubmitting(true);
     try {
-      // Optimistically flip approved so the pill renders even if the
-      // audit POST takes a moment. The audit row is best-effort —
-      // failures are logged to the console but don't block the UI
-      // state change (the demo-narrative point is that the click
-      // happened, not whether the audit row landed).
+      // CH-1: approval is now the substantive persistence point for
+      // approved Outreach. We POST the full Outreach.mds plus the
+      // angle extracted from the Implementation.md the client has
+      // cached. Server validates sha16(outreach_md) === outreach_md_hash
+      // before writing comms_history; the response includes
+      // comms_history_id which CH-2 will use for the prior-touch panel.
+      //
+      // Optimistic flip is preserved so the emerald pill still renders
+      // immediately, but the POST is now required for content
+      // persistence — if it fails we revert the approval state and
+      // surface the error so the user can retry.
       setApproval(selectedId, { approved: true });
-      // RE-3a: post-RE-3a Outreach responses always carry result_hash.
-      // (The fall-back compatibility window for in-flight calls during
-      // the deploy is handled in the response-parse step that already
-      // sets result_hash from either j.result_hash or j.outreach_md_hash.)
       const outreachHash = currentOutreach.result_hash;
-      await fetch("/api/revenue-engine/approval", {
+      const implHash = currentOutreach.implementation_md_hash;
+      const implMd = currentImpl?.markdown ?? null;
+      const angleSummary = extractAngleFromImplementation(implMd);
+
+      const res = await fetch("/api/revenue-engine/approval", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           item_id: selectedId,
-          implementation_md_hash: currentOutreach.implementation_md_hash,
+          implementation_md_hash: implHash,
           outreach_md_hash: outreachHash,
+          outreach_md: currentOutreach.markdown,
+          ...(angleSummary ? { angle_summary: angleSummary } : {}),
         }),
-      }).catch((e) => console.warn("[revenue-engine] approval audit POST failed:", e));
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        const msg = j?.error || `HTTP ${res.status}`;
+        console.warn("[revenue-engine] approval POST failed:", msg);
+        // Revert the optimistic flip and surface the error.
+        setApproval(selectedId, { approved: false });
+        setOutreachError(`Approval failed — ${msg}. Re-click Send to retry.`);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn("[revenue-engine] approval POST threw:", msg);
+      if (selectedId) setApproval(selectedId, { approved: false });
+      setOutreachError(`Approval failed — ${msg}. Re-click Send to retry.`);
     } finally {
       setApprovalSubmitting(false);
     }
