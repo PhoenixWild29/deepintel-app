@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { CommsHistorySummary, PersonaId } from "@/types";
 
 interface Prospect {
   item_id: string;
@@ -187,6 +188,24 @@ function extractAngleFromImplementation(md: string | null | undefined): string |
   return firstPara.length > 240 ? firstPara.slice(0, 240).trimEnd() + "…" : firstPara;
 }
 
+function formatPersonaLabel(name: string | null, id: PersonaId): string {
+  if (name && name.trim()) return name.trim();
+  return id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+function formatShortDate(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return iso;
+  }
+}
+
 function statusLabel(s: GenStatus): string {
   switch (s) {
     case "timeout": return "[timeout]";
@@ -233,6 +252,27 @@ export default function RevenueEngine() {
     Record<string, { checked: boolean; approved: boolean }>
   >({});
   const [approvalSubmitting, setApprovalSubmitting] = useState(false);
+
+  // CH-2: per-item Comms History summary cache. The refresh nonce per
+  // item_id forces a refetch after a successful approval (post-Send the
+  // panel needs to reflect the row that was just persisted). Approval
+  // bumps the nonce; the fetch effect re-runs because the dep tuple
+  // (selectedId, nonce) changed.
+  const [commsByItem, setCommsByItem] = useState<Record<string, CommsHistorySummary>>({});
+  const commsInFlightRef = useRef<Set<string>>(new Set());
+  // Codex CH-2 punch list: track the latest nonce per item_id so a
+  // stale response from an older fetch can't overwrite a newer one.
+  // The in-flight set alone only prevents duplicate concurrent fetches
+  // for the same key — it doesn't protect against late resolves.
+  const latestCommsNonceRef = useRef<Record<string, number>>({});
+  const [commsRefreshNonce, setCommsRefreshNonce] = useState<Record<string, number>>({});
+  const [commsLoadingFor, setCommsLoadingFor] = useState<string | null>(null);
+  const [commsError, setCommsError] = useState<string | null>(null);
+  // Per-item UI: whether the "View full history" accordion list is
+  // expanded, and which individual entries are open. Multiple entries
+  // may be open simultaneously per spec.
+  const [commsListOpenFor, setCommsListOpenFor] = useState<Record<string, boolean>>({});
+  const [commsEntryOpen, setCommsEntryOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setProspectsLoading(true);
@@ -403,9 +443,66 @@ export default function RevenueEngine() {
       });
   }, [selectedId, implByItem, outreachByItem]);
 
+  // CH-2: fetch the Comms History summary whenever the selected
+  // prospect changes OR its refresh nonce bumps (post-approval). Cached
+  // per item_id+nonce so re-picking the same prospect doesn't refetch
+  // on every render. Errors are non-fatal — the panel just hides.
+  //
+  // Codex CH-2 punch list: stale-response guard via latestCommsNonceRef.
+  // The in-flight Set prevents duplicate concurrent fetches for the
+  // same (itemId, nonce) pair, but does NOT prevent an older fetch from
+  // resolving AFTER a newer one and overwriting the cache. Concretely:
+  // user selects → fetch A starts (nonce 0) → user approves → cache
+  // dropped, nonce bumps to 1 → fetch B starts (nonce 1) → fetch B
+  // returns first → fetch A returns late, overwrites with stale rows.
+  // Solution: each fetch captures its nonce at start; on resolve we
+  // compare against the latest nonce for that item and discard if
+  // different.
+  useEffect(() => {
+    if (!selectedId) return;
+    const nonce = commsRefreshNonce[selectedId] ?? 0;
+    const cacheKey = `${selectedId}::${nonce}`;
+    // Mark this nonce as the latest for this item BEFORE the in-flight
+    // early-return so concurrent newer effects update the latest pointer
+    // even if they short-circuit.
+    latestCommsNonceRef.current[selectedId] = nonce;
+    if (commsInFlightRef.current.has(cacheKey)) return;
+    if (commsByItem[selectedId]) return;
+
+    const itemId = selectedId;
+    commsInFlightRef.current.add(cacheKey);
+    setCommsLoadingFor(itemId);
+    setCommsError(null);
+
+    fetch(`/api/revenue-engine/comms-history?item_id=${encodeURIComponent(itemId)}`)
+      .then(async (r) => {
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        return j as CommsHistorySummary;
+      })
+      .then((j) => {
+        if ((latestCommsNonceRef.current[itemId] ?? 0) !== nonce) return;
+        setCommsByItem((prev) => ({ ...prev, [itemId]: j }));
+      })
+      .catch((e) => {
+        if ((latestCommsNonceRef.current[itemId] ?? 0) !== nonce) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setCommsError(msg);
+      })
+      .finally(() => {
+        commsInFlightRef.current.delete(cacheKey);
+        if ((latestCommsNonceRef.current[itemId] ?? 0) === nonce) {
+          setCommsLoadingFor((cur) => (cur === itemId ? null : cur));
+        }
+      });
+  }, [selectedId, commsRefreshNonce, commsByItem]);
+
   const selected = prospects.find((p) => p.item_id === selectedId) ?? null;
   const currentImpl = selectedId ? implByItem[selectedId] : null;
   const currentOutreach = selectedId ? outreachByItem[selectedId] : null;
+  const currentComms = selectedId ? commsByItem[selectedId] : null;
+  const commsLoading = commsLoadingFor !== null && commsLoadingFor === selectedId;
+  const commsListOpen = selectedId ? !!commsListOpenFor[selectedId] : false;
   const implLoading = implLoadingFor !== null && implLoadingFor === selectedId;
   const outreachLoading = outreachLoadingFor !== null && outreachLoadingFor === selectedId;
   const currentApproval = selectedId ? approvalByItem[selectedId] : undefined;
@@ -464,6 +561,17 @@ export default function RevenueEngine() {
         // Revert the optimistic flip and surface the error.
         setApproval(selectedId, { approved: false });
         setOutreachError(`Approval failed — ${msg}. Re-click Send to retry.`);
+      } else {
+        // CH-2: approval succeeded, the just-persisted comms_history row
+        // belongs in the panel. Drop the cached summary for this item
+        // and bump its refresh nonce so the fetch effect re-runs.
+        const itemId = selectedId;
+        setCommsByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setCommsRefreshNonce((prev) => ({ ...prev, [itemId]: (prev[itemId] ?? 0) + 1 }));
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -574,6 +682,122 @@ export default function RevenueEngine() {
           </div>
         )}
       </div>
+
+      {/* CH-2: Previous outreach to this prospect.
+          Renders only when the selected prospect has at least one
+          comms_history row. Per spec the panel sits between the
+          prospect picker and the three-pane row so it grounds every
+          downstream pane (Strategy/Implementation/Outreach) in what was
+          already said. The accordion lets each entry expand to its full
+          markdown independently; multiple may be open at once. */}
+      {selected && commsLoading && !currentComms && (
+        <div className="bg-stadium-panel border border-stadium-border rounded-xl p-4 text-stadium-muted text-xs italic">
+          Loading prior outreach…
+        </div>
+      )}
+      {selected && currentComms && currentComms.total_count > 0 && (
+        <div className="bg-stadium-panel border border-stadium-border rounded-xl p-5">
+          <div className="flex items-center gap-3 mb-2 flex-wrap">
+            <div className="w-1 h-6 bg-accent-gold rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">
+              PREVIOUS OUTREACH TO {selected.account_name ? selected.account_name.toUpperCase() : "THIS SIGNAL"}
+            </h2>
+            <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+              {currentComms.join_key.kind === "account_id" ? "by account" : "by item"}
+            </span>
+          </div>
+          {currentComms.most_recent ? (
+            <p className="text-xs text-stadium-text/80 leading-relaxed mb-3">
+              <span className="font-semibold text-white">
+                {currentComms.total_count} prior {currentComms.total_count === 1 ? "touch" : "touches"}.
+              </span>{" "}
+              Most recent: {formatShortDate(currentComms.most_recent.created_at)}, by{" "}
+              {formatPersonaLabel(currentComms.most_recent.persona_name, currentComms.most_recent.persona_id)}.
+              {currentComms.most_recent.angle_summary && (
+                <>
+                  {" "}
+                  Angle: <span className="italic text-stadium-text/70">&ldquo;{currentComms.most_recent.angle_summary}&rdquo;</span>
+                </>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-stadium-muted italic mb-3">
+              {currentComms.total_count} prior {currentComms.total_count === 1 ? "touch" : "touches"}, but no entries returned.
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (!selectedId) return;
+              setCommsListOpenFor((prev) => ({ ...prev, [selectedId]: !prev[selectedId] }));
+            }}
+            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-gold/40 text-accent-gold hover:bg-accent-gold/10 transition-colors"
+          >
+            {commsListOpen ? "Hide full history" : "View full history"}
+          </button>
+
+          {commsListOpen && (
+            <div className="mt-4 space-y-2">
+              {currentComms.entries.map((entry) => {
+                const open = !!commsEntryOpen[entry.id];
+                return (
+                  <div
+                    key={entry.id}
+                    className="bg-stadium-bg/40 border border-stadium-border rounded-lg overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCommsEntryOpen((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                      }
+                      className="w-full flex items-center justify-between gap-3 p-3 text-left hover:bg-stadium-panelHover/40 transition-colors"
+                    >
+                      <div className="flex flex-col min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+                            {formatShortDate(entry.created_at)}
+                          </span>
+                          <span className="text-[10px] uppercase tracking-wider text-stadium-muted">
+                            · {formatPersonaLabel(entry.persona_name, entry.persona_id)}
+                          </span>
+                        </div>
+                        <span className="text-sm font-semibold text-white truncate mt-0.5">
+                          {entry.subject || "(no subject)"}
+                        </span>
+                        {entry.angle_summary && (
+                          <span className="text-xs text-stadium-text/70 italic truncate">
+                            {entry.angle_summary}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-display tracking-widest text-stadium-muted shrink-0">
+                        {open ? "−" : "+"}
+                      </span>
+                    </button>
+                    {open && (
+                      <div className="px-4 pb-4 pt-1 border-t border-stadium-border markdown-body text-sm text-stadium-text/90">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {entry.outreach_markdown}
+                        </ReactMarkdown>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {currentComms.total_count > currentComms.entries.length && (
+                <div className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono italic pt-1">
+                  Showing most recent {currentComms.entries.length} of {currentComms.total_count}.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {selected && commsError && !currentComms && (
+        <div className="bg-stadium-panel border border-stadium-border rounded-xl p-4 text-red-300 text-xs italic">
+          Could not load prior outreach: {commsError}
+        </div>
+      )}
 
       {/* Three panes */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
