@@ -11,7 +11,12 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { CommsHistorySummary, PersonaId } from "@/types";
+import type {
+  CommsHistorySummary,
+  OversightFlag,
+  OversightFlagSummary,
+  PersonaId,
+} from "@/types";
 
 interface Prospect {
   item_id: string;
@@ -279,6 +284,19 @@ export default function RevenueEngine() {
   const [commsListOpenFor, setCommsListOpenFor] = useState<Record<string, boolean>>({});
   const [commsEntryOpen, setCommsEntryOpen] = useState<Record<string, boolean>>({});
 
+  // SO-2: per-item Oversight Flag summary cache. Same nonce + stale-
+  // response guard pattern as comms history (CH-2). Bumped after the
+  // Outreach POST returns so the panel reflects flags from the just-
+  // finished generation. Per spec §4 the panel only renders open
+  // flags; the route defaults to status=open so summary.entries are
+  // already filtered.
+  const [oversightByItem, setOversightByItem] = useState<Record<string, OversightFlagSummary>>({});
+  const oversightInFlightRef = useRef<Set<string>>(new Set());
+  const latestOversightNonceRef = useRef<Record<string, number>>({});
+  const [oversightRefreshNonce, setOversightRefreshNonce] = useState<Record<string, number>>({});
+  const [oversightLoadingFor, setOversightLoadingFor] = useState<string | null>(null);
+  const [oversightError, setOversightError] = useState<string | null>(null);
+
   useEffect(() => {
     setProspectsLoading(true);
     fetch("/api/revenue-engine/prospects")
@@ -433,6 +451,20 @@ export default function RevenueEngine() {
             result_hash: j.result_hash ?? j.outreach_md_hash ?? undefined,
           },
         }));
+        // SO-2: Pass 2 ran server-side as part of the Outreach POST.
+        // Drop the cached oversight summary for this item and bump
+        // its refresh nonce so the panel picks up any flags that
+        // were just persisted. Same pattern as the post-approval
+        // comms-history refetch in onSendClick (CH-2).
+        setOversightByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setOversightRefreshNonce((prev) => ({
+          ...prev,
+          [itemId]: (prev[itemId] ?? 0) + 1,
+        }));
       })
       .catch((e) => {
         const msg = e instanceof Error ? e.message : String(e);
@@ -502,11 +534,54 @@ export default function RevenueEngine() {
       });
   }, [selectedId, commsRefreshNonce, commsByItem]);
 
+  // SO-2: fetch oversight flags whenever the selected prospect
+  // changes OR its refresh nonce bumps. Same stale-response guard
+  // shape as the comms history fetch — Codex CH-2 tightener applied
+  // here too so a slow first fetch can't overwrite a fresher second
+  // one. Errors are non-fatal — the panel just hides on error.
+  useEffect(() => {
+    if (!selectedId) return;
+    const nonce = oversightRefreshNonce[selectedId] ?? 0;
+    const cacheKey = `${selectedId}::${nonce}`;
+    latestOversightNonceRef.current[selectedId] = nonce;
+    if (oversightInFlightRef.current.has(cacheKey)) return;
+    if (oversightByItem[selectedId]) return;
+
+    const itemId = selectedId;
+    oversightInFlightRef.current.add(cacheKey);
+    setOversightLoadingFor(itemId);
+    setOversightError(null);
+
+    fetch(`/api/revenue-engine/oversight-flags?item_id=${encodeURIComponent(itemId)}`)
+      .then(async (r) => {
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        return j as OversightFlagSummary;
+      })
+      .then((j) => {
+        if ((latestOversightNonceRef.current[itemId] ?? 0) !== nonce) return;
+        setOversightByItem((prev) => ({ ...prev, [itemId]: j }));
+      })
+      .catch((e) => {
+        if ((latestOversightNonceRef.current[itemId] ?? 0) !== nonce) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setOversightError(msg);
+      })
+      .finally(() => {
+        oversightInFlightRef.current.delete(cacheKey);
+        if ((latestOversightNonceRef.current[itemId] ?? 0) === nonce) {
+          setOversightLoadingFor((cur) => (cur === itemId ? null : cur));
+        }
+      });
+  }, [selectedId, oversightRefreshNonce, oversightByItem]);
+
   const selected = prospects.find((p) => p.item_id === selectedId) ?? null;
   const currentImpl = selectedId ? implByItem[selectedId] : null;
   const currentOutreach = selectedId ? outreachByItem[selectedId] : null;
   const currentComms = selectedId ? commsByItem[selectedId] : null;
+  const currentOversight = selectedId ? oversightByItem[selectedId] : null;
   const commsLoading = commsLoadingFor !== null && commsLoadingFor === selectedId;
+  const oversightLoading = oversightLoadingFor !== null && oversightLoadingFor === selectedId;
   const commsListOpen = selectedId ? !!commsListOpenFor[selectedId] : false;
   const implLoading = implLoadingFor !== null && implLoadingFor === selectedId;
   const outreachLoading = outreachLoadingFor !== null && outreachLoadingFor === selectedId;
@@ -922,6 +997,111 @@ export default function RevenueEngine() {
           No email is sent. Approval saves the draft to your team&apos;s outreach history.
         </div>
       </div>
+
+      {/* SO-2: Oversight flag panel.
+          Per Spec_Order_2 §4 the pane only renders when there are open
+          flags. Resolved flags slide out (SO-3 will move resolved rows
+          to a separate view). Buttons are visually disabled placeholders
+          here — handlers ship in SO-3 along with the High-flag block on
+          the approval gate. */}
+      {selected && oversightLoading && !currentOversight && (
+        <div className="bg-stadium-panel border border-stadium-border rounded-xl p-4 text-stadium-muted text-xs italic">
+          Checking for oversight flags…
+        </div>
+      )}
+      {selected && currentOversight && currentOversight.total_count > 0 && (
+        <div className="bg-stadium-panel border border-stadium-border rounded-xl p-5">
+          <div className="flex items-center gap-3 mb-3 flex-wrap">
+            <div className="w-1 h-6 bg-red-500 rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">
+              OVERSIGHT FLAGS ({currentOversight.total_count} OPEN)
+            </h2>
+            <div className="flex items-center gap-2 ml-2">
+              {currentOversight.high_count > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-red-500/10 text-red-300 border-red-500/40">
+                  {currentOversight.high_count} HIGH
+                </span>
+              )}
+              {currentOversight.medium_count > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-amber-500/10 text-amber-300 border-amber-500/40">
+                  {currentOversight.medium_count} MEDIUM
+                </span>
+              )}
+              {currentOversight.low_count > 0 && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-yellow-500/10 text-yellow-200 border-yellow-500/40">
+                  {currentOversight.low_count} LOW
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {currentOversight.entries.map((flag: OversightFlag) => {
+              const sevColor =
+                flag.severity === "high"
+                  ? "bg-red-500/10 text-red-300 border-red-500/40"
+                  : flag.severity === "medium"
+                    ? "bg-amber-500/10 text-amber-300 border-amber-500/40"
+                    : "bg-yellow-500/10 text-yellow-200 border-yellow-500/40";
+              const artifactLabel =
+                flag.source_artifact === "implementation" ? "Implementation" : "Outreach";
+              return (
+                <div
+                  key={flag.id}
+                  className="bg-stadium-bg/40 border border-stadium-border rounded-lg p-4"
+                >
+                  <div className="flex items-center gap-2 flex-wrap mb-2">
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border ${sevColor}`}
+                    >
+                      {flag.severity.toUpperCase()}
+                    </span>
+                    <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+                      {artifactLabel}
+                    </span>
+                    <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+                      · {formatShortDate(flag.created_at)}
+                    </span>
+                  </div>
+                  <div className="text-sm text-white italic mb-2">
+                    &ldquo;{flag.quoted_claim}&rdquo;
+                  </div>
+                  <div className="text-xs text-stadium-text/80 mb-1">
+                    <span className="text-stadium-muted">Should have grounded against:</span>{" "}
+                    {flag.source_grounded_against}
+                  </div>
+                  <div className="text-xs text-stadium-text/70 mb-3">
+                    {flag.explanation}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {(["Acknowledge", "Escalate", "Regenerate"] as const).map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        disabled
+                        title="Resolution actions ship in SO-3"
+                        className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            {currentOversight.total_count > currentOversight.entries.length && (
+              <div className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono italic pt-1">
+                Showing most recent {currentOversight.entries.length} of {currentOversight.total_count}.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {selected && oversightError && !currentOversight && (
+        <div className="bg-stadium-panel border border-stadium-border rounded-xl p-4 text-red-300 text-xs italic">
+          Could not load oversight flags: {oversightError}
+        </div>
+      )}
     </div>
   );
 }
