@@ -750,7 +750,11 @@ export default function RevenueEngine() {
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
-        const msg = j?.error || `HTTP ${res.status}`;
+        // SO-3a: prefer the server's `message` over `error` when both
+        // are present. The High-flag block returns
+        // { error: "approval blocked", message: "N High oversight flags must…" }
+        // — `message` is the human-readable copy worth surfacing.
+        const msg = j?.message || j?.error || `HTTP ${res.status}`;
         console.warn("[revenue-engine] approval POST failed:", msg);
         // Revert the optimistic flip and surface the error.
         setApproval(selectedId, { approved: false });
