@@ -23,7 +23,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { getSessionPersona } from "@/lib/auth";
 import { resolveOversightFlag } from "@/lib/oversight-flag-store";
-import type { OversightFlagResolutionAction } from "@/types";
+import type { OversightFlagResolveAction } from "@/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,7 +66,7 @@ export async function POST(
       { status: 400 }
     );
   }
-  const action = rawAction as OversightFlagResolutionAction;
+  const action = rawAction as OversightFlagResolveAction;
 
   const trimmedReason = rawReason ? rawReason.trim() : "";
 

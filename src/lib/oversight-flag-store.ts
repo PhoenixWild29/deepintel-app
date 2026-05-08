@@ -16,7 +16,7 @@ import { getServiceClient } from "./supabase";
 import type { ParsedFlag } from "./oversight-agent";
 import type {
   OversightFlag,
-  OversightFlagResolutionAction,
+  OversightFlagResolveAction,
   OversightFlagStatus,
   OversightFlagStatusFilter,
   OversightFlagSummary,
@@ -288,7 +288,7 @@ export async function getOversightFlagsForProspect(
 
 const RESOLVED_REASON_MAX = 1000;
 
-function actionToStatus(action: OversightFlagResolutionAction): OversightFlagStatus {
+function actionToStatus(action: OversightFlagResolveAction): OversightFlagStatus {
   switch (action) {
     case "acknowledge":
       return "acknowledged";
@@ -299,7 +299,7 @@ function actionToStatus(action: OversightFlagResolutionAction): OversightFlagSta
 
 export interface ResolveOversightFlagInput {
   flagId: string;
-  action: OversightFlagResolutionAction;
+  action: OversightFlagResolveAction;
   reason: string | null;
   resolvedByPersonaId: PersonaId;
 }
@@ -379,4 +379,145 @@ export async function resolveOversightFlag(
   }
 
   return { ok: false, conflict: "already_resolved", current: rawRowToFlag(lookup as RawOversightFlagRow) };
+}
+
+// ---------------------------------------------------------------------------
+// SO-3b: archive + flag-mark helpers for the Regenerate flow.
+//
+// Codex SO-3b tighteners:
+//   - Archive insert is the idempotency boundary. The unique partial
+//     index on regenerated_artifacts(triggering_flag_id) means a
+//     concurrent second regenerate fails with a unique violation;
+//     the route maps that to 409 before burning a duplicate LLM call.
+//   - Archive row gets new_correlation_id + new_result_hash stamped
+//     AFTER successful re-generation so the archive row is the durable
+//     lineage anchor (vs. reconstructing lineage from audit_log JSON).
+//   - Flag marking is "open only" — never overwrite an already
+//     acknowledged/escalated row. A successful UPDATE returns the row
+//     count for audit metadata.
+// ---------------------------------------------------------------------------
+
+export interface ArchiveOriginalArtifactInput {
+  itemId: string;
+  sourceArtifact: OversightSourceArtifact;
+  sourceCorrelationId: string;
+  sourceResultHash: string;
+  markdown: string;
+  triggeringFlagId: string;
+  regeneratedByPersonaId: PersonaId;
+  regenerationCorrelationId: string;
+}
+
+export type ArchiveOriginalArtifactResult =
+  | { ok: true; archiveId: string; accountId: string | null }
+  | { ok: false; conflict: "already_regenerated" };
+
+/**
+ * Insert the original artifact into regenerated_artifacts. If a row
+ * already exists for this triggering_flag_id (the unique partial
+ * index from 0014), the insert hits a unique violation and we return
+ * { ok: false, conflict: "already_regenerated" } so the route can map
+ * to 409 BEFORE burning an LLM call. Other errors throw — route
+ * handles as 500 fail-closed.
+ */
+export async function archiveOriginalArtifact(
+  input: ArchiveOriginalArtifactInput,
+  supa: ServiceClient = getServiceClient()
+): Promise<ArchiveOriginalArtifactResult> {
+  const accountId = await resolveLinkedAccountId(input.itemId, supa);
+
+  const { data, error } = await supa
+    .from("regenerated_artifacts")
+    .insert({
+      account_id: accountId,
+      item_id: input.itemId,
+      source_artifact: input.sourceArtifact,
+      source_correlation_id: input.sourceCorrelationId,
+      source_result_hash: input.sourceResultHash,
+      markdown: input.markdown,
+      triggering_flag_id: input.triggeringFlagId,
+      regenerated_by_persona_id: input.regeneratedByPersonaId,
+      regeneration_correlation_id: input.regenerationCorrelationId,
+    })
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    // Postgres unique-violation surfaces with code 23505 via PostgREST.
+    // The insert message also contains "duplicate key value violates"
+    // — match either as a defensive check.
+    const msg = error.message || "";
+    const code = (error as { code?: string }).code ?? "";
+    if (code === "23505" || msg.toLowerCase().includes("duplicate key")) {
+      return { ok: false, conflict: "already_regenerated" };
+    }
+    throw new Error(`regenerated_artifacts insert failed: ${msg}`);
+  }
+
+  if (!data) {
+    throw new Error("regenerated_artifacts insert returned no row");
+  }
+  return { ok: true, archiveId: (data as { id: string }).id, accountId };
+}
+
+/**
+ * Stamp new_correlation_id and new_result_hash onto the archive row
+ * after the new artifact has been generated. Best-effort: failure is
+ * logged by the caller but not fatal — the audit_log row + the
+ * regeneration_correlation_id still link old-to-new through JSON args.
+ * Codex SO-3b strongly recommended these direct lineage columns.
+ */
+export async function updateArchiveLineage(
+  archiveId: string,
+  input: { newCorrelationId: string; newResultHash: string },
+  supa: ServiceClient = getServiceClient()
+): Promise<void> {
+  const { error } = await supa
+    .from("regenerated_artifacts")
+    .update({
+      new_correlation_id: input.newCorrelationId,
+      new_result_hash: input.newResultHash,
+    })
+    .eq("id", archiveId);
+  if (error) {
+    throw new Error(`regenerated_artifacts lineage update failed: ${error.message}`);
+  }
+}
+
+/**
+ * Mark the triggering flag AND every still-open sibling from the same
+ * oversight_correlation_id as 'regenerated'. Sibling flags reference
+ * the OLD artifact that's being archived; leaving them open would
+ * surface stale flags against a discarded artifact.
+ *
+ * "Open only" filter (Codex SO-3b tightener) — never overwrites a row
+ * the reviewer just acknowledged or escalated.
+ *
+ * Returns the count of flags actually flipped + their IDs for audit
+ * metadata. Throws on DB error — route returns 500 since adopting
+ * the new artifact while flags stay open would block approval AND
+ * leave the panel inconsistent with the new artifact (Codex tightener
+ * — flag-mark is part of endpoint success).
+ */
+export async function markFlagsRegeneratedByOversightCorrelationId(
+  oversightCorrelationId: string,
+  resolvedByPersonaId: PersonaId,
+  supa: ServiceClient = getServiceClient()
+): Promise<{ flagIds: string[]; count: number }> {
+  const { data, error } = await supa
+    .from("oversight_flags")
+    .update({
+      status: "regenerated",
+      resolved_by_persona_id: resolvedByPersonaId,
+      resolved_reason: null,
+      resolved_at: new Date().toISOString(),
+    })
+    .eq("oversight_correlation_id", oversightCorrelationId)
+    .eq("status", "open")
+    .select("id");
+  if (error) {
+    throw new Error(`oversight_flags regenerate-mark failed: ${error.message}`);
+  }
+  const flagIds = ((data as { id: string }[] | null) || []).map((r) => r.id);
+  return { flagIds, count: flagIds.length };
 }

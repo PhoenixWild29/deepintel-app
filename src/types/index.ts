@@ -329,13 +329,40 @@ export interface OversightFlagSummary {
   cap: number;
 }
 
-// SO-3a resolution actions. The "regenerate" verb is intentionally
-// NOT in this union — SO-3b ships it. Keeping it out here means the
-// resolve route's exhaustive switch over OversightFlagResolutionAction
-// naturally rejects "regenerate" with a 400, even if a stale UI
-// attempts the call. Note: this is the action *verb* (what the
-// reviewer clicked); the persisted oversight_flags.status maps verb
-// to past tense — "acknowledge" → "acknowledged", "escalate" →
-// "escalated" (Codex SO-3a tightener — the DB CHECK constraint only
-// accepts the past-tense status values).
-export type OversightFlagResolutionAction = "acknowledge" | "escalate";
+// Resolution action verbs. The persisted oversight_flags.status maps
+// verb to past tense — "acknowledge" → "acknowledged", "escalate" →
+// "escalated", "regenerate" → "regenerated" (the DB CHECK constraint
+// only accepts the past-tense status values).
+//
+// Codex SO-3b tightener: the resolve action set is split from the
+// regenerate action set so the SO-3a /resolve route and
+// resolveOversightFlag() helper can ONLY type-accept Acknowledge /
+// Escalate. The /regenerate route lives at a separate path
+// (/api/revenue-engine/oversight-flags/[id]/regenerate) and uses the
+// regenerate-only verb. The combined union is exported for places
+// that need to accept any resolution verb (e.g. UI button rendering).
+export type OversightFlagResolveAction = "acknowledge" | "escalate";
+export type OversightFlagRegenerateAction = "regenerate";
+export type OversightFlagResolutionAction =
+  | OversightFlagResolveAction
+  | OversightFlagRegenerateAction;
+
+// SO-3b: read-side shape for regenerated_artifacts rows. Only used by
+// future forensic queries; SO-3b itself doesn't expose a reader, but
+// the type lives here so SO-3b consumers and any future reader API
+// can share it.
+export interface RegeneratedArtifact {
+  id: string;
+  account_id: string | null;
+  item_id: string | null;
+  source_artifact: OversightSourceArtifact;
+  source_correlation_id: string;
+  source_result_hash: string;
+  markdown: string;
+  triggering_flag_id: string | null;
+  regenerated_by_persona_id: PersonaId | null;
+  regeneration_correlation_id: string;
+  regenerated_at: string;
+  new_correlation_id: string | null;
+  new_result_hash: string | null;
+}
