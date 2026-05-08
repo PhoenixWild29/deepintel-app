@@ -347,6 +347,42 @@ export type OversightFlagResolutionAction =
   | OversightFlagResolveAction
   | OversightFlagRegenerateAction;
 
+// SD-1 (Strategic Revenue Engine Order 3): Strategy Dev Agent.
+// Strategy.md becomes a DB-backed, versioned, reviewer-approved
+// artifact. SD-1 ships the schema + agent + DB-first reader; SD-2
+// wires the admin input UI; SD-3 ships the version history + diff +
+// approval workflow.
+export type StrategyVersionStatus = "draft" | "approved" | "archived";
+
+export interface StrategyVersion {
+  id: string;
+  version_number: string | null;
+  status: StrategyVersionStatus;
+  author_persona_id: PersonaId | null;
+  approver_persona_id: PersonaId | null;
+  rendered_markdown: string;
+  input_certifications: string | null;
+  input_locations: string | null;
+  input_capabilities: string | null;
+  input_tech_stack_and_tools: string | null;
+  input_pricing_including_surge: string | null;
+  input_recruiting_ability: string | null;
+  input_goals_and_expectations: string | null;
+  input_compliance_boundary: string;
+  agent_correlation_id: string;
+  approval_notes: string | null;
+  approved_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export type StrategyDevAgentStatus =
+  | "ok"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error";
+
 // SO-3b: read-side shape for regenerated_artifacts rows. Only used by
 // future forensic queries; SO-3b itself doesn't expose a reader, but
 // the type lives here so SO-3b consumers and any future reader API

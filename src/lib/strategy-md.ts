@@ -1,5 +1,18 @@
 // Strategy.md content for the Revenue Engine pane.
 //
+// SD-1: this module migrated from "static Plan extract" to "DB-backed
+// strategy_versions WHERE status='approved' with Plan-extract fallback."
+// Behavior change is zero post-migration because the seed row carries
+// today's getStrategyMarkdown() output byte-for-byte.
+//
+// Read order (Codex SD-1 tightener #2):
+//   1. Try strategy_versions WHERE status='approved' (single row by
+//      design — the migration's unique partial index enforces it).
+//   2. On DB error (table missing, network blip, RLS misconfigured,
+//      etc.) OR on no-approved-row, fall back to the Plan extract.
+//      Both branches log a warning so Vercel logs surface the path
+//      that served the request.
+//
 // Per Strategic_Revenue_Engine_Prototype_Spec.md §2.2 the Strategy.md
 // pane displays content drawn ONLY from
 // Strategic_Revenue_Engine_Plan.md, specifically these five sections:
@@ -12,14 +25,17 @@
 //
 // "Do not paraphrase or rewrite; display what the source doc says."
 //
-// IMPLEMENTATION NOTE: this depends on stable section numbers in the
-// Plan file. If §2.x or §6.x is renumbered, REQUIRED_SECTIONS below
-// must be updated. extractSections fails loudly (returns an Error) if
-// any required section is missing — the API route surfaces that as a
-// 500 rather than rendering an incomplete Strategy.md.
+// IMPLEMENTATION NOTE: the Plan extractor depends on stable section
+// numbers in the Plan file. If §2.x or §6.x is renumbered,
+// REQUIRED_SECTIONS below must be updated. extractSections fails
+// loudly if any required section is missing — getStrategyMarkdown()
+// converts that into a route-level 500 only when the DB read also
+// fails AND the Plan fallback can't satisfy the request.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";
+
+import { getServiceClient } from "./supabase";
 
 export const REQUIRED_SECTIONS = ["2.1", "2.2", "2.3", "6.2", "6.5"] as const;
 export type SectionId = (typeof REQUIRED_SECTIONS)[number];
@@ -95,13 +111,69 @@ export function extractSections(planMarkdown: string, want: readonly string[] = 
 }
 
 /**
- * Public entry point. Returns the Strategy.md markdown ready to render.
- * Throws on file-read or section-extraction failure; the API route
- * converts that to a 500.
+ * SD-1 DB-first reader. Returns the rendered_markdown of the
+ * currently-approved strategy_versions row, or null when there isn't
+ * one. Any DB error throws — the caller catches and falls back so a
+ * transient outage on the strategy_versions table can't take Strategy
+ * (and therefore Implementation, Outreach, Oversight, Regenerate)
+ * offline. Codex SD-1 tightener #2 — the missing-table case at
+ * deploy time before the migration runs is a real scenario this has
+ * to survive.
  */
-export async function getStrategyMarkdown(): Promise<string> {
+async function readApprovedFromDb(): Promise<string | null> {
+  const supa = getServiceClient();
+  const { data, error } = await supa
+    .from("strategy_versions")
+    .select("rendered_markdown")
+    .eq("status", "approved")
+    // Deterministic ordering even though the unique partial index
+    // guarantees at most one approved row.
+    .order("approved_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) {
+    throw new Error(`strategy_versions read failed: ${error.message}`);
+  }
+  if (!data) return null;
+  const md = (data as { rendered_markdown: string | null }).rendered_markdown;
+  return typeof md === "string" && md.length > 0 ? md : null;
+}
+
+/**
+ * The original Plan-extract reader, retained as the fallback path.
+ */
+async function readPlanExtract(): Promise<string> {
   const plan = await readPlan();
   const sections = extractSections(plan);
-  const intro = "## What SportsBiz can offer (from the Plan)\n\n*Read-only. Drawn verbatim from `Strategic_Revenue_Engine_Plan.md`. The Outreach generator (RE-3) grounds every claim against this content.*\n";
+  const intro =
+    "## What SportsBiz can offer (from the Plan)\n\n*Read-only. Drawn verbatim from `Strategic_Revenue_Engine_Plan.md`. The Outreach generator (RE-3) grounds every claim against this content.*\n";
   return [intro, ...sections].join("\n\n");
+}
+
+/**
+ * Public entry point. Returns the Strategy.md markdown ready to render.
+ *
+ * Try the DB-backed approved version first. Fall back to the Plan
+ * extract on (a) clean null result, OR (b) any DB error including
+ * missing-table during deploy/migration windows.
+ *
+ * Throws only when BOTH paths fail (DB error AND Plan extract throws).
+ */
+export async function getStrategyMarkdown(): Promise<string> {
+  try {
+    const approved = await readApprovedFromDb();
+    if (approved) {
+      console.log("[strategy-md] served approved strategy_versions row");
+      return approved;
+    }
+    console.warn(
+      "[strategy-md] no approved strategy_versions row, falling back to Plan extract"
+    );
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(
+      `[strategy-md] DB strategy read failed, falling back to Plan extract: ${msg}`
+    );
+  }
+  return readPlanExtract();
 }
