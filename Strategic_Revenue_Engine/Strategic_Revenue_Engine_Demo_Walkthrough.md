@@ -1,12 +1,12 @@
-% DeepIntel — Revenue Engine Demo Walkthrough
+% Strategic Revenue Engine — Demo Walkthrough
 % Sam Shamber
 % May 8, 2026
 
-# DeepIntel — Revenue Engine Demo Walkthrough
+# Strategic Revenue Engine — Demo Walkthrough
 
 A scripted run-through of the live Revenue Engine. Designed for a 10–15 minute screenshare. Every action below is real — no fixtures, no fake data, no rehearsed-only paths.
 
-**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app)
+**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab
 **As of:** May 8, 2026 — main `8db3e8b`
 
 ---
