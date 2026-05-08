@@ -1,10 +1,10 @@
-% DeepIntel — What's Live in Production
+% Strategic Revenue Engine — What's Live in Production
 % Sam Shamber
 % May 8, 2026
 
-# DeepIntel — What's Live in Production
+# Strategic Revenue Engine — What's Live in Production
 
-**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app)
+**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab
 
 **As of:** May 8, 2026 — main is at commit `8db3e8b`. All migrations applied. All smoke tests green.
 

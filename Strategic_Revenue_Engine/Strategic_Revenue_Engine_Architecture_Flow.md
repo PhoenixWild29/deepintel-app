@@ -1,10 +1,10 @@
-% DeepIntel — Strategic Revenue Engine Architecture & Flow
+% Strategic Revenue Engine — Architecture & Flow
 % Sam Shamber
 % May 8, 2026
 
-# DeepIntel — Strategic Revenue Engine Architecture & Flow
+# Strategic Revenue Engine — Architecture & Flow
 
-ASCII reference diagrams for the Revenue Engine layers as deployed. For an interactive walkthrough see *DeepIntel_Demo_Walkthrough*. For business framing see *DeepIntel_Whats_Live*.
+ASCII reference diagrams for the Revenue Engine layers as deployed. For an interactive walkthrough see *Strategic_Revenue_Engine_Demo_Walkthrough*. For business framing see *Strategic_Revenue_Engine_Whats_Live*.
 
 **As of:** May 8, 2026 — main `8db3e8b`. All migrations applied (`0012_comms_history.sql`, `0013_oversight_flags.sql`, `0014_regenerated_artifacts.sql`).
 

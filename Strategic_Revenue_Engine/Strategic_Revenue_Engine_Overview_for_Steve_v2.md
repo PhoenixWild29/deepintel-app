@@ -11,7 +11,7 @@
 - *Spec_Order_1_Comms_History_Layer.md* — built
 - *Spec_Order_2_Strategy_Oversight_Agent.md* — built
 - *Spec_Order_3_Strategy_Dev_Agent.md* — design-stage, next
-- *DeepIntel_Whats_Live.md* — current production state, layer-by-layer
+- *Strategic_Revenue_Engine_Whats_Live.md* — current production state, layer-by-layer
 
 ---
 
