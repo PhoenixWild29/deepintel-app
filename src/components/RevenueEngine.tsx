@@ -308,6 +308,15 @@ export default function RevenueEngine() {
   const [resolveSubmittingFor, setResolveSubmittingFor] = useState<Record<string, boolean>>({});
   const [resolveErrorFor, setResolveErrorFor] = useState<Record<string, string | null>>({});
 
+  // SO-3b regenerate UI state. Per-flag submitting/error so multiple
+  // flags can be in different stages. cascadeMessageFor surfaces a
+  // short inline status when an Implementation regen forces an
+  // Outreach re-fire — Codex SO-3b non-blocking suggestion to make
+  // the cascade visible.
+  const [regenerateSubmittingFor, setRegenerateSubmittingFor] = useState<Record<string, boolean>>({});
+  const [regenerateErrorFor, setRegenerateErrorFor] = useState<Record<string, string | null>>({});
+  const [cascadeMessage, setCascadeMessage] = useState<string | null>(null);
+
   useEffect(() => {
     setProspectsLoading(true);
     fetch("/api/revenue-engine/prospects")
@@ -712,6 +721,161 @@ export default function RevenueEngine() {
       setResolveErrorFor((prev) => ({ ...prev, [flagId]: msg }));
     } finally {
       setResolveSubmittingFor((prev) => ({ ...prev, [flagId]: false }));
+    }
+  };
+
+  // SO-3b: regenerate the artifact a flag was raised against. Server
+  // archives the original to regenerated_artifacts, re-runs the
+  // generator, runs a fresh oversight pass, and marks the triggering
+  // flag + open siblings as 'regenerated'.
+  //
+  // For Implementation regen: the new Implementation invalidates the
+  // existing Outreach (RE-3a hash chain). We replace impl cache with
+  // the new payload AND drop outreach + approval cache so the existing
+  // Outreach effect re-fires automatically against the new
+  // Implementation hash. cascadeMessage surfaces the chain-fire
+  // visibly to the user.
+  //
+  // For Outreach regen: replace outreach cache + drop approval state.
+  // Implementation cache stays (the Outreach was regenerated against
+  // the same Implementation).
+  //
+  // In all cases: drop the oversight cache + bump nonce so the panel
+  // refetches and shows new flags (or empty if the new artifact is
+  // clean).
+  const onRegenerateFlag = async (flag: OversightFlag) => {
+    if (!selectedId) return;
+    const flagId = flag.id;
+    const itemId = selectedId;
+
+    setRegenerateSubmittingFor((prev) => ({ ...prev, [flagId]: true }));
+    setRegenerateErrorFor((prev) => ({ ...prev, [flagId]: null }));
+    setCascadeMessage(null);
+
+    // Build the body branch on source_artifact. Implementation only
+    // needs markdown; Outreach also needs implementation_md +
+    // expected_implementation_hash for the source-audit verification.
+    interface RegenBody {
+      markdown: string;
+      implementation_md?: string;
+      expected_implementation_hash?: string;
+    }
+    let body: RegenBody;
+    if (flag.source_artifact === "implementation") {
+      const implMd = currentImpl?.markdown;
+      if (!implMd) {
+        setRegenerateErrorFor((prev) => ({
+          ...prev,
+          [flagId]: "Implementation markdown not in cache — re-pick the prospect and try again.",
+        }));
+        setRegenerateSubmittingFor((prev) => ({ ...prev, [flagId]: false }));
+        return;
+      }
+      body = { markdown: implMd };
+    } else {
+      const outMd = currentOutreach?.markdown;
+      const implMd = currentImpl?.markdown;
+      const implHash = currentImpl?.result_hash;
+      if (!outMd || !implMd || !implHash) {
+        setRegenerateErrorFor((prev) => ({
+          ...prev,
+          [flagId]: "Outreach context missing in cache — re-pick the prospect and try again.",
+        }));
+        setRegenerateSubmittingFor((prev) => ({ ...prev, [flagId]: false }));
+        return;
+      }
+      body = {
+        markdown: outMd,
+        implementation_md: implMd,
+        expected_implementation_hash: implHash,
+      };
+    }
+
+    try {
+      const res = await fetch(
+        `/api/revenue-engine/oversight-flags/${encodeURIComponent(flagId)}/regenerate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }
+      );
+      const j = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        const msg =
+          (j && typeof j === "object" && "error" in j && typeof (j as { error: unknown }).error === "string")
+            ? (j as { error: string }).error
+            : `HTTP ${res.status}`;
+        setRegenerateErrorFor((prev) => ({ ...prev, [flagId]: msg }));
+        return;
+      }
+
+      // Success — apply cascade based on which artifact regenerated.
+      const newArtifact = (j as { new_artifact: { source_artifact: "implementation" | "outreach"; markdown: string; status: GenStatus; duration_ms: number; result_hash: string; correlation_id: string; implementation_md_hash?: string } }).new_artifact;
+
+      if (flag.source_artifact === "implementation") {
+        // Replace impl cache with the regenerated payload.
+        setImplByItem((prev) => ({
+          ...prev,
+          [itemId]: {
+            item_id: itemId,
+            markdown: newArtifact.markdown,
+            status: newArtifact.status as ImplementationStatus,
+            duration_ms: newArtifact.duration_ms,
+            result_hash: newArtifact.result_hash,
+          },
+        }));
+        // Cascade: drop outreach + approval so Outreach effect re-fires.
+        setOutreachByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setApprovalByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setCascadeMessage("Implementation regenerated — Outreach is regenerating against the new brief.");
+      } else {
+        // Outreach regen: replace outreach cache + drop approval.
+        setOutreachByItem((prev) => ({
+          ...prev,
+          [itemId]: {
+            item_id: itemId,
+            markdown: newArtifact.markdown,
+            status: newArtifact.status as OutreachStatus,
+            duration_ms: newArtifact.duration_ms,
+            implementation_md_hash: newArtifact.implementation_md_hash,
+            result_hash: newArtifact.result_hash,
+          },
+        }));
+        setApprovalByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setCascadeMessage("Outreach regenerated against the same brief. Approval state cleared.");
+      }
+
+      // In every case: drop the oversight cache + bump nonce so the
+      // panel refetches and shows the new (or empty) flag set from
+      // the regen's oversight pass.
+      setOversightByItem((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      setOversightRefreshNonce((prev) => ({
+        ...prev,
+        [itemId]: (prev[itemId] ?? 0) + 1,
+      }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setRegenerateErrorFor((prev) => ({ ...prev, [flagId]: msg }));
+    } finally {
+      setRegenerateSubmittingFor((prev) => ({ ...prev, [flagId]: false }));
     }
   };
 
@@ -1159,6 +1323,12 @@ export default function RevenueEngine() {
             </div>
           </div>
 
+          {cascadeMessage && (
+            <div className="mb-3 px-3 py-2 rounded-lg border border-accent-blue/40 bg-accent-blue/10 text-xs text-accent-blue">
+              {cascadeMessage}
+            </div>
+          )}
+
           <div className="space-y-3">
             {currentOversight.entries.map((flag: OversightFlag) => {
               const sevColor =
@@ -1234,11 +1404,20 @@ export default function RevenueEngine() {
                           </button>
                           <button
                             type="button"
-                            disabled
-                            title="Regenerate ships in SO-3b"
-                            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
+                            disabled={
+                              submitting ||
+                              !!regenerateSubmittingFor[flag.id] ||
+                              activeAction !== null
+                            }
+                            onClick={() => onRegenerateFlag(flag)}
+                            title={
+                              flag.source_artifact === "implementation"
+                                ? "Regenerate Implementation — Outreach will regenerate against the new brief"
+                                : "Regenerate Outreach — same brief, new draft"
+                            }
+                            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            Regenerate
+                            {regenerateSubmittingFor[flag.id] ? "Regenerating…" : "Regenerate"}
                           </button>
                           {activeAction && (
                             <button
@@ -1301,6 +1480,12 @@ export default function RevenueEngine() {
                         {errorMsg && (
                           <div className="mt-2 text-xs text-red-300 italic">
                             {errorMsg}
+                          </div>
+                        )}
+
+                        {regenerateErrorFor[flag.id] && (
+                          <div className="mt-2 text-xs text-red-300 italic">
+                            Regenerate failed — {regenerateErrorFor[flag.id]}
                           </div>
                         )}
                       </>
