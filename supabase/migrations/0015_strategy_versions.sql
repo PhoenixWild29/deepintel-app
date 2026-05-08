@@ -230,7 +230,7 @@ These are the questions Sam should walk into the next meeting with. Sam has a re
 2. **Naming and branding.** This is Steve's call. Working internal name: "Strategic Revenue Engine." Other candidates worth raising for Steve: PlayMaker, Closer, Pipeline, Scout, Outpost, RevDrive. Or a name that ties to the SportsBiz family (DeepIntel was first; this is second).
 3. **Client side first, investor side first, or parallel?** Sam's recommendation: client side first (because Deal Ops infrastructure already exists; replicate to investor side once the engine is calibrated on one side). Steve confirms or directs differently.
 4. **Resource and timeline expectations.** Sam needs to understand what Steve is willing to invest. Phase 0 is roughly two to three person-weeks of foundation work; Phase 1 through Phase 3 (the first useful end-to-end loop) is roughly six to eight person-weeks beyond Phase 0. To validate with Jason once architectural specifics are committed.
-5. **Integration with the AI Center of Excellence and the agent harness pattern.** This product is the second concrete instance (after CVAT QA Agent / DeepScore Judge) where the agent harness pattern matters. Should the Strategic Revenue Engine use the same harness substrate (versioned prompts, swappable models, Comms History as th$STRATEGY_V01_SEED,
+5. **Integration with the AI Center of Excellence and the agent harness pattern.** This product is the second concrete instance (after CVAT QA Agent / DeepScore Judge) where the agent harness pattern matters. Should the Strategic Revenue Engine use the same harness substrate (versioned prompts, swappable models, Comms History as th$STRATEGY_V01_SEED$,
   '(seeded from Plan extract -- original inputs not preserved)',
   '(seeded from Plan extract -- original inputs not preserved)',
   '(seeded from Plan extract -- original inputs not preserved)',
@@ -241,7 +241,7 @@ These are the questions Sam should walk into the next meeting with. Sam has a re
   $STRATEGY_V01_SEED_C$### 6.5 Compliance and privacy boundary
 
 Steve overrode contact-info integration in the original DeepIntel Dave's asks (May 4 conversation) on privacy grounds. That same boundary applies here. The agent works at company-level intelligence and outreach to publicly listed corporate emails or via warm-intro paths. No scraping of personal contact data. This needs to be in Strategy.md as a hard rule and enforced at the Sales & BizDev Support Agent prompt level.
-$STRATEGY_V01_SEED_C,
+$STRATEGY_V01_SEED_C$,
   '00000000-0000-0000-0000-000000000001'::uuid,
   'Seeded from the Plan-extracted Strategy.md content as the v0.1 baseline. SD-2 will produce v0.2+ via the Strategy Dev Agent.',
   now()
