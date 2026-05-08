@@ -28,8 +28,13 @@ const MAX_TOKENS = 2500;
 
 // Per-input cap. Generous — the seven capability blocks may carry
 // dense structured content (especially Capabilities and Pricing).
-const INPUT_CAP = 4000;
-const COMPLIANCE_CAP = 4000;
+// Exported so the SD-2 admin route + UI form share a single source
+// of truth and can't drift from the agent's prompt-clipping behavior
+// (Codex SD-2 review).
+export const STRATEGY_DEV_INPUT_CAP = 4000;
+export const STRATEGY_DEV_COMPLIANCE_CAP = 4000;
+const INPUT_CAP = STRATEGY_DEV_INPUT_CAP;
+const COMPLIANCE_CAP = STRATEGY_DEV_COMPLIANCE_CAP;
 
 // Output length cap — generous headroom over the current ~3-5k char
 // Strategy.md, room to grow as SportsBiz adds capabilities.

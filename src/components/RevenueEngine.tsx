@@ -948,7 +948,19 @@ export default function RevenueEngine() {
   return (
     <div className="space-y-6">
       <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-5">
-        <h1 className="font-display text-3xl tracking-wide text-white mb-1">REVENUE ENGINE</h1>
+        <div className="flex items-start justify-between gap-3 flex-wrap mb-1">
+          <h1 className="font-display text-3xl tracking-wide text-white">REVENUE ENGINE</h1>
+          {/* SD-2: link to the admin surface where the Strategy Dev
+              Agent runs. The /strategy-admin page is server-gated;
+              non-admins see a forbidden view. UI gating here is
+              cosmetic — server enforcement is authoritative. */}
+          <a
+            href="/strategy-admin"
+            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted hover:bg-stadium-bg/60 transition-colors"
+          >
+            Strategy admin →
+          </a>
+        </div>
         <p className="text-sm text-stadium-text/70">
           Pick a prospect from the live signal stream. We&apos;ll build a tailored brief
           grounded in our strategic positioning, then draft an outreach email you can review
