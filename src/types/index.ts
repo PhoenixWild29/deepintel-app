@@ -328,3 +328,14 @@ export interface OversightFlagSummary {
   join_key: { kind: "account_id" | "item_id"; value: string };
   cap: number;
 }
+
+// SO-3a resolution actions. The "regenerate" verb is intentionally
+// NOT in this union — SO-3b ships it. Keeping it out here means the
+// resolve route's exhaustive switch over OversightFlagResolutionAction
+// naturally rejects "regenerate" with a 400, even if a stale UI
+// attempts the call. Note: this is the action *verb* (what the
+// reviewer clicked); the persisted oversight_flags.status maps verb
+// to past tense — "acknowledge" → "acknowledged", "escalate" →
+// "escalated" (Codex SO-3a tightener — the DB CHECK constraint only
+// accepts the past-tense status values).
+export type OversightFlagResolutionAction = "acknowledge" | "escalate";

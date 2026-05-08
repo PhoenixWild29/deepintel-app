@@ -16,6 +16,8 @@ import { getServiceClient } from "./supabase";
 import type { ParsedFlag } from "./oversight-agent";
 import type {
   OversightFlag,
+  OversightFlagResolutionAction,
+  OversightFlagStatus,
   OversightFlagStatusFilter,
   OversightFlagSummary,
   OversightSourceArtifact,
@@ -271,4 +273,110 @@ export async function getOversightFlagsForProspect(
     join_key: joinKey,
     cap: OVERSIGHT_FLAGS_ENTRY_CAP,
   };
+}
+
+// ---------------------------------------------------------------------------
+// SO-3a resolution helper. Maps the resolution verb (action) to the
+// persisted past-tense status value (per Codex tightener — the DB
+// CHECK only accepts 'acknowledged'|'escalated'|'regenerated' as
+// status, NOT the verb). Idempotent: the UPDATE has WHERE status=
+// 'open' so a double-click can't overwrite resolved_by/resolved_at/
+// resolved_reason. When rowsAffected===0, the caller distinguishes
+// "already resolved" (409 with the current row) from "not found"
+// (404) via a follow-up SELECT.
+// ---------------------------------------------------------------------------
+
+const RESOLVED_REASON_MAX = 1000;
+
+function actionToStatus(action: OversightFlagResolutionAction): OversightFlagStatus {
+  switch (action) {
+    case "acknowledge":
+      return "acknowledged";
+    case "escalate":
+      return "escalated";
+  }
+}
+
+export interface ResolveOversightFlagInput {
+  flagId: string;
+  action: OversightFlagResolutionAction;
+  reason: string | null;
+  resolvedByPersonaId: PersonaId;
+}
+
+export type ResolveOversightFlagResult =
+  | { ok: true; flag: OversightFlag }
+  | { ok: false; conflict: "not_found" }
+  | { ok: false; conflict: "already_resolved"; current: OversightFlag };
+
+const FULL_FLAG_COLUMNS =
+  "id, account_id, item_id, source_artifact, source_correlation_id, source_result_hash, severity, quoted_claim, source_grounded_against, explanation, status, resolved_by_persona_id, resolved_reason, resolved_at, oversight_correlation_id, created_at";
+
+function rawRowToFlag(r: RawOversightFlagRow): OversightFlag {
+  return {
+    id: r.id,
+    account_id: r.account_id,
+    item_id: r.item_id,
+    source_artifact: r.source_artifact,
+    source_correlation_id: r.source_correlation_id,
+    source_result_hash: r.source_result_hash,
+    severity: r.severity,
+    quoted_claim: r.quoted_claim,
+    source_grounded_against: r.source_grounded_against,
+    explanation: r.explanation,
+    status: r.status,
+    resolved_by_persona_id: r.resolved_by_persona_id as PersonaId | null,
+    resolved_reason: r.resolved_reason,
+    resolved_at: r.resolved_at,
+    oversight_correlation_id: r.oversight_correlation_id,
+    created_at: r.created_at,
+  };
+}
+
+export async function resolveOversightFlag(
+  input: ResolveOversightFlagInput,
+  supa: ServiceClient = getServiceClient()
+): Promise<ResolveOversightFlagResult> {
+  const trimmedReason = input.reason ? input.reason.trim().slice(0, RESOLVED_REASON_MAX) : null;
+  const persistedReason = trimmedReason && trimmedReason.length > 0 ? trimmedReason : null;
+  const nextStatus = actionToStatus(input.action);
+
+  const { data, error } = await supa
+    .from("oversight_flags")
+    .update({
+      status: nextStatus,
+      resolved_by_persona_id: input.resolvedByPersonaId,
+      resolved_reason: persistedReason,
+      resolved_at: new Date().toISOString(),
+    })
+    .eq("id", input.flagId)
+    .eq("status", "open")
+    .select(FULL_FLAG_COLUMNS)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`oversight_flags update failed: ${error.message}`);
+  }
+
+  if (data) {
+    return { ok: true, flag: rawRowToFlag(data as RawOversightFlagRow) };
+  }
+
+  // Update affected zero rows. Either the flag is already resolved
+  // OR doesn't exist. SELECT by id (no status filter) to distinguish.
+  const { data: lookup, error: lookupError } = await supa
+    .from("oversight_flags")
+    .select(FULL_FLAG_COLUMNS)
+    .eq("id", input.flagId)
+    .maybeSingle();
+
+  if (lookupError) {
+    throw new Error(`oversight_flags lookup failed: ${lookupError.message}`);
+  }
+
+  if (!lookup) {
+    return { ok: false, conflict: "not_found" };
+  }
+
+  return { ok: false, conflict: "already_resolved", current: rawRowToFlag(lookup as RawOversightFlagRow) };
 }

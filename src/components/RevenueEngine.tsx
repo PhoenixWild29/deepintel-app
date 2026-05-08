@@ -297,6 +297,17 @@ export default function RevenueEngine() {
   const [oversightLoadingFor, setOversightLoadingFor] = useState<string | null>(null);
   const [oversightError, setOversightError] = useState<string | null>(null);
 
+  // SO-3a flag-resolution UI state, keyed per flag.id:
+  //   - resolveActionFor: which action's reason input is currently
+  //     visible for that flag (null = no input shown).
+  //   - resolveReasonFor: the in-progress reason text for that flag.
+  //   - resolveSubmittingFor: true while the POST is in flight.
+  //   - resolveErrorFor: error message to display inline on that flag.
+  const [resolveActionFor, setResolveActionFor] = useState<Record<string, "acknowledge" | "escalate" | null>>({});
+  const [resolveReasonFor, setResolveReasonFor] = useState<Record<string, string>>({});
+  const [resolveSubmittingFor, setResolveSubmittingFor] = useState<Record<string, boolean>>({});
+  const [resolveErrorFor, setResolveErrorFor] = useState<Record<string, string | null>>({});
+
   useEffect(() => {
     setProspectsLoading(true);
     fetch("/api/revenue-engine/prospects")
@@ -588,8 +599,24 @@ export default function RevenueEngine() {
   const currentApproval = selectedId ? approvalByItem[selectedId] : undefined;
   const approvalChecked = currentApproval?.checked ?? false;
   const approved = currentApproval?.approved ?? false;
+  // SO-3a: Send locks until every High oversight flag is resolved.
+  // Server-side block in /api/revenue-engine/approval is the source
+  // of truth; the UI lock here is defense in depth + prevents the
+  // user from clicking Send while we know there are open High flags.
+  // We also lock while oversight is loading so the user can't click
+  // before the panel populates (the server block would catch it,
+  // but the UX is smoother this way).
+  const highFlagsOpen = currentOversight?.high_count ?? 0;
+  const oversightUnresolvedHigh = highFlagsOpen > 0;
+  const oversightStillLoading = !!selectedId && !currentOversight && oversightLoading;
   const sendEnabled =
-    !!selectedId && currentOutreach?.status === "ok" && approvalChecked && !approved && !approvalSubmitting;
+    !!selectedId &&
+    currentOutreach?.status === "ok" &&
+    approvalChecked &&
+    !approved &&
+    !approvalSubmitting &&
+    !oversightUnresolvedHigh &&
+    !oversightStillLoading;
 
   const setApproval = (
     itemId: string,
@@ -599,6 +626,93 @@ export default function RevenueEngine() {
       const existing = prev[itemId] ?? { checked: false, approved: false };
       return { ...prev, [itemId]: { ...existing, ...patch } };
     });
+  };
+
+  // SO-3a: resolve a flag (Acknowledge or Escalate). Drops the cached
+  // oversight summary for the prospect and bumps the refresh nonce so
+  // the SO-2 fetch effect re-runs and the panel reflects the new
+  // status. The fetch effect's early-return on cached entries means
+  // we MUST delete the cached entry — bumping nonce alone won't fire
+  // a refetch (Codex SO-3a tightener — defense in depth must actually
+  // refetch). On 409 (already resolved by another reviewer) we still
+  // refetch because the panel's view is stale. On 400/500 we surface
+  // the error inline on the flag row.
+  const onResolveFlag = async (
+    flag: OversightFlag,
+    action: "acknowledge" | "escalate",
+    reason: string
+  ) => {
+    if (!selectedId) return;
+    const flagId = flag.id;
+    const itemId = selectedId;
+    setResolveSubmittingFor((prev) => ({ ...prev, [flagId]: true }));
+    setResolveErrorFor((prev) => ({ ...prev, [flagId]: null }));
+
+    try {
+      const res = await fetch(
+        `/api/revenue-engine/oversight-flags/${encodeURIComponent(flagId)}/resolve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action,
+            ...(reason.trim().length > 0 ? { reason: reason.trim() } : {}),
+          }),
+        }
+      );
+      const j = await res.json().catch(() => ({}));
+
+      if (res.ok) {
+        // Success — invalidate cache + bump nonce. Both are required:
+        // dropping the entry is what makes the fetch effect refetch
+        // (it short-circuits when oversightByItem[itemId] exists);
+        // bumping the nonce is defense in depth so the
+        // latestOversightNonceRef stale-response guard in the fetch
+        // effect treats this as a fresh request.
+        setOversightByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setOversightRefreshNonce((prev) => ({
+          ...prev,
+          [itemId]: (prev[itemId] ?? 0) + 1,
+        }));
+        // Clear local UI state for this flag.
+        setResolveActionFor((prev) => ({ ...prev, [flagId]: null }));
+        setResolveReasonFor((prev) => ({ ...prev, [flagId]: "" }));
+        return;
+      }
+
+      if (res.status === 409) {
+        // Another reviewer already resolved this flag. Refetch the
+        // panel so the stale row drops out, and surface the conflict.
+        setOversightByItem((prev) => {
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+        setOversightRefreshNonce((prev) => ({
+          ...prev,
+          [itemId]: (prev[itemId] ?? 0) + 1,
+        }));
+        setResolveErrorFor((prev) => ({
+          ...prev,
+          [flagId]: "Already resolved by another reviewer.",
+        }));
+        return;
+      }
+
+      const msg = (j && typeof j === "object" && "error" in j && typeof (j as { error: unknown }).error === "string")
+        ? (j as { error: string }).error
+        : `HTTP ${res.status}`;
+      setResolveErrorFor((prev) => ({ ...prev, [flagId]: msg }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setResolveErrorFor((prev) => ({ ...prev, [flagId]: msg }));
+    } finally {
+      setResolveSubmittingFor((prev) => ({ ...prev, [flagId]: false }));
+    }
   };
 
   const onSendClick = async () => {
@@ -990,7 +1104,13 @@ export default function RevenueEngine() {
                 : "bg-stadium-bg border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
             }`}
           >
-            {approvalSubmitting ? "Sending…" : sendEnabled ? "Send" : "Send (locked)"}
+            {approvalSubmitting
+              ? "Sending…"
+              : sendEnabled
+                ? "Send"
+                : oversightUnresolvedHigh
+                  ? `Send (resolve ${highFlagsOpen} High flag${highFlagsOpen === 1 ? "" : "s"} first)`
+                  : "Send (locked)"}
           </button>
         )}
         <div className="text-[10px] uppercase tracking-wider text-stadium-muted mt-3 italic">
@@ -1073,19 +1193,115 @@ export default function RevenueEngine() {
                   <div className="text-xs text-stadium-text/70 mb-3">
                     {flag.explanation}
                   </div>
-                  <div className="flex items-center gap-2">
-                    {(["Acknowledge", "Escalate", "Regenerate"] as const).map((label) => (
-                      <button
-                        key={label}
-                        type="button"
-                        disabled
-                        title="Resolution actions ship in SO-3"
-                        className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                  {(() => {
+                    const activeAction = resolveActionFor[flag.id] ?? null;
+                    const submitting = !!resolveSubmittingFor[flag.id];
+                    const errorMsg = resolveErrorFor[flag.id] ?? null;
+                    const reasonValue = resolveReasonFor[flag.id] ?? "";
+                    const reasonRequired = activeAction === "acknowledge";
+                    const canSubmit =
+                      !!activeAction &&
+                      !submitting &&
+                      (!reasonRequired || reasonValue.trim().length > 0);
+                    return (
+                      <>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={submitting || activeAction === "acknowledge"}
+                            onClick={() => {
+                              setResolveActionFor((prev) => ({ ...prev, [flag.id]: "acknowledge" }));
+                              setResolveErrorFor((prev) => ({ ...prev, [flag.id]: null }));
+                            }}
+                            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            Acknowledge
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting || activeAction === "escalate"}
+                            onClick={() => {
+                              setResolveActionFor((prev) => ({ ...prev, [flag.id]: "escalate" }));
+                              setResolveErrorFor((prev) => ({ ...prev, [flag.id]: null }));
+                            }}
+                            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            Escalate
+                          </button>
+                          <button
+                            type="button"
+                            disabled
+                            title="Regenerate ships in SO-3b"
+                            className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
+                          >
+                            Regenerate
+                          </button>
+                          {activeAction && (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                setResolveActionFor((prev) => ({ ...prev, [flag.id]: null }));
+                                setResolveReasonFor((prev) => ({ ...prev, [flag.id]: "" }));
+                                setResolveErrorFor((prev) => ({ ...prev, [flag.id]: null }));
+                              }}
+                              className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted hover:bg-stadium-bg/40 transition-colors disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+
+                        {activeAction && (
+                          <div className="mt-3 space-y-2">
+                            <label className="block text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+                              {reasonRequired
+                                ? "Reason (required) — why are you accepting this flag?"
+                                : "Reason (optional) — add context for the next reviewer"}
+                            </label>
+                            <textarea
+                              value={reasonValue}
+                              disabled={submitting}
+                              onChange={(e) =>
+                                setResolveReasonFor((prev) => ({ ...prev, [flag.id]: e.target.value }))
+                              }
+                              maxLength={1000}
+                              rows={3}
+                              className="w-full bg-stadium-bg/60 border border-stadium-border rounded-lg p-2 text-sm text-stadium-text/90 focus:outline-none focus:border-accent-blue/60"
+                              placeholder={
+                                reasonRequired
+                                  ? "Required."
+                                  : "Optional — add context for the reviewer."
+                              }
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={!canSubmit}
+                                onClick={() => onResolveFlag(flag, activeAction, reasonValue)}
+                                className={`text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border transition-colors ${
+                                  canSubmit
+                                    ? "bg-accent-blue text-stadium-bg border-accent-blue hover:bg-cyan-400"
+                                    : "bg-stadium-bg border-stadium-border text-stadium-muted opacity-50 cursor-not-allowed"
+                                }`}
+                              >
+                                {submitting ? "Saving…" : `Confirm ${activeAction}`}
+                              </button>
+                              <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+                                {reasonValue.length}/1000
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {errorMsg && (
+                          <div className="mt-2 text-xs text-red-300 italic">
+                            {errorMsg}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               );
             })}

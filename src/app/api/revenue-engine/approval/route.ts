@@ -36,6 +36,7 @@ import {
   fallbackAngleFromOutreach,
   writeCommsHistory,
 } from "@/lib/comms-history";
+import { getOversightFlagsForProspect } from "@/lib/oversight-flag-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -112,11 +113,60 @@ export async function POST(req: NextRequest) {
     `angle_present=${angleSummary !== null}`
   );
 
+  // SO-3a: High-flag block on the approval gate. Per Spec_Order_2 §2.3
+  // and §5: "A High-severity flag must be resolved before the Outreach
+  // can be approved through the gate. The Send button locks until High
+  // flags are addressed. Medium and Low flags are advisory; the user
+  // can approve through them."
+  //
+  // Codex SO-3a tightener: use the SAME prospect scope as the SO-2
+  // reader so the UI's currentOversight.high_count and the server's
+  // block agree. Reusing getOversightFlagsForProspect() — slightly more
+  // queries than a bespoke counter, but it eliminates UI/server drift.
+  //
+  // Failure-mode: a query failure here is treated as "fail closed" —
+  // we'd rather block a legitimate approval and let the user retry
+  // than fail open and let an unresolved High-flag hallucination ship.
+  const supa = getServiceClient();
+  try {
+    const oversightSummary = await getOversightFlagsForProspect(
+      itemId,
+      { status: "open" },
+      supa
+    );
+    if (oversightSummary.high_count > 0) {
+      console.warn(
+        `[revenue_engine_approval_demo] correlation_id=${correlationId} item_id=${itemId} ` +
+        `approval blocked — ${oversightSummary.high_count} open High flags`
+      );
+      return NextResponse.json(
+        {
+          error: "approval blocked",
+          high_flags_open: oversightSummary.high_count,
+          message: `${oversightSummary.high_count} High oversight ${oversightSummary.high_count === 1 ? "flag" : "flags"} must be resolved before sending`,
+        },
+        { status: 400 }
+      );
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error(
+      `[revenue_engine_approval_demo] correlation_id=${correlationId} oversight high-flag check failed:`,
+      msg
+    );
+    return NextResponse.json(
+      {
+        error: "approval blocked",
+        message: "Oversight check unavailable; try again shortly.",
+      },
+      { status: 500 }
+    );
+  }
+
   // CH-1 write order: comms_history FIRST. If this fails, the API
   // fails — comms persistence is the substantive contract for an
   // approval click. (audit_log row coming next is governance only;
   // we don't want to log "approval happened" if the content didn't land.)
-  const supa = getServiceClient();
   let commsHistoryId: string;
   try {
     const entry = await writeCommsHistory(
