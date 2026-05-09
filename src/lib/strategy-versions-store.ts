@@ -1,25 +1,27 @@
-// Strategy versions store helpers — SD-2.
+// Strategy versions store helpers — SD-2 + SD-3.
 //
 // SD-1 introduced the strategy_versions table + the dormant Strategy
-// Dev Agent. SD-2 wires the admin POST that runs the agent and INSERTs
-// drafts. These helpers cover the read + write paths the SD-2 route
-// needs:
+// Dev Agent. SD-2 added getCurrentApprovedVersion + insertStrategyDraft
+// to wire the admin POST that runs the agent. SD-3 adds the read +
+// write helpers the version-history + Reviewer-approval surfaces need:
 //
-//   - getCurrentApprovedVersion(): the current canonical row, used to
-//     hydrate initial state for the admin form AND to source the
-//     verbatim Compliance and Privacy Boundary that the agent must
-//     preserve unchanged. Spec §6 calls this column "immutable through
-//     this surface" — the client never sends it; the server reads it
-//     here.
+//   - getCurrentApprovedVersion(): the current canonical row.
+//   - insertStrategyDraft(): create a draft row after agent success.
+//   - listStrategyVersions(): metadata-only list for the history view.
+//   - getStrategyVersionById(): full row including rendered_markdown.
+//   - approveStrategyVersion(): RPC call that atomically archives the
+//     prior canonical and approves the target row. Backed by the
+//     plpgsql function approve_strategy_version() in migration 0016.
 //
-//   - insertStrategyDraft(): atomic insert of a new draft row after
-//     the agent succeeds. version_number stays NULL (Reviewer assigns
-//     at SD-3 approval time per spec §2.3). Returns the new row id.
-//
-// Both throw on DB error; the route catches and 500s with audit.
+// All helpers throw on DB error; the routes catch and 500 with audit.
 
 import { getServiceClient } from "./supabase";
-import type { PersonaId, StrategyVersion } from "@/types";
+import type {
+  PersonaId,
+  StrategyVersion,
+  StrategyVersionSummary,
+  StrategyVersionStatus,
+} from "@/types";
 
 type ServiceClient = ReturnType<typeof getServiceClient>;
 
@@ -135,4 +137,141 @@ export async function insertStrategyDraft(
     throw new Error("strategy_versions draft insert returned no row");
   }
   return { id: (data as { id: string }).id };
+}
+
+interface RawStrategyVersionSummary {
+  id: string;
+  version_number: string | null;
+  status: StrategyVersionStatus;
+  author_persona_id: string | null;
+  approver_persona_id: string | null;
+  agent_correlation_id: string;
+  approval_notes: string | null;
+  approved_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  rendered_markdown_length: number | null;
+}
+
+function rawToSummary(r: RawStrategyVersionSummary): StrategyVersionSummary {
+  return {
+    id: r.id,
+    version_number: r.version_number,
+    status: r.status,
+    author_persona_id: r.author_persona_id as PersonaId | null,
+    approver_persona_id: r.approver_persona_id as PersonaId | null,
+    agent_correlation_id: r.agent_correlation_id,
+    approval_notes: r.approval_notes,
+    approved_at: r.approved_at,
+    archived_at: r.archived_at,
+    created_at: r.created_at,
+    rendered_markdown_length: r.rendered_markdown_length ?? 0,
+  };
+}
+
+/**
+ * List strategy_versions newest first via the SQL summary function so
+ * the wire payload carries a computed length(rendered_markdown)
+ * instead of the markdown body itself. Caps at 200 rows server-side
+ * (defined in the function definition) — that covers roughly two
+ * years of weekly drafts plus periodic approvals.
+ */
+export async function listStrategyVersions(
+  supa: ServiceClient = getServiceClient()
+): Promise<StrategyVersionSummary[]> {
+  const { data, error } = await supa.rpc("list_strategy_versions_summary");
+  if (error) {
+    throw new Error(`strategy_versions list failed: ${error.message}`);
+  }
+  return ((data ?? []) as RawStrategyVersionSummary[]).map(rawToSummary);
+}
+
+/**
+ * Read a single full strategy_versions row by id. Used by the version
+ * detail surface and by the diff view (which needs both rows' rendered
+ * markdown). Returns null when no row matches.
+ */
+export async function getStrategyVersionById(
+  id: string,
+  supa: ServiceClient = getServiceClient()
+): Promise<StrategyVersion | null> {
+  const { data, error } = await supa
+    .from("strategy_versions")
+    .select(FULL_VERSION_COLUMNS)
+    .eq("id", id)
+    .maybeSingle();
+  if (error) {
+    throw new Error(`strategy_versions detail read failed: ${error.message}`);
+  }
+  if (!data) return null;
+  return rawToVersion(data as RawStrategyRow);
+}
+
+export interface ApproveStrategyVersionInput {
+  targetId: string;
+  versionNumber: string;
+  approverPersonaId: PersonaId;
+  approvalNotes: string | null;
+}
+
+/**
+ * Codex SD-3 #5 + #6: a typed error class that preserves the
+ * structured Postgres error code from supabase-js. The route layer
+ * uses .code to map specific errors (e.g. 23505 unique violation
+ * on duplicate version_number) to 4xx responses without resorting
+ * to substring matching on a stringified message that may be
+ * truncated or formatted differently across PostgREST versions.
+ */
+export class StrategyVersionsRpcError extends Error {
+  readonly code: string | null;
+  readonly details: string | null;
+  readonly hint: string | null;
+  constructor(
+    message: string,
+    code: string | null,
+    details: string | null,
+    hint: string | null
+  ) {
+    super(message);
+    this.name = "StrategyVersionsRpcError";
+    this.code = code;
+    this.details = details;
+    this.hint = hint;
+  }
+}
+
+/**
+ * Atomically archive the current canonical and approve the target row
+ * via the plpgsql approve_strategy_version() function from migration
+ * 0016. Both transitions (draft -> approved, archived -> approved) go
+ * through this single path so the unique-partial-index invariant on
+ * status='approved' is never violated mid-transaction.
+ *
+ * Throws StrategyVersionsRpcError on DB error (preserving the
+ * Postgres code/details/hint) or a plain Error on shape problems.
+ * The route layer translates errors to 4xx/500.
+ */
+export async function approveStrategyVersion(
+  input: ApproveStrategyVersionInput,
+  supa: ServiceClient = getServiceClient()
+): Promise<{ id: string }> {
+  const { data, error } = await supa.rpc("approve_strategy_version", {
+    p_target_id: input.targetId,
+    p_version_number: input.versionNumber,
+    p_approver_persona_id: input.approverPersonaId,
+    p_approval_notes: input.approvalNotes,
+  });
+  if (error) {
+    throw new StrategyVersionsRpcError(
+      `approve_strategy_version failed: ${error.message}`,
+      error.code ?? null,
+      error.details ?? null,
+      error.hint ?? null
+    );
+  }
+  // The function returns the target id as uuid; supabase-js surfaces
+  // it as a string in `data`. Defensive coerce so we never return
+  // undefined to the caller.
+  const id = typeof data === "string" ? data : input.targetId;
+  return { id };
 }

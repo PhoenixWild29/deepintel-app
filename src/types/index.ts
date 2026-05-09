@@ -383,6 +383,23 @@ export type StrategyDevAgentStatus =
   | "validation_error"
   | "error";
 
+// SD-3 list-row shape: metadata only, no rendered_markdown. The
+// version history list omits the body to keep payloads small —
+// detail view fetches a single full row by id.
+export interface StrategyVersionSummary {
+  id: string;
+  version_number: string | null;
+  status: StrategyVersionStatus;
+  author_persona_id: PersonaId | null;
+  approver_persona_id: PersonaId | null;
+  agent_correlation_id: string;
+  approval_notes: string | null;
+  approved_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  rendered_markdown_length: number;
+}
+
 // SO-3b: read-side shape for regenerated_artifacts rows. Only used by
 // future forensic queries; SO-3b itself doesn't expose a reader, but
 // the type lives here so SO-3b consumers and any future reader API
