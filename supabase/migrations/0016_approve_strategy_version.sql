@@ -99,8 +99,14 @@ $$;
 
 -- Service-role only. RLS on strategy_versions is service-role-only
 -- already (0015), so this function is only callable through the
--- service-role client. Belt-and-suspenders: revoke from public.
+-- service-role client. Belt-and-suspenders: revoke from public,
+-- then explicitly grant execute to service_role and postgres
+-- (Codex SD-3 #1 — without the explicit grant, Supabase RPC calls
+-- could fail with "permission denied for function" even for
+-- authorized reviewers, because revoking from public removes the
+-- default Postgres EXECUTE grant).
 revoke all on function approve_strategy_version(uuid, text, text, text) from public;
+grant execute on function approve_strategy_version(uuid, text, text, text) to service_role, postgres;
 
 -- Metadata-only list for the SD-3 history view. Supabase-js's `select`
 -- DSL has no way to project length(text) — column aliases just rename.
@@ -141,4 +147,8 @@ as $$
   limit 200;
 $$;
 
+-- Same Codex SD-3 #2 fix as the approval function: explicit grants
+-- after the revoke so Supabase RPC actually succeeds for the
+-- service_role client.
 revoke all on function list_strategy_versions_summary() from public;
+grant execute on function list_strategy_versions_summary() to service_role, postgres;

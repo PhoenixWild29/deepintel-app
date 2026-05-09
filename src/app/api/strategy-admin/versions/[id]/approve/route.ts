@@ -13,11 +13,24 @@
 //
 // Body: { version_number: "vMAJOR.MINOR", approval_notes?: string }
 //
-// Audit: every approve attempt writes one audit_log row, including
-// failures, with action="approve_strategy_version" and args carrying
-// the target id, prior canonical id, version_number, persona, and
-// outcome. result_hash carries the approved row's id (uuid) on
-// success; null otherwise.
+// Audit (Codex SD-3 #3): every approve attempt that gets past auth
+// writes one audit_log row, including pre-RPC validation failures
+// (bad uuid, bad version_number, missing target, status conflicts,
+// etc.). Auth-layer 401s are not audited — those are middleware-
+// equivalent rejections that would flood the table with bot probes.
+// All other paths run through writeAudit() before returning.
+//
+// result_hash (Codex SD-3 #4): always null for approval rows.
+// approval is a state transition, not a hashed-artifact creation —
+// the target_id already lives in args.target_version_id, so storing
+// it again in result_hash would only weaken the chain-of-custody
+// convention used by SD-2 / RE-3 / SO-3b rows.
+//
+// Postgres error code mapping (Codex SD-3 #5 + #6): the store helper
+// throws StrategyVersionsRpcError preserving error.code from
+// supabase-js. The route checks .code === "23505" (unique violation,
+// e.g. duplicate version_number) and maps that to 409. No substring
+// matching — the previous truncated-message scan was fragile.
 
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
@@ -28,7 +41,9 @@ import {
   approveStrategyVersion,
   getCurrentApprovedVersion,
   getStrategyVersionById,
+  StrategyVersionsRpcError,
 } from "@/lib/strategy-versions-store";
+import type { PersonaId, StrategyVersion } from "@/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,17 +54,100 @@ const UUID_RE =
 const VERSION_NUMBER_RE = /^v[0-9]+\.[0-9]+$/;
 const APPROVAL_NOTES_MAX = 2000;
 
+type ApproveOutcome =
+  | "ok"
+  | "unauthorized"
+  | "not_reviewer"
+  | "bad_uuid"
+  | "bad_version_number"
+  | "bad_notes"
+  | "target_read_failed"
+  | "target_not_found"
+  | "target_already_approved"
+  | "target_unexpected_status"
+  | "prior_canonical_read_failed"
+  | "rpc_unique_violation"
+  | "rpc_failed";
+
+interface AuditCtx {
+  correlationId: string;
+  persona: PersonaId | null;
+  targetId: string | null;
+  versionNumber: string | null;
+  approvalNotesLength: number;
+  priorCanonicalId: string | null;
+  priorCanonicalVersionNumber: string | null;
+  targetPriorStatus: string | null;
+}
+
+async function writeAudit(
+  outcome: ApproveOutcome,
+  ctx: AuditCtx,
+  errorDetail: string | null
+): Promise<void> {
+  // Best-effort. Never blocks the response; warns on failure so the
+  // hole shows up in logs even if the audit row didn't land.
+  const supa = getServiceClient();
+  try {
+    const { error } = await supa.from("audit_log").insert({
+      agent_id: "strategy_dev_agent",
+      tool: "approve_strategy_version",
+      args: {
+        correlation_id: ctx.correlationId,
+        approver_persona_id: ctx.persona,
+        target_version_id: ctx.targetId,
+        target_prior_status: ctx.targetPriorStatus,
+        version_number: ctx.versionNumber,
+        approval_notes_length: ctx.approvalNotesLength,
+        prior_canonical_id: ctx.priorCanonicalId,
+        prior_canonical_version_number: ctx.priorCanonicalVersionNumber,
+        outcome,
+        error_detail: errorDetail,
+      },
+      // Codex SD-3 #4: state-transition rows leave result_hash null.
+      result_hash: null,
+      security_flags: [],
+    });
+    if (error) {
+      console.warn(
+        `[strategy_admin_approve] correlation_id=${ctx.correlationId} audit insert returned error:`,
+        error.message
+      );
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(
+      `[strategy_admin_approve] correlation_id=${ctx.correlationId} audit insert threw:`,
+      msg
+    );
+  }
+}
+
 export async function POST(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> }
 ) {
   const correlationId = randomUUID();
 
+  // Auth-layer rejection — not audited. Middleware-equivalent gate.
   const persona = await getSessionPersona();
   if (!persona) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+
+  const audit: AuditCtx = {
+    correlationId,
+    persona,
+    targetId: null,
+    versionNumber: null,
+    approvalNotesLength: 0,
+    priorCanonicalId: null,
+    priorCanonicalVersionNumber: null,
+    targetPriorStatus: null,
+  };
+
   if (!isStrategyReviewer(persona)) {
+    await writeAudit("not_reviewer", audit, null);
     return NextResponse.json(
       { error: "reviewer role required" },
       { status: 403 }
@@ -57,7 +155,9 @@ export async function POST(
   }
 
   const { id: targetId } = await ctx.params;
+  audit.targetId = targetId;
   if (!UUID_RE.test(targetId)) {
+    await writeAudit("bad_uuid", audit, null);
     return NextResponse.json(
       { error: "id must be a uuid" },
       { status: 400 }
@@ -69,13 +169,16 @@ export async function POST(
   const notesRaw = body?.approval_notes;
 
   if (typeof versionNumberRaw !== "string") {
+    await writeAudit("bad_version_number", audit, "not a string");
     return NextResponse.json(
       { error: "version_number must be a string" },
       { status: 400 }
     );
   }
   const versionNumber = versionNumberRaw.trim();
+  audit.versionNumber = versionNumber;
   if (!VERSION_NUMBER_RE.test(versionNumber)) {
+    await writeAudit("bad_version_number", audit, "regex mismatch");
     return NextResponse.json(
       { error: "version_number must match vMAJOR.MINOR (e.g. v0.2)" },
       { status: 400 }
@@ -85,6 +188,7 @@ export async function POST(
   let approvalNotes: string | null = null;
   if (notesRaw !== undefined && notesRaw !== null && notesRaw !== "") {
     if (typeof notesRaw !== "string") {
+      await writeAudit("bad_notes", audit, "not a string");
       return NextResponse.json(
         { error: "approval_notes must be a string" },
         { status: 400 }
@@ -92,6 +196,7 @@ export async function POST(
     }
     const notesTrim = notesRaw.trim();
     if (notesTrim.length > APPROVAL_NOTES_MAX) {
+      await writeAudit("bad_notes", audit, `length ${notesTrim.length}`);
       return NextResponse.json(
         {
           error: `approval_notes exceeds ${APPROVAL_NOTES_MAX} chars`,
@@ -99,35 +204,43 @@ export async function POST(
         { status: 400 }
       );
     }
-    if (notesTrim.length > 0) approvalNotes = notesTrim;
+    if (notesTrim.length > 0) {
+      approvalNotes = notesTrim;
+      audit.approvalNotesLength = notesTrim.length;
+    }
   }
 
   // Pre-flight reads so we can give clean 404/409 responses before
   // hitting the RPC (which would surface a less-friendly DB error
   // string), and so the audit row can stamp the prior canonical id.
-  let target;
+  let target: StrategyVersion | null;
   try {
     target = await getStrategyVersionById(targetId);
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
+    await writeAudit("target_read_failed", audit, msg);
     return NextResponse.json(
       { error: `target read failed: ${msg}` },
       { status: 500 }
     );
   }
   if (!target) {
+    await writeAudit("target_not_found", audit, null);
     return NextResponse.json(
       { error: "target version not found" },
       { status: 404 }
     );
   }
+  audit.targetPriorStatus = target.status;
   if (target.status === "approved") {
+    await writeAudit("target_already_approved", audit, null);
     return NextResponse.json(
       { error: "target is already the current canonical" },
       { status: 409 }
     );
   }
   if (target.status !== "draft" && target.status !== "archived") {
+    await writeAudit("target_unexpected_status", audit, target.status);
     return NextResponse.json(
       { error: `target has unexpected status ${target.status}` },
       { status: 409 }
@@ -139,14 +252,15 @@ export async function POST(
     priorApproved = await getCurrentApprovedVersion();
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
+    await writeAudit("prior_canonical_read_failed", audit, msg);
     return NextResponse.json(
       { error: `prior canonical read failed: ${msg}` },
       { status: 500 }
     );
   }
+  audit.priorCanonicalId = priorApproved?.id ?? null;
+  audit.priorCanonicalVersionNumber = priorApproved?.version_number ?? null;
 
-  let approveStatus: "ok" | "error" = "error";
-  let approveError: string | null = null;
   try {
     await approveStrategyVersion({
       targetId,
@@ -154,71 +268,53 @@ export async function POST(
       approverPersonaId: persona,
       approvalNotes,
     });
-    approveStatus = "ok";
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    approveError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    // Codex SD-3 #5 + #6: branch on the typed error's structured
+    // .code instead of substring-scanning a truncated message.
+    const isRpc = e instanceof StrategyVersionsRpcError;
+    const code = isRpc ? e.code : null;
+    const fullMsg = e instanceof Error ? e.message : String(e);
+    const errorDetail = fullMsg.length > 240 ? fullMsg.slice(0, 240) + "…" : fullMsg;
+
     console.error(
       `[strategy_admin_approve] correlation_id=${correlationId} ` +
-      `target=${targetId} approve failed:`,
-      msg
+      `target=${targetId} approve failed code=${code ?? "null"}:`,
+      fullMsg
+    );
+
+    if (code === "23505") {
+      // Unique violation — version_number already used by another
+      // row, surfaced from the partial index on version_number.
+      await writeAudit("rpc_unique_violation", audit, errorDetail);
+      return NextResponse.json(
+        {
+          error: "approve failed",
+          detail: errorDetail,
+          correlation_id: correlationId,
+        },
+        { status: 409 }
+      );
+    }
+
+    await writeAudit("rpc_failed", audit, errorDetail);
+    return NextResponse.json(
+      {
+        error: "approve failed",
+        detail: errorDetail,
+        correlation_id: correlationId,
+      },
+      { status: 500 }
     );
   }
 
   console.log(
     `[strategy_admin_approve] correlation_id=${correlationId} ` +
     `persona=${persona} target=${targetId} ` +
-    `version_number=${versionNumber} status=${approveStatus} ` +
+    `version_number=${versionNumber} status=ok ` +
     `prior_canonical=${priorApproved?.id ?? "null"}`
   );
 
-  const supa = getServiceClient();
-  try {
-    const { error: auditError } = await supa.from("audit_log").insert({
-      agent_id: "strategy_dev_agent",
-      tool: "approve_strategy_version",
-      args: {
-        correlation_id: correlationId,
-        approver_persona_id: persona,
-        target_version_id: targetId,
-        target_prior_status: target.status,
-        version_number: versionNumber,
-        approval_notes_length: approvalNotes?.length ?? 0,
-        prior_canonical_id: priorApproved?.id ?? null,
-        prior_canonical_version_number: priorApproved?.version_number ?? null,
-        approve_status: approveStatus,
-        approve_error: approveError,
-      },
-      result_hash: approveStatus === "ok" ? targetId : null,
-      security_flags: [],
-    });
-    if (auditError) {
-      console.warn(
-        `[strategy_admin_approve] correlation_id=${correlationId} audit insert returned error:`,
-        auditError.message
-      );
-    }
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.warn(
-      `[strategy_admin_approve] correlation_id=${correlationId} audit insert threw:`,
-      msg
-    );
-  }
-
-  if (approveStatus !== "ok") {
-    // Map the most common DB error (version_number unique violation)
-    // to 409 so the UI can surface "version number already used" cleanly.
-    const status = approveError && approveError.includes("23505") ? 409 : 500;
-    return NextResponse.json(
-      {
-        error: "approve failed",
-        detail: approveError,
-        correlation_id: correlationId,
-      },
-      { status }
-    );
-  }
+  await writeAudit("ok", audit, null);
 
   return NextResponse.json({
     ok: true,

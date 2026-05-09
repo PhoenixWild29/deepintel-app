@@ -215,14 +215,41 @@ export interface ApproveStrategyVersionInput {
 }
 
 /**
+ * Codex SD-3 #5 + #6: a typed error class that preserves the
+ * structured Postgres error code from supabase-js. The route layer
+ * uses .code to map specific errors (e.g. 23505 unique violation
+ * on duplicate version_number) to 4xx responses without resorting
+ * to substring matching on a stringified message that may be
+ * truncated or formatted differently across PostgREST versions.
+ */
+export class StrategyVersionsRpcError extends Error {
+  readonly code: string | null;
+  readonly details: string | null;
+  readonly hint: string | null;
+  constructor(
+    message: string,
+    code: string | null,
+    details: string | null,
+    hint: string | null
+  ) {
+    super(message);
+    this.name = "StrategyVersionsRpcError";
+    this.code = code;
+    this.details = details;
+    this.hint = hint;
+  }
+}
+
+/**
  * Atomically archive the current canonical and approve the target row
  * via the plpgsql approve_strategy_version() function from migration
  * 0016. Both transitions (draft -> approved, archived -> approved) go
  * through this single path so the unique-partial-index invariant on
  * status='approved' is never violated mid-transaction.
  *
- * Throws on DB error or if the target row's status is not draft or
- * archived. The route layer translates errors to 4xx/500.
+ * Throws StrategyVersionsRpcError on DB error (preserving the
+ * Postgres code/details/hint) or a plain Error on shape problems.
+ * The route layer translates errors to 4xx/500.
  */
 export async function approveStrategyVersion(
   input: ApproveStrategyVersionInput,
@@ -235,7 +262,12 @@ export async function approveStrategyVersion(
     p_approval_notes: input.approvalNotes,
   });
   if (error) {
-    throw new Error(`approve_strategy_version failed: ${error.message}`);
+    throw new StrategyVersionsRpcError(
+      `approve_strategy_version failed: ${error.message}`,
+      error.code ?? null,
+      error.details ?? null,
+      error.hint ?? null
+    );
   }
   // The function returns the target id as uuid; supabase-js surfaces
   // it as a string in `data`. Defensive coerce so we never return
