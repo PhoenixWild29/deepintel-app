@@ -18,7 +18,7 @@ import Link from "next/link";
 
 import StrategyAdmin from "@/components/StrategyAdmin";
 import { getSessionPersona } from "@/lib/auth";
-import { isStrategyAdmin } from "@/lib/strategy-roles";
+import { isStrategyAdmin, isStrategyReviewer } from "@/lib/strategy-roles";
 import { getCurrentApprovedVersion } from "@/lib/strategy-versions-store";
 
 export const dynamic = "force-dynamic";
@@ -36,11 +36,12 @@ function ForbiddenView() {
     <main className="min-h-screen bg-stadium-bg text-stadium-text px-6 py-12">
       <div className="max-w-2xl mx-auto bg-stadium-panel border border-stadium-border rounded-2xl p-8">
         <h1 className="font-display text-3xl tracking-wide text-white mb-3">
-          ADMIN ONLY
+          ADMIN OR REVIEWER ONLY
         </h1>
         <p className="text-sm text-stadium-text/70 mb-6">
-          The Strategy Admin surface is restricted to admin-role personas. Sign
-          in as the admin user to edit the canonical Strategy.md inputs.
+          The Strategy Admin surface is restricted to admin and reviewer
+          personas. Admins edit and submit drafts; reviewers approve or set
+          canonical versions.
         </p>
         <Link
           href="/"
@@ -58,7 +59,9 @@ export default async function StrategyAdminPage() {
   if (!persona) {
     redirect("/login");
   }
-  if (!isStrategyAdmin(persona)) {
+  const isAdmin = isStrategyAdmin(persona);
+  const isReviewer = isStrategyReviewer(persona);
+  if (!isAdmin && !isReviewer) {
     return <ForbiddenView />;
   }
 
@@ -99,6 +102,8 @@ export default async function StrategyAdminPage() {
   return (
     <StrategyAdmin
       persona={persona}
+      isAdmin={isAdmin}
+      isReviewer={isReviewer}
       currentVersionNumber={approved.version_number}
       currentVersionId={approved.id}
       initialInputs={initialInputs}

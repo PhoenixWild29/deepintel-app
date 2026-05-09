@@ -1,21 +1,15 @@
 "use client";
 
-// SD-2 admin form: 7 capability inputs + read-only Compliance and
-// Privacy Boundary + Submit-for-Reviewer-approval button.
-//
-// "Save draft locally" persists the seven-field form state to
-// localStorage under a per-persona key (Codex SD-2 #5 — a "save"
-// action must actually save somewhere, not just update React state).
-// "Clear local draft" wipes the localStorage key without affecting
-// any submitted drafts in the DB.
-//
-// Submit POSTs to /api/strategy-admin/draft. On 200 the form locks
-// and surfaces the resulting draft id; SD-3 will add the version
-// history list where the Reviewer picks one to approve.
+// SD-2 admin form + SD-3 tabs (Edit inputs / Version history /
+// Diff view). The Edit inputs tab is admin-only; History and Diff
+// are visible to admins AND reviewers (Reviewer-only "Approve" /
+// "Set as canonical" actions live inside History per spec §4).
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import StrategyAdminHistoryTab from "./StrategyAdminHistoryTab";
+import StrategyAdminDiffTab from "./StrategyAdminDiffTab";
 import type { PersonaId } from "@/types";
 
 const PER_FIELD_MAX = 4000;
@@ -92,6 +86,8 @@ interface SubmittedState {
 
 interface StrategyAdminProps {
   persona: PersonaId;
+  isAdmin: boolean;
+  isReviewer: boolean;
   currentVersionNumber: string | null;
   currentVersionId: string;
   initialInputs: Record<InputFieldKey, string | null>;
@@ -99,14 +95,21 @@ interface StrategyAdminProps {
   seedDetected: boolean;
 }
 
+type TabKey = "edit" | "history" | "diff";
+
 export default function StrategyAdmin({
   persona,
+  isAdmin,
+  isReviewer,
   currentVersionNumber,
   currentVersionId,
   initialInputs,
   complianceBoundary,
   seedDetected,
 }: StrategyAdminProps) {
+  // Default tab: admins land on Edit, reviewer-only personas land on
+  // History (the only place they can act).
+  const [activeTab, setActiveTab] = useState<TabKey>(isAdmin ? "edit" : "history");
   const localStorageKey = useMemo(
     () => `strategy-admin-draft-v1-${persona}`,
     [persona]
@@ -245,7 +248,40 @@ export default function StrategyAdmin({
           </Link>
         </div>
 
-        {seedDetected && (
+        <div className="flex items-center gap-2 flex-wrap border-b border-stadium-border pb-2">
+          {isAdmin && (
+            <TabButton
+              label="Edit inputs"
+              active={activeTab === "edit"}
+              onClick={() => setActiveTab("edit")}
+            />
+          )}
+          <TabButton
+            label="Version history"
+            active={activeTab === "history"}
+            onClick={() => setActiveTab("history")}
+          />
+          <TabButton
+            label="Diff view"
+            active={activeTab === "diff"}
+            onClick={() => setActiveTab("diff")}
+          />
+          <span className="ml-auto text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+            persona: {persona} · {isAdmin ? "admin" : ""}
+            {isAdmin && isReviewer ? "+" : ""}
+            {isReviewer ? "reviewer" : ""}
+          </span>
+        </div>
+
+        {activeTab === "history" && (
+          <StrategyAdminHistoryTab isReviewer={isReviewer} />
+        )}
+
+        {activeTab === "diff" && (
+          <StrategyAdminDiffTab initialCanonicalId={currentVersionId} />
+        )}
+
+        {activeTab === "edit" && isAdmin && seedDetected && (
           <div className="bg-amber-500/10 border border-amber-500/40 text-amber-200 rounded-xl p-4 text-sm">
             The current canonical version was seeded from the Plan extract; the
             seven capability fields below were not preserved as structured
@@ -254,7 +290,7 @@ export default function StrategyAdmin({
           </div>
         )}
 
-        {submitted ? (
+        {activeTab === "edit" && isAdmin && (submitted ? (
           <div className="bg-emerald-500/10 border border-emerald-500/40 text-emerald-200 rounded-xl p-5 space-y-2 text-sm">
             <div className="font-display text-lg tracking-widest text-white">
               DRAFT SUBMITTED
@@ -375,6 +411,13 @@ export default function StrategyAdmin({
               </div>
             </div>
           </>
+        ))}
+
+        {activeTab === "edit" && !isAdmin && (
+          <div className="bg-stadium-panel border border-stadium-border rounded-xl p-5 text-sm text-stadium-text/70">
+            Editing inputs is restricted to admin-role personas. Switch to
+            Version history or Diff view.
+          </div>
         )}
 
         {errorMsg && (
@@ -384,5 +427,29 @@ export default function StrategyAdmin({
         )}
       </div>
     </main>
+  );
+}
+
+function TabButton({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border transition-colors ${
+        active
+          ? "bg-accent-blue text-stadium-bg border-accent-blue"
+          : "border-stadium-border text-stadium-muted hover:bg-stadium-bg/60"
+      }`}
+    >
+      {label}
+    </button>
   );
 }
