@@ -13,12 +13,18 @@
 //
 // Body: { version_number: "vMAJOR.MINOR", approval_notes?: string }
 //
-// Audit (Codex SD-3 #3): every approve attempt that gets past auth
+// Audit policy (Codex SD-3 #3): every AUTHENTICATED approve attempt
 // writes one audit_log row, including pre-RPC validation failures
 // (bad uuid, bad version_number, missing target, status conflicts,
-// etc.). Auth-layer 401s are not audited — those are middleware-
-// equivalent rejections that would flood the table with bot probes.
-// All other paths run through writeAudit() before returning.
+// etc.). Unauthenticated requests are NOT audited from this route
+// because middleware (src/middleware.ts) already 401s any
+// unauthenticated /api/* request before the route handler runs —
+// the if (!persona) branch below is defense-in-depth and will only
+// fire on edge cases like a corrupt session. Auditing it would add
+// no operational value (bot probes are blocked at the network
+// layer, not here) and would only flood the table with
+// session-shape garbage. All other paths run through writeAudit()
+// before returning.
 //
 // result_hash (Codex SD-3 #4): always null for approval rows.
 // approval is a state transition, not a hashed-artifact creation —
