@@ -1,27 +1,26 @@
 % Strategic Revenue Engine — What's Live in Production
 % Sam Shamber
-% May 8, 2026
+% May 9, 2026
 
 # Strategic Revenue Engine — What's Live in Production
 
-**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab
+**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab. Admin surface at *Strategy admin →* (in the Revenue Engine header, admin/reviewer roles only).
 
-**As of:** May 8, 2026 — main is at commit `8db3e8b`. All migrations applied. All smoke tests green.
+**As of:** May 9, 2026 — main is at commit `af74e69`. All migrations applied (latest: 0016). All smoke tests green. **All three Orders of the Strategic Revenue Engine are now live.**
 
 ---
 
 ## Bottom line for Steve, Jason, and Dave
 
-Two and a half months in, the Strategic Revenue Engine is no longer a prototype with a single one-shot generator. It's a four-layer learning system:
+Three months in, the Strategic Revenue Engine is the full five-layer learning system the May 6 architecture diagram describes — every box and every arrow has a corresponding product surface:
 
 1. **The capability-grounded generator** ships email drafts that cite Strategy.md or stay silent — the §3 verbatim system prompt is the preventive layer.
 2. **The Comms History layer** records every approved draft and feeds it back into future generations so the engine doesn't repeat itself.
 3. **The Strategy Oversight Agent** runs after every draft as a separate-LLM review pass, emits structured flags when claims don't ground in source content, and blocks approval for High-severity flags.
 4. **The Reviewer surface** lets a human acknowledge, escalate, or regenerate any flag, with full audit chain.
+5. **The Strategy Dev Agent** turns Strategy.md from a static Plan extract into a living, versioned, Reviewer-approved artifact. An Ops Team Member edits seven structured capability inputs through the admin surface, the agent synthesizes the canonical Strategy.md draft preserving the verbatim Compliance and Privacy Boundary, and a Reviewer approves the new version. Every downstream agent grounds against the new canonical from the next request forward.
 
-This is the structural answer to Steve's §7 Q13 hallucination-tolerance question (Plan): a generation-time guard, a separate review-time guard, and a Reviewer surface to act on what slips through both. Not policy. Mechanism.
-
-The remaining unbuilt extension is the **Strategy Dev Agent** (Order 3) — the layer that proposes Strategy.md edits when oversight flags reveal capability gaps. That's design-stage; we'll build it next.
+This is the structural answer to Steve's §7 Q13 hallucination-tolerance question (Plan): a generation-time guard, a separate review-time guard, a Reviewer surface to act on what slips through, and a strategic-update loop so the source-of-truth document evolves with the business. Not policy. Mechanism.
 
 ---
 
@@ -69,7 +68,7 @@ Resolution mutations are persisted, idempotent, and forensically chained back to
 
 ---
 
-## What shipped this round (May 7–8, 2026)
+## What shipped this round (May 7–9, 2026)
 
 | Layer | What it does | PRs | Surfaces in the app |
 |---|---|---|---|
@@ -79,8 +78,11 @@ Resolution mutations are persisted, idempotent, and forensically chained back to
 | **Strategy Oversight Agent — Pass 2 + reader + UI** (SO-2) | Same agent runs after every successful Outreach generation, against Strategy.md + signal + Implementation + Comms History. Reader API + the Oversight Flags panel that surfaces flags below the approval gate. | #50 | New Oversight Flags panel; Pass 2 catches the broader claim space (the email is where fabrication risk lives) |
 | **Resolution + High-flag block** (SO-3a) | Reviewer can Acknowledge (with reason) or Escalate any flag. High flags lock the approval Send button server-side and client-side until resolved. | #51 | Acknowledge / Escalate buttons; Send copy changes to "Send (resolve N High flags first)" |
 | **Regenerate + archive + cascade** (SO-3b) | Reviewer can Regenerate the flagged artifact. Original archived verbatim with old-and-new lineage. New oversight pass runs immediately on the regenerated artifact. Implementation regen cascades — Outreach auto-re-fires. | #52 | Regenerate button (active for the first time); cascade message for Implementation regens |
+| **Strategy Dev Agent — schema + dormant agent + DB-first reader** (SD-1) | New `strategy_versions` table with v0.1 seed (the prior Plan-extracted Strategy.md, byte-for-byte). Strategy Dev Agent ships dormant with a verbatim §3 system prompt that preserves the Compliance and Privacy Boundary character-for-character. `getStrategyMarkdown()` now reads the canonical row from the DB, falling back to Plan extract on read failure. | #55 | Zero behavior change at deploy time; downstream agents now ground against the DB row instead of the static extract |
+| **Strategy Dev Agent — admin draft submission** (SD-2) | New `/strategy-admin` admin surface (admin role only). Seven editable capability blocks + read-only Compliance and Privacy Boundary block + "Submit for Reviewer approval" button that runs the Strategy Dev Agent and persists a draft row. Server-side validation rejects the SD-1 seed placeholder. | #56 | Strategy Admin link in the Revenue Engine header (admin only); admin form with localStorage save + submit |
+| **Strategy Dev Agent — Reviewer approval + version history + diff view** (SD-3) | Three-tab admin UI: Edit inputs, Version history, Diff view. Reviewer (Steve / Dave) can approve a draft → version_number assigned, prior canonical archived, new approved row written, all in one Postgres transaction. "Set as canonical" reverts to any archived version. Diff view shows side-by-side line-level diff of any two versions. | #57 | New tabs in `/strategy-admin`; Reviewer Approve / Set-as-canonical actions in Version history modal; jsdiff-style colored diff in Diff view |
 
-**Three new database tables, all RLS service-role-only:** `comms_history`, `oversight_flags`, `regenerated_artifacts`. No customer-personal-data anywhere — only public-source signals + persona attribution.
+**Four new database tables this build, all RLS service-role-only:** `comms_history`, `oversight_flags`, `regenerated_artifacts`, `strategy_versions`. Two new Postgres functions: `approve_strategy_version()` (atomic Reviewer approval primitive) and `list_strategy_versions_summary()` (metadata-only list payload). No customer-personal-data anywhere — only public-source signals + persona attribution.
 
 ---
 
@@ -107,21 +109,20 @@ If a fabricated claim ever lands in front of a prospect, the chain tells us exac
 
 ## What's next
 
-**Order 3: Strategy Dev Agent** (designed, not yet built). When oversight flags repeatedly fire on the same capability gap (e.g., the model keeps wanting to claim partnerships SportsBiz doesn't have), the Strategy Dev Agent proposes Strategy.md edits to either ground the missing capability or formally exclude it. Reviewer surface: a "Strategy proposals" panel where a Reviewer can accept/reject. Closes the loop: oversight detects gaps → dev agent proposes fixes → reviewer approves → strategy improves → fewer flags next round.
+With Orders 1–3 live, the v0.1 architecture is complete. Future work is v0.2+ extensions, not core wiring:
 
-**Deferred for v0.2 and beyond:**
-
-- Real email send via Gmail API (Phase 3 deliverable per Plan §5.4).
-- Response/outcome tracking that feeds reply rates and meeting-set rates back into Comms History.
-- HubSpot CRM integration (blocked on Dave's workspace access).
-- Reviewer permissions model (any logged-in persona can resolve in v0.1; no role differentiation yet).
+- **Real email send** via Gmail API (Phase 3 deliverable per Plan §5.4). The Send button currently writes to `comms_history` + `audit_log`; v0.2 wires the actual outbound.
+- **Response / outcome tracking** that feeds reply rates and meeting-set rates back into Comms History so the Outreach generator can learn from what worked.
+- **HubSpot CRM integration** (blocked on Dave's workspace access).
+- **Strategy-Oversight → Strategy-Dev feedback loop.** Today the two agents are independent: Oversight flags drift, Strategy Dev edits the source-of-truth. The natural next step is auto-suggesting Strategy.md edits when Oversight flags repeatedly fire on the same capability gap — Reviewer still gates approval, but the Ops Team Member's draft starts pre-populated with what the system already knows is missing.
+- **Investor-side replication.** Today the engine runs on the client-acquisition side. Once the calibration is proven, the same flow replicates to investor outreach.
 
 ---
 
 ## Bottom line
 
-The Revenue Engine is now a learning, self-auditing, human-in-the-loop outreach system. Every claim is grounded by construction, every approval is recorded, every flagged drift is surfaced and resolvable, and every regeneration preserves what came before. The remaining unbuilt piece (Order 3) closes the strategic-update loop — and that's the work in front of us.
+The Revenue Engine is a learning, self-auditing, human-in-the-loop outreach system with a living strategic source-of-truth. Every claim is grounded by construction, every approval is recorded, every flagged drift is surfaced and resolvable, every regeneration preserves what came before, and the canonical Strategy.md document evolves through a versioned Reviewer-approved workflow rather than living as a frozen extract. The May 6 architecture diagram is now end-to-end wired.
 
 ---
 
-*Generated May 8, 2026 — main `8db3e8b`. Source: Strategic_Revenue_Engine spec series + production deploy.*
+*Generated May 9, 2026 — main `af74e69`. Source: Strategic_Revenue_Engine spec series + production deploy.*

@@ -1,13 +1,13 @@
 % Strategic Revenue Engine — Demo Walkthrough
 % Sam Shamber
-% May 8, 2026
+% May 9, 2026
 
 # Strategic Revenue Engine — Demo Walkthrough
 
-A scripted run-through of the live Revenue Engine. Designed for a 10–15 minute screenshare. Every action below is real — no fixtures, no fake data, no rehearsed-only paths.
+A scripted run-through of the live Revenue Engine. Designed for a 12–18 minute screenshare. Every action below is real — no fixtures, no fake data, no rehearsed-only paths.
 
-**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab
-**As of:** May 8, 2026 — main `8db3e8b`
+**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab. Admin surface: *Strategy admin →* link in the Revenue Engine header (admin / reviewer roles only).
+**As of:** May 9, 2026 — main `af74e69`. All three Orders live.
 
 ---
 
@@ -146,9 +146,51 @@ limit 20;
 
 ---
 
-## Step 8 — Close
+## Step 8 — Strategy Admin (the source-of-truth)
 
-**Closing talking point:** *"Two and a half months in, the Revenue Engine is no longer a one-shot generator. It's a learning, self-auditing system. Every approved touch teaches the next generation. Every claim is graded by a separate review pass. Every drift is surfaced for a human. Every regenerate preserves what came before. The remaining piece is the Strategy Dev Agent — the layer that proposes Strategy.md edits when the oversight pass keeps flagging the same capability gap. That's design-stage; we'll build it next."*
+Click the **Strategy admin →** link at the top of the Revenue Engine page. (You'll only see this link if you're signed in as Steve or Dave; non-admin/non-reviewer personas don't get the link, and the route is gated server-side.)
+
+**Talking point:** *"Strategy.md — the document every downstream agent grounds against — used to be a frozen extract from the Plan file. As of Order 3 it's a living, versioned, Reviewer-approved artifact. This is the admin surface where it gets edited."*
+
+The page has three tabs: **Edit inputs**, **Version history**, **Diff view**.
+
+### 8a. Edit inputs
+
+Seven editable capability blocks: *Certifications*, *Locations*, *Capabilities*, *Tech stack and tools*, *Pricing including surge*, *Recruiting ability*, *Goals and expectations*. Below them, a read-only **Compliance and Privacy Boundary** block.
+
+**Talking point:** *"The Ops Team Member fills these seven blocks with the real state of what SportsBiz can offer. The Strategy Dev Agent synthesizes them into the canonical Strategy.md sections (§2.1, §2.2, §2.3, §6.2, §6.5). The Compliance and Privacy Boundary is read-only — Steve's May 4 directive on contact-info integration. The agent preserves it character-for-character; if the model ever paraphrases that block, the validation layer rejects the output and the draft never gets created."*
+
+Add or edit a sentence in any field, click **Save draft locally** (persists to the browser), then click **Submit for Reviewer approval**. The Strategy Dev Agent runs (~10–20s); on success a green DRAFT SUBMITTED panel appears with the draft id, correlation id, and result hash.
+
+### 8b. Version history
+
+Switch to the **Version history** tab. Every draft and every approved version is listed newest-first with a status badge (DRAFT amber, APPROVED green, ARCHIVED grey). The just-submitted draft appears at the top above the v0.1 APPROVED row.
+
+**Talking point:** *"This is the audit trail of every Strategy.md version that ever existed. Drafts never reach downstream agents — only the currently-approved row does. So the Outreach generator and the Oversight agent can't see this draft until a Reviewer promotes it."*
+
+Click the draft row. The detail modal opens with the full rendered markdown plus, because you're a Reviewer, an **APPROVE DRAFT** form pre-filled with version_number = `v0.2` (the next minor bump from the current canonical v0.1). Type a real-sounding approval note and click **Approve as canonical**.
+
+**Talking point:** *"That click ran a single Postgres function — `approve_strategy_version()`. It locked the prior canonical, archived it, and approved this draft, all in one transaction. The unique-partial-index on status='approved' guarantees there's never more than one canonical row mid-transaction. From this moment forward, every Outreach the engine generates grounds against v0.2."*
+
+The list refreshes — v0.1 is now ARCHIVED, the draft is now APPROVED as v0.2.
+
+### 8c. Diff view
+
+Switch to the **Diff view** tab. Two pickers default to v0.1 (left) and v0.2 (right). The unified diff renders below: green `+` lines for additions, red `-` lines for removals, grey `_` for unchanged. A summary line shows `+N added · -M removed`.
+
+**Talking point:** *"Standard diff view. Anyone reviewing the audit trail later can see exactly what changed between any two versions of Strategy.md."*
+
+### 8d. The revert path
+
+Optionally, demonstrate the revert: open the now-archived v0.1, the modal's title changes to **SET AS CANONICAL**, the version_number field pre-fills with `v0.1`. Click **Set as canonical**. Same atomic transition — v0.2 → archived, v0.1 → re-approved with a fresh approval timestamp and notes.
+
+**Talking point:** *"Same primitive. Reverting to a known-good version is just approving an archived row instead of approving a draft. The version history is append-only — v0.1's original approval timestamp is preserved on its first record; the new approval gets stamped on the second. Full forensic trail."*
+
+---
+
+## Step 9 — Close
+
+**Closing talking point:** *"Three months in, the Revenue Engine is the full five-layer system the May 6 architecture diagram describes. Every approved touch teaches the next generation. Every claim is graded by a separate review pass. Every drift is surfaced for a human. Every regenerate preserves what came before. And the source-of-truth document — Strategy.md — evolves through a versioned, Reviewer-approved workflow rather than living as a frozen extract. The architecture is end-to-end wired. Future work is v0.2 extensions: real email send, response tracking, investor-side replication, HubSpot. The mechanism is in place; we're now in calibration."*
 
 ---
 
@@ -162,7 +204,10 @@ limit 20;
 | Resolution actions | Reviewer acts on flags | When a flag is open | Acknowledge / Escalate / Regenerate buttons |
 | High-flag block | Locks Send until High flags are resolved | When a High flag exists | Send button copy + server gate |
 | Regenerate archive | Preserves the discarded artifact + lineage | On every Regenerate click | `regenerated_artifacts` table (forensic only) |
+| Strategy Dev Agent | Synthesizes the seven capability inputs into a Strategy.md draft | On every "Submit for Reviewer approval" click | `/strategy-admin` Edit inputs tab |
+| Reviewer approval primitive | Atomic archive-prior + approve-target Postgres function | On every "Approve as canonical" click | `/strategy-admin` Version history modal |
+| Version history + diff view | Audit trail + side-by-side diff of every Strategy.md version | Always | `/strategy-admin` Version history + Diff view tabs |
 
 ---
 
-*Generated May 8, 2026 — main `8db3e8b`. For internal use; do not share outside the principal team without redacting any prospect names.*
+*Generated May 9, 2026 — main `af74e69`. For internal use; do not share outside the principal team without redacting any prospect names.*

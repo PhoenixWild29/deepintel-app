@@ -2,8 +2,8 @@
 
 **Companion to:** Strategic_Revenue_Engine_Plan.md
 **Author:** Sam Shamber
-**Date:** May 6, 2026
-**Status:** Working tracker for items intentionally not in the current draft
+**Date:** May 6, 2026 (original); **post-build review May 9, 2026**
+**Status:** **Historical pre-meeting tracker.** As of May 9, 2026 the v0.1 build is complete — all three Orders shipped to production (main `af74e69`). The Phase 0 → Phase 4 work this document was originally framed against has happened. Items below are still useful as a research backlog for v0.2+, but the "deferred until Steve confirms direction / when Phase X starts" framing is now outdated. Treat references to Phase 0 / Phase 1 below as historical context, not active sequencing — current status lives in `Strategic_Revenue_Engine_Whats_Live.md`.
 
 ---
 
@@ -251,4 +251,4 @@ For clarity on what was actually changed today versus what is here in this track
 
 ---
 
-*Working tracker. Apply items at Sam's discretion as the project moves from pre-meeting prep into Phase 0 execution.*
+*Working tracker, originally written as pre-meeting prep for the May 6 Steve+Jason discussion. The Phase 0 → Phase 4 build is now complete (main `af74e69`, May 9, 2026). Items above remain useful as a v0.2+ research backlog; sequencing language should be re-read as historical.*

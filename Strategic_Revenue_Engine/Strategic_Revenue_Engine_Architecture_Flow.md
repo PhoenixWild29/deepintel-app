@@ -1,12 +1,12 @@
 % Strategic Revenue Engine — Architecture & Flow
 % Sam Shamber
-% May 8, 2026
+% May 9, 2026
 
 # Strategic Revenue Engine — Architecture & Flow
 
 ASCII reference diagrams for the Revenue Engine layers as deployed. For an interactive walkthrough see *Strategic_Revenue_Engine_Demo_Walkthrough*. For business framing see *Strategic_Revenue_Engine_Whats_Live*.
 
-**As of:** May 8, 2026 — main `8db3e8b`. All migrations applied (`0012_comms_history.sql`, `0013_oversight_flags.sql`, `0014_regenerated_artifacts.sql`).
+**As of:** May 9, 2026 — main `af74e69`. Migrations applied through 0016: `0012_comms_history.sql`, `0013_oversight_flags.sql`, `0014_regenerated_artifacts.sql`, `0015_strategy_versions.sql`, `0016_approve_strategy_version.sql`.
 
 ---
 
@@ -368,8 +368,13 @@ A single forensic query starting from any artifact's hash can walk forward (what
 | `comms_history` | **0012** | Approved Outreach.mds drafts (CH-1) | Verbatim email markdown + persona + hashes + correlation IDs |
 | `oversight_flags` | **0013** | Strategy Oversight Agent flag emissions (SO-1) | severity + quoted_claim + source_grounded_against + explanation + status |
 | `regenerated_artifacts` | **0014** | Original artifacts archived on Regenerate (SO-3b) | Verbatim markdown of the discarded artifact + old/new lineage |
+| `strategy_versions` | **0015** | Versioned, Reviewer-approved Strategy.md history (SD-1 / SD-2 / SD-3) | Rendered markdown body + 7 structured capability inputs + immutable Compliance and Privacy Boundary + status (draft/approved/archived) + version_number + approver + approved_at + archived_at |
 
-**RLS posture:** every new table is `enable row level security` + service-role-only policy. Anonymous and authenticated clients are denied; the Next.js routes that need to write or read use the service-role client server-side.
+**Postgres functions added in 0016 (SD-3):**
+- `approve_strategy_version(target_id, version_number, approver, notes)` — atomic Reviewer approval primitive. Locks the prior canonical, archives it, then approves the target inside one transaction so the unique-partial-index on `status='approved'` is never violated mid-transaction.
+- `list_strategy_versions_summary()` — metadata-only list with computed `length(rendered_markdown)` so the version-history list payload doesn't ship full markdown for each row.
+
+**RLS posture:** every new table is `enable row level security` + service-role-only policy. Anonymous and authenticated clients are denied; the Next.js routes that need to write or read use the service-role client server-side. Both new functions in 0016 explicitly `revoke all from public` + `grant execute to service_role, postgres`.
 
 ---
 
@@ -396,7 +401,16 @@ A single forensic query starting from any artifact's hash can walk forward (what
 |      |                     | 3. Oversight task scoping             |
 |      |                     |    (JSON-only output, no fence)       |
 +------+---------------------+---------------------------------------+
-|  D   | Reasoner (legacy,   | 1. SystemPrompt (cached)              |
+|  D   | Strategy Dev Agent  | 1. SystemPrompt (cached)              |
+|      | (SD-1/2/3)          | 2. Strategy Dev §3 verbatim prompt    |
+|      |                     |    (locked from Spec_Order_3 §3 —     |
+|      |                     |    preserves Compliance and Privacy   |
+|      |                     |    Boundary character-for-character)  |
+|      |                     | 3. Strategy Dev task scoping          |
+|      |                     |    (5 required headings in order,     |
+|      |                     |    16k char output cap)               |
++------+---------------------+---------------------------------------+
+|  E   | Reasoner (legacy,   | 1. SystemPrompt (cached)              |
 |      | scores items)       | 2. Reasoner task block                |
 +------+---------------------+---------------------------------------+
 ```
@@ -407,11 +421,11 @@ Every "verbatim" prompt is locked to a specific spec section with an explicit /*
 
 ## 9. What's NOT in this diagram (yet)
 
-- **Strategy Dev Agent (Order 3).** Will sit between the Oversight Agent and Strategy.md, monitoring flag patterns and proposing Strategy.md edits when the same drift fires repeatedly. Reviewer-approved edits feed back into the cached SystemPrompt.
+- **Auto-suggested Strategy.md edits from Oversight flag patterns.** The Strategy Dev Agent now exists and is wired to the admin surface (an Ops Team Member edits seven structured capability inputs and submits a draft). The natural v0.2 extension is having the system pre-populate the admin form with edits the Oversight Agent's flag history suggests — when the same capability gap fires repeatedly across drafts, propose the corresponding input change. Today the Ops Team Member writes the inputs from scratch each time.
 - **Real email send (Phase 3).** Gmail API integration. After Send, an outbound queue + delivery + bounce/reply ingestion + a feedback loop into Comms History (was the angle effective? did the prospect reply? did a meeting get set?).
 - **Investor side (v0.2).** Mirror pipeline against an investor signal stream. Reg D 506(b)/506(c) gating on the Outreach generator's task block.
 - **HubSpot CRM integration.** `crm_links` table designed; sync route designed; blocked on workspace access.
-- **Reviewer permissions model.** v0.1 lets any logged-in persona resolve any flag. v0.2 adds role differentiation (e.g., only senior reviewers can resolve High flags via Acknowledge).
+- **Differentiated reviewer permissions inside Strategy approval.** Today (SD-3) a Reviewer is anyone in `STRATEGY_REVIEWER_PERSONAS` (Steve and Dave). v0.2 may add separation-of-duties on Strategy approval (e.g., draft author can't approve their own draft) once a senior-reviewer role is introduced.
 
 ---
 

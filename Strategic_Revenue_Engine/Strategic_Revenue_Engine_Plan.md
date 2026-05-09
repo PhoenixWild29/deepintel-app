@@ -2,7 +2,9 @@
 
 **Working draft for Sam → Steve / Jason discussion**
 **Author:** Sam Shamber · **Date:** May 6, 2026
-**Status:** Working draft, post-Steve+Jason meeting on May 6
+**Status:** **Original launch plan, retained for historical context.** Plan-of-record at the time of the May 6 Steve+Jason meeting. As of **May 9, 2026**, all three Orders described below have shipped to production (main `af74e69`); current state is documented in `Strategic_Revenue_Engine_Whats_Live.md`. This document is preserved verbatim from May 6 with the exception of this header — do not treat it as current status.
+
+> **Build status (as of May 9, 2026):** Phase 0 → Phase 4 are complete and live. Phases 5 (investor-side replication) and 6 (Case Study Agent) remain v0.2+ deferred items. The five-agent architecture below was implemented in three Orders rather than five Phases — the work compressed because the agent harness pattern made each agent additive on the same substrate. See `Strategic_Revenue_Engine_Whats_Live.md` for the actual mapping of Phases → Orders → shipped PRs.
 
 ---
 
