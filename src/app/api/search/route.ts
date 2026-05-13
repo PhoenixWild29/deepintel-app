@@ -234,7 +234,16 @@ export async function POST(req: NextRequest) {
       const { inputs: curatorInputs, byId: corpusById } =
         buildCuratorInputsFromKnowledge(matches);
 
-      const curator = await curateSearchResults(query, curatorInputs);
+      // KB mode passes minItemsToCurate=1. The default (3) was tuned
+      // for feed-search where retrieval returns ~20 candidates and
+      // the curator's value-add is dedup + re-rank. The KB corpus
+      // starts sparse — a single canonical row that directly
+      // answers a focused training question must be allowed through
+      // the curator so synthesis can run on it. The synthesis
+      // prompt depends on the curator's "why_matched" annotation,
+      // so lowering the floor (not bypassing the curator) is the
+      // right move.
+      const curator = await curateSearchResults(query, curatorInputs, 1);
       console.log(
         `[search/kb] q_hash=${queryHash} retrieved=${matches.length} ` +
         `curator_status=${curator.status} curator_kept=${curator.curator?.kept.length ?? 0}`
