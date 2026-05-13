@@ -184,20 +184,29 @@ export async function POST(req: NextRequest) {
 
   // -----------------------------------------------------------------
   // Knowledge Base mode — pgvector over knowledge_items + curator +
-  // synthesis. Falls through to keyword fallback only if the embed
-  // call itself fails (the chatbot needs the semantic substrate).
+  // synthesis. Codex Order 4 #2: KB mode NEVER falls through to the
+  // feed keyword fallback. If the embedding call fails or the RPC
+  // errors or the corpus is empty, we return a KB-shaped empty
+  // response with synthesis.status="empty_corpus" so the chatbot's
+  // citation contract is preserved. The chatbot must never surface
+  // results from the items table (non-corpus, no verification gate)
+  // for a Knowledge Base query.
   // -----------------------------------------------------------------
-  if (mode === "knowledge_base" && queryEmbedding) {
+  if (mode === "knowledge_base") {
     let matches: KnowledgeItemMatch[] = [];
-    try {
-      matches = await searchKnowledgeItems(queryEmbedding, 12);
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.error("[search/kb] match_knowledge_items error:", msg);
-      // Fall through to the keyword fallback below — it operates on
-      // items rather than knowledge_items, which is intentional: if
-      // the corpus is unavailable, surfacing relevant news items as
-      // a degraded experience beats showing nothing.
+    if (!queryEmbedding) {
+      console.warn("[search/kb] embedding unavailable; returning empty KB response");
+    } else {
+      try {
+        matches = await searchKnowledgeItems(queryEmbedding, 12);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.error("[search/kb] match_knowledge_items error:", msg);
+        // Codex Order 4 #2 fix: do NOT fall through to the items
+        // keyword fallback. Treat retrieval failure as "no corpus
+        // results" and return the empty-corpus KB response shape so
+        // the citation contract is preserved.
+      }
     }
 
     if (matches.length > 0) {
@@ -260,10 +269,37 @@ export async function POST(req: NextRequest) {
               .filter((x): x is KbCuratorKeptItem => x !== null)
           : [];
 
-      const synthesis = await synthesizeKnowledgeBaseAnswer(query, keptForSynthesis);
+      // Codex Order 4 #6: the synthesis pass runs ONLY when the
+      // curator returned ok AND has at least one kept item. The
+      // prior implementation always called the agent and relied on
+      // the agent's internal kept.length === 0 short-circuit, which
+      // blurred the audit/status contract for the curator-non-OK
+      // path. Now: route-level gate, route-level audit/status
+      // stamp, no synthesizeKnowledgeBaseAnswer() call wasted.
+      const shouldRunSynthesis =
+        curator.status === "ok" && keptForSynthesis.length > 0;
+      const synthesis = shouldRunSynthesis
+        ? await synthesizeKnowledgeBaseAnswer(query, keptForSynthesis)
+        : {
+            // empty_corpus surfaces both the "curator returned non-OK"
+            // case (curator_status carries the specific failure for
+            // analytics) and the "curator OK but kept set empty"
+            // case. The UI renders the fallback state for either.
+            answer_markdown: null as string | null,
+            citations: [] as KnowledgeBaseCitation[],
+            validation_reason: null as string | null,
+            status: "empty_corpus" as const,
+            cited_corpus_ids: [] as string[],
+            tokens_in: 0,
+            tokens_out: 0,
+            cache_read_tokens: 0,
+            cache_create_tokens: 0,
+            duration_ms: 0,
+          };
 
       console.log(
         `[search/kb] q_hash=${queryHash} synthesis_status=${synthesis.status} ` +
+        `synthesis_ran=${shouldRunSynthesis} ` +
         `kept_for_synthesis=${keptForSynthesis.length} ` +
         `cited=${synthesis.cited_corpus_ids.length} ` +
         `tokens_in=${synthesis.tokens_in} tokens_out=${synthesis.tokens_out} ` +

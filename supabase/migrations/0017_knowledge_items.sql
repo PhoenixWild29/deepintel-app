@@ -126,6 +126,72 @@ drop policy if exists knowledge_items_service_role on knowledge_items;
 create policy knowledge_items_service_role on knowledge_items
   for all to service_role using (true) with check (true);
 
+-- Codex Order 4 #4: enforce the append-only contract at the DB
+-- layer, not just in code convention. The body / title / source_kind
+-- / embedding / source_url / source_item_id / internal_doc_tag
+-- columns are content fields — once a row is written they cannot
+-- change. Revisions create a new row and point the prior row's
+-- superseded_by at the new row's id (which is a state transition,
+-- not a content edit). The acknowledge path updates the verification
+-- columns only; the resolver linking step writes brand_account_id +
+-- property_account_id only; the supersede path writes superseded_by
+-- only. Anything else is rejected, including a service-role caller.
+create or replace function knowledge_items_append_only()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.title is distinct from old.title then
+    raise exception
+      'knowledge_items append-only: title cannot be updated (row=%); supersede instead', old.id;
+  end if;
+  if new.body_markdown is distinct from old.body_markdown then
+    raise exception
+      'knowledge_items append-only: body_markdown cannot be updated (row=%); supersede instead', old.id;
+  end if;
+  if new.source_kind is distinct from old.source_kind then
+    raise exception
+      'knowledge_items append-only: source_kind cannot be updated (row=%); supersede instead', old.id;
+  end if;
+  if new.source_url is distinct from old.source_url then
+    raise exception
+      'knowledge_items append-only: source_url cannot be updated (row=%); supersede instead', old.id;
+  end if;
+  if new.source_item_id is distinct from old.source_item_id then
+    raise exception
+      'knowledge_items append-only: source_item_id cannot be updated (row=%)', old.id;
+  end if;
+  if new.internal_doc_tag is distinct from old.internal_doc_tag then
+    raise exception
+      'knowledge_items append-only: internal_doc_tag cannot be updated (row=%); supersede instead', old.id;
+  end if;
+  -- Embedding is a content-derived value. A null embedding can be
+  -- back-filled to a real embedding (recovery path for the
+  -- /api/admin/backfill-embeddings sweep). Any change AFTER a
+  -- non-null value has been written is rejected.
+  if old.embedding is not null and new.embedding is distinct from old.embedding then
+    raise exception
+      'knowledge_items append-only: embedding cannot be re-written once set (row=%)', old.id;
+  end if;
+  -- ingested_at + created_at are immutable timestamps.
+  if new.ingested_at is distinct from old.ingested_at then
+    raise exception
+      'knowledge_items append-only: ingested_at is immutable (row=%)', old.id;
+  end if;
+  if new.created_at is distinct from old.created_at then
+    raise exception
+      'knowledge_items append-only: created_at is immutable (row=%)', old.id;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists knowledge_items_append_only_trg on knowledge_items;
+create trigger knowledge_items_append_only_trg
+  before update on knowledge_items
+  for each row
+  execute function knowledge_items_append_only();
+
 -- Retrieval RPC. Mirrors match_items() shape with the same
 -- verification-status filter baked in so callers cannot accidentally
 -- surface unverified rows. The optional include_unverified flag is

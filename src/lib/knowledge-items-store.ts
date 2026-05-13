@@ -180,6 +180,13 @@ export async function promoteItemToCorpus(
  * is allowed to set canonical per Spec_Order_4 §2.2. Stamps the
  * acknowledger + timestamp, which the lifecycle CHECK constraint
  * requires for a canonical row.
+ *
+ * Codex Order 4 #5: the UPDATE predicate guards both invariants
+ * server-side so a stale caller (e.g. a test or future code path
+ * that skips the route preflight) still can't canonicalize a
+ * superseded row or re-canonicalize an already-canonical row.
+ * The route preflight is kept for clean 4xx responses; this is
+ * defense in depth.
  */
 export async function acknowledgeKnowledgeItem(
   id: string,
@@ -194,13 +201,21 @@ export async function acknowledgeKnowledgeItem(
       acknowledged_at: new Date().toISOString(),
     })
     .eq("id", id)
+    .is("superseded_by", null)
+    .neq("verification_status", "canonical")
     .select("id")
     .maybeSingle();
   if (error) {
     throw new Error(`knowledge_items acknowledge failed: ${error.message}`);
   }
   if (!data) {
-    throw new Error("knowledge_items acknowledge: row not found");
+    // No row updated — either the id doesn't exist, the row is
+    // superseded, or it's already canonical. The route's pre-flight
+    // distinguishes these for the user; here we just surface a
+    // generic "not eligible" so the helper stays small.
+    throw new Error(
+      "knowledge_items acknowledge: row not found, superseded, or already canonical"
+    );
   }
   return { id: (data as { id: string }).id };
 }

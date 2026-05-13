@@ -139,6 +139,23 @@ export function extractCitedCorpusIds(markdown: string): string[] {
   return Array.from(ids);
 }
 
+// Codex Order 4 #7: fallback budgets. The §3 prompt allows "the exact
+// fallback string + one sentence suggesting a source type". Anything
+// more — extra paragraphs, multiple sentences, or any citation tag
+// inside the fallback — gets rejected so the model can't slip
+// uncited prose past the fallback gate.
+const FALLBACK_REMAINDER_MAX_CHARS = 240;
+
+// Codex Order 4 #1: claim-level citation enforcement. Every factual
+// sentence in the answer must carry at least one [corpus_id:<id>]
+// tag. A "factual sentence" here is one whose body — after stripping
+// citation tags + markdown scaffolding — exceeds the word floor
+// below. Headers, list lead-ins, and short transitions are exempt.
+// The floor is a heuristic: the §3 prompt forbids any unsupported
+// claim, but pragmatically a 4-word "Examples include:" lead-in
+// before a cited bullet list isn't a fabrication risk.
+const FACTUAL_SENTENCE_MIN_WORDS = 8;
+
 interface ValidationOk {
   ok: true;
   citedIds: string[];
@@ -149,12 +166,89 @@ interface ValidationError {
 }
 type ValidationResult = ValidationOk | ValidationError;
 
+// Split markdown into rough sentence units while preserving an offset
+// range into the original string so the citation-tag overlap check can
+// scope per-sentence. Strips markdown headers + horizontal rules and
+// pure-list-scaffold lines because those carry no factual content of
+// their own.
+interface SentenceChunk {
+  text: string;
+  startIdx: number;
+  endIdx: number;
+}
+
+function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
+  const chunks: SentenceChunk[] = [];
+  // Strip code fences first — content inside fenced blocks isn't a
+  // synthesis claim that needs grounding. We replace fenced content
+  // with whitespace of equal length so offsets stay aligned.
+  const stripped = markdown.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length));
+  // Walk line by line; within each line break into sentences by
+  // terminal punctuation. Skip lines that are pure markdown
+  // scaffolding (heading, horizontal rule, bare list bullet).
+  let lineStart = 0;
+  for (const line of stripped.split("\n")) {
+    const lineEnd = lineStart + line.length;
+    const lineText = line.trim();
+    if (lineText.length === 0) {
+      lineStart = lineEnd + 1;
+      continue;
+    }
+    // Markdown header / horizontal rule — no factual content of its own.
+    if (/^#{1,6}\s/.test(lineText) || /^[-_*]{3,}$/.test(lineText)) {
+      lineStart = lineEnd + 1;
+      continue;
+    }
+    // Strip leading list-bullet / numbered-list markers, but DO keep
+    // the rest of the line — the substantive content lives there.
+    const bulletStripped = lineText.replace(/^(\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s+)/, "");
+    if (bulletStripped.length === 0) {
+      lineStart = lineEnd + 1;
+      continue;
+    }
+    // Sentence-split on terminal punctuation followed by whitespace
+    // or end-of-line. We keep the citation tags intact (no period
+    // inside a tag triggers a split).
+    const sentenceRe = /[^.!?]+[.!?]+|[^.!?]+$/g;
+    let sm: RegExpExecArray | null;
+    while ((sm = sentenceRe.exec(bulletStripped)) !== null) {
+      const sentenceText = sm[0].trim();
+      if (sentenceText.length === 0) continue;
+      // Approximate offset back into the original markdown. Good
+      // enough for citation-tag scoping; we don't depend on exact
+      // line ranges for anything downstream.
+      const offsetIntoLine = sm.index;
+      const absStart = lineStart + offsetIntoLine;
+      const absEnd = absStart + sm[0].length;
+      chunks.push({ text: sentenceText, startIdx: absStart, endIdx: absEnd });
+    }
+    lineStart = lineEnd + 1;
+  }
+  return chunks;
+}
+
+function countWords(s: string): number {
+  return s.replace(/\[corpus_id:[A-Za-z0-9_-]+\]/g, " ").trim().split(/\s+/).filter(Boolean).length;
+}
+
+function sentenceHasCitation(text: string): boolean {
+  return /\[corpus_id:[A-Za-z0-9_-]+\]/.test(text);
+}
+
 /**
- * Citation validation. Spec §5 is explicit: every [corpus_id:<id>]
- * in the synthesis output must resolve to a row in the curator's
- * kept set for this query. We additionally insist the answer
- * actually cites at least once (unless it's the literal fallback
- * string from §3, in which case zero citations is correct).
+ * Citation validation. Three layers per Spec §5 + Codex Order 4 tighteners:
+ *
+ *  (a) Every cited [corpus_id:<id>] must resolve to a row in the
+ *      curator's kept set for this query.
+ *  (b) Every factual sentence in the answer (length above the word
+ *      floor, not a markdown header / list scaffold / code block)
+ *      must carry at least one citation tag. Codex Order 4 #1: the
+ *      prior check only required "≥1 citation total"; that let
+ *      uncited claims slip past the gate alongside cited ones.
+ *  (c) Fallback path: the answer may consist of the exact "no info"
+ *      string + at most one trailing sentence (≤240 chars). Codex
+ *      Order 4 #7: prior check only required startsWith, which let
+ *      arbitrary uncited trailing prose pass.
  */
 function validate(
   markdown: string,
@@ -169,14 +263,41 @@ function validate(
   }
   const citedIds = extractCitedCorpusIds(trimmed);
 
-  // Fallback path — the model wrote the exact "no info" answer and
-  // (per the §3 prompt) added a sentence suggesting a source type.
-  // Zero citations is correct in this case; we don't penalize it.
+  // Fallback path — Codex Order 4 #7.
+  // The §3 prompt allows exactly the literal string + one suggested-
+  // source-type sentence. We bound the remainder to one sentence and
+  // 240 chars, and reject any citation tag (fallback means no source).
   const looksLikeFallback = trimmed.startsWith(KB_NO_INFO_ANSWER);
   if (looksLikeFallback) {
+    if (citedIds.length > 0) {
+      return {
+        ok: false,
+        reason:
+          "fallback answer contains citation tags; fallback path must have zero citations",
+      };
+    }
+    const remainder = trimmed.slice(KB_NO_INFO_ANSWER.length).trim();
+    if (remainder.length > FALLBACK_REMAINDER_MAX_CHARS) {
+      return {
+        ok: false,
+        reason: `fallback remainder ${remainder.length} chars exceeds ${FALLBACK_REMAINDER_MAX_CHARS}`,
+      };
+    }
+    // Count sentence terminators in the remainder. Allowing exactly
+    // one sentence covers the §3-allowed "suggest in one sentence
+    // what kind of source would answer it".
+    const sentenceMatches = remainder.match(/[.!?]+(\s|$)/g) || [];
+    if (sentenceMatches.length > 1) {
+      return {
+        ok: false,
+        reason: `fallback remainder has ${sentenceMatches.length} sentences; at most one allowed`,
+      };
+    }
     return { ok: true, citedIds: [] };
   }
 
+  // Non-fallback: must have at least one citation total + every
+  // factual sentence cited + every citation resolvable.
   if (citedIds.length === 0) {
     return {
       ok: false,
@@ -192,6 +313,23 @@ function validate(
       };
     }
   }
+
+  // Codex Order 4 #1 — every factual sentence must carry a citation.
+  const sentences = chunkIntoFactualSentences(trimmed);
+  for (const s of sentences) {
+    const words = countWords(s.text);
+    if (words < FACTUAL_SENTENCE_MIN_WORDS) continue;
+    if (!sentenceHasCitation(s.text)) {
+      // Truncate the sentence in the reason so audit_log args stay
+      // sensible; the validation_reason is what the route stamps.
+      const snippet = s.text.slice(0, 120) + (s.text.length > 120 ? "…" : "");
+      return {
+        ok: false,
+        reason: `uncited factual sentence (${words} words): ${snippet}`,
+      };
+    }
+  }
+
   return { ok: true, citedIds };
 }
 
@@ -241,38 +379,56 @@ export async function synthesizeKnowledgeBaseAnswer(
   const keptIds = new Set(kept.map((k) => k.corpus_id));
   const userText = buildUserPrompt(query, kept);
 
+  // Codex Order 4 #3: the prior implementation used Promise.race
+  // without aborting the underlying Anthropic request, so a timed-out
+  // synthesis kept burning tokens after the route had already
+  // returned the fallback state. Pass an AbortSignal so the SDK
+  // cancels the in-flight request on timeout. The anthropic-sdk
+  // accepts { signal } as the second argument to messages.create.
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => {
+    abortController.abort();
+  }, TIMEOUT_MS);
+
   const callPromise = claude.messages
-    .create({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      system: [
-        // Cached SportsBiz domain context. The cached prefix shares
-        // across all KB calls so per-call cost is dominated by
-        // cache-read pricing after the first one.
-        { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
-        // Verbatim §3 — the policy.
-        { type: "text", text: KB_VERBATIM_SYSTEM_PROMPT },
-        // Additive task-scoping — pins the markdown-only shape.
-        { type: "text", text: KB_TASK_SCOPING_BLOCK },
-      ],
-      messages: [{ role: "user", content: userText }],
-    })
+    .create(
+      {
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        system: [
+          // Cached SportsBiz domain context. The cached prefix shares
+          // across all KB calls so per-call cost is dominated by
+          // cache-read pricing after the first one.
+          { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
+          // Verbatim §3 — the policy.
+          { type: "text", text: KB_VERBATIM_SYSTEM_PROMPT },
+          // Additive task-scoping — pins the markdown-only shape.
+          { type: "text", text: KB_TASK_SCOPING_BLOCK },
+        ],
+        messages: [{ role: "user", content: userText }],
+      },
+      { signal: abortController.signal }
+    )
     .then((r) => ({ ok: true as const, response: r }))
     .catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
-      console.warn("[knowledge_base] claude error:", msg);
-      return { ok: false as const, error: msg };
+      // An abort surfaces as APIUserAbortError or similar — name +
+      // message both carry the abort signal. Treat as timeout so
+      // telemetry distinguishes it from a real provider error.
+      const isAbort =
+        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
+        abortController.signal.aborted;
+      if (!isAbort) {
+        console.warn("[knowledge_base] claude error:", msg);
+      }
+      return { ok: false as const, error: msg, isAbort };
     });
 
-  const timeoutPromise = new Promise<{ ok: false; timedOut: true }>((resolve) =>
-    setTimeout(() => resolve({ ok: false as const, timedOut: true }), TIMEOUT_MS)
-  );
-
-  const race = await Promise.race([callPromise, timeoutPromise]);
+  const race = await callPromise;
+  clearTimeout(timeoutHandle);
 
   if (!race.ok) {
-    const status: KnowledgeBaseAgentStatus =
-      "timedOut" in race ? "timeout" : "error";
+    const status: KnowledgeBaseAgentStatus = race.isAbort ? "timeout" : "error";
     return { ...empty, status, duration_ms: Date.now() - t0 };
   }
 
