@@ -80,12 +80,33 @@ Hard rules:
  * Same three-block pattern the Strategy Dev Agent and Strategy
  * Oversight Agent use. Pins concrete output shape so validate()
  * has something deterministic to check.
+ *
+ * Per-sentence citation discipline is stated VERY explicitly here
+ * because in practice the model treats definitional openers ("X is
+ * Y", "X means Z") as topic-restatements rather than factual
+ * claims, and ships them uncited. The strict validator (Codex
+ * Order 4 #1 round 2) catches this and rejects the answer, which
+ * means users see the fallback string instead of a real answer.
+ * The fix is at the prompt layer, not the validator: the worked
+ * examples below show the model exactly what good and bad citation
+ * shape looks like.
  */
 const KB_TASK_SCOPING_BLOCK = `Task scoping (additive — does not override the previous system block):
 
 - Output is plain markdown text. No JSON. No code fences. No preamble. No closing remarks. Start with the answer.
 - Citation tag format is exactly: \`[corpus_id:<id>]\`. No spaces inside the brackets. The \`<id>\` is the exact ID from the curator's kept set.
-- Total answer length must not exceed ${ANSWER_MAX_CHARS} characters.`;
+- Total answer length must not exceed ${ANSWER_MAX_CHARS} characters.
+
+CRITICAL — per-sentence citation rule:
+
+- EVERY single sentence in your answer must end with at least one \`[corpus_id:<id>]\` tag. NO EXCEPTIONS for definitional openers, topic restatements, or sentences that look like they just rephrase the user's question. A sentence like "AOR stands for Agency of Record." is a factual claim about a vocabulary term and MUST carry a citation, even if the corpus body uses slightly different phrasing.
+- The only sentences that may go uncited are list / quote lead-ins ending in \`:\` — the bullet or quoted items that follow carry the citations.
+- Worked positive example (user asks "what is an upfront"):
+    "An upfront is the annual sales period during which networks and rights-holders sell inventory months in advance of the season [corpus_id:abc123]. Buyers commit to spending levels in exchange for first access to premium placements and rate guarantees [corpus_id:abc123]. Missing an upfront window typically means buying scatter at higher unit cost later in the year [corpus_id:abc123]."
+- Worked negative example (DO NOT do this — user asks "what is an upfront"):
+    "An upfront is the annual sales period during which networks sell broadcast inventory months in advance of the season. Buyers commit to spending levels in exchange for first access to premium placements [corpus_id:abc123]."
+  This is wrong because the first sentence ends without a citation. The strict validator rejects the entire answer when even one factual sentence is uncited, and the user sees the fallback string instead of your work.
+- When the same fact is supported across multiple kept items, you may cite multiple corpus_ids on one claim: \`[corpus_id:abc123][corpus_id:def456]\`. When in doubt, repeat a citation rather than omit one.`;
 
 export interface KbCuratorKeptItem {
   corpus_id: string;
@@ -407,6 +428,137 @@ export interface KbRunResult extends KnowledgeBaseSynthesisResult {
  * via getKnowledgeItemsByIds(); this function returns only the
  * cited_corpus_ids list (validated against keptIds).
  */
+/**
+ * One full synthesis round-trip: build prompts, call Claude with an
+ * AbortController-backed timeout, parse, validate. Returns the
+ * agent's status + the (possibly-null) answer + telemetry. Used by
+ * synthesizeKnowledgeBaseAnswer below to compose a first-pass call
+ * and (on validation_error only) a single retry with extra guidance.
+ */
+async function runSynthesisRoundTrip(
+  userText: string,
+  keptIds: Set<string>,
+  retryGuidance: string | null
+): Promise<{
+  status: KnowledgeBaseAgentStatus;
+  answerMarkdown: string | null;
+  validationReason: string | null;
+  citedIds: string[];
+  tokensIn: number;
+  tokensOut: number;
+  cacheRead: number;
+  cacheCreate: number;
+  durationMs: number;
+}> {
+  const t0 = Date.now();
+  const emptyTele = { tokensIn: 0, tokensOut: 0, cacheRead: 0, cacheCreate: 0 };
+
+  // Fresh AbortController per call so the retry isn't killed by the
+  // first call's already-fired timeout.
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+
+  // Build the system stack. The retry path appends a fourth system
+  // block that names the prior failure mode and tells the model
+  // exactly what to fix. The cached SYSTEM_PROMPT + locked §3 + base
+  // task-scoping are identical to the first pass so prompt caching
+  // still hits on retry.
+  const systemStack: Array<{
+    type: "text";
+    text: string;
+    cache_control?: { type: "ephemeral" };
+  }> = [
+    { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
+    { type: "text", text: KB_VERBATIM_SYSTEM_PROMPT },
+    { type: "text", text: KB_TASK_SCOPING_BLOCK },
+  ];
+  if (retryGuidance) {
+    systemStack.push({ type: "text", text: retryGuidance });
+  }
+
+  const callPromise = claude.messages
+    .create(
+      {
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        system: systemStack,
+        messages: [{ role: "user", content: userText }],
+      },
+      { signal: abortController.signal }
+    )
+    .then((r) => ({ ok: true as const, response: r }))
+    .catch((e: unknown) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      const isAbort =
+        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
+        abortController.signal.aborted;
+      if (!isAbort) {
+        console.warn("[knowledge_base] claude error:", msg);
+      }
+      return { ok: false as const, error: msg, isAbort };
+    });
+
+  const race = await callPromise;
+  clearTimeout(timeoutHandle);
+
+  if (!race.ok) {
+    return {
+      status: race.isAbort ? "timeout" : "error",
+      answerMarkdown: null,
+      validationReason: null,
+      citedIds: [],
+      ...emptyTele,
+      durationMs: Date.now() - t0,
+    };
+  }
+
+  const usage = race.response.usage;
+  const text = race.response.content
+    .flatMap((b) => (b.type === "text" ? [b.text] : []))
+    .join("")
+    .trim();
+
+  const baseTele = {
+    tokensIn: usage.input_tokens,
+    tokensOut: usage.output_tokens,
+    cacheRead: usage.cache_read_input_tokens ?? 0,
+    cacheCreate: usage.cache_creation_input_tokens ?? 0,
+  };
+
+  if (text.length === 0) {
+    console.warn("[knowledge_base] parse_error: empty response");
+    return {
+      status: "parse_error",
+      answerMarkdown: null,
+      validationReason: null,
+      citedIds: [],
+      ...baseTele,
+      durationMs: Date.now() - t0,
+    };
+  }
+
+  const v = validate(text, keptIds);
+  if (!v.ok) {
+    return {
+      status: "validation_error",
+      answerMarkdown: null,
+      validationReason: v.reason,
+      citedIds: [],
+      ...baseTele,
+      durationMs: Date.now() - t0,
+    };
+  }
+
+  return {
+    status: "ok",
+    answerMarkdown: text,
+    validationReason: null,
+    citedIds: v.citedIds,
+    ...baseTele,
+    durationMs: Date.now() - t0,
+  };
+}
+
 export async function synthesizeKnowledgeBaseAnswer(
   query: string,
   kept: KbCuratorKeptItem[]
@@ -433,105 +585,102 @@ export async function synthesizeKnowledgeBaseAnswer(
   const keptIds = new Set(kept.map((k) => k.corpus_id));
   const userText = buildUserPrompt(query, kept);
 
-  // Codex Order 4 #3: the prior implementation used Promise.race
-  // without aborting the underlying Anthropic request, so a timed-out
-  // synthesis kept burning tokens after the route had already
-  // returned the fallback state. Pass an AbortSignal so the SDK
-  // cancels the in-flight request on timeout. The anthropic-sdk
-  // accepts { signal } as the second argument to messages.create.
-  const abortController = new AbortController();
-  const timeoutHandle = setTimeout(() => {
-    abortController.abort();
-  }, TIMEOUT_MS);
+  // First pass — no retry guidance, default three-block system stack.
+  const first = await runSynthesisRoundTrip(userText, keptIds, null);
 
-  const callPromise = claude.messages
-    .create(
-      {
-        model: MODEL,
-        max_tokens: MAX_TOKENS,
-        system: [
-          // Cached SportsBiz domain context. The cached prefix shares
-          // across all KB calls so per-call cost is dominated by
-          // cache-read pricing after the first one.
-          { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
-          // Verbatim §3 — the policy.
-          { type: "text", text: KB_VERBATIM_SYSTEM_PROMPT },
-          // Additive task-scoping — pins the markdown-only shape.
-          { type: "text", text: KB_TASK_SCOPING_BLOCK },
-        ],
-        messages: [{ role: "user", content: userText }],
-      },
-      { signal: abortController.signal }
-    )
-    .then((r) => ({ ok: true as const, response: r }))
-    .catch((e: unknown) => {
-      const msg = e instanceof Error ? e.message : String(e);
-      // An abort surfaces as APIUserAbortError or similar — name +
-      // message both carry the abort signal. Treat as timeout so
-      // telemetry distinguishes it from a real provider error.
-      const isAbort =
-        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
-        abortController.signal.aborted;
-      if (!isAbort) {
-        console.warn("[knowledge_base] claude error:", msg);
-      }
-      return { ok: false as const, error: msg, isAbort };
-    });
-
-  const race = await callPromise;
-  clearTimeout(timeoutHandle);
-
-  if (!race.ok) {
-    const status: KnowledgeBaseAgentStatus = race.isAbort ? "timeout" : "error";
-    return { ...empty, status, duration_ms: Date.now() - t0 };
+  if (first.status === "ok") {
+    return {
+      answer_markdown: first.answerMarkdown,
+      citations: [] as KnowledgeBaseCitation[],
+      validation_reason: null,
+      cited_corpus_ids: first.citedIds,
+      tokens_in: first.tokensIn,
+      tokens_out: first.tokensOut,
+      cache_read_tokens: first.cacheRead,
+      cache_create_tokens: first.cacheCreate,
+      status: "ok",
+      duration_ms: Date.now() - t0,
+    };
   }
 
-  const usage = race.response.usage;
-  const text = race.response.content
-    .flatMap((b) => (b.type === "text" ? [b.text] : []))
-    .join("")
-    .trim();
+  // Retry path. ONLY a validation_error gets a second shot. Timeout,
+  // parse_error, and provider error are infrastructure failures —
+  // retrying immediately would burn tokens against a likely-still-
+  // broken pipe. Cowork smoke (round 1) confirmed validation_error
+  // is what happens in practice when the model misses citations on
+  // definitional openers, so the retry covers the realistic failure
+  // mode.
+  if (first.status !== "validation_error") {
+    console.warn(
+      `[knowledge_base] non-retryable status=${first.status} on first pass; returning fallback`
+    );
+    return {
+      ...empty,
+      tokens_in: first.tokensIn,
+      tokens_out: first.tokensOut,
+      cache_read_tokens: first.cacheRead,
+      cache_create_tokens: first.cacheCreate,
+      status: first.status,
+      validation_reason: first.validationReason,
+      duration_ms: Date.now() - t0,
+    };
+  }
 
-  const baseTelemetry = {
-    tokens_in: usage.input_tokens,
-    tokens_out: usage.output_tokens,
-    cache_read_tokens: usage.cache_read_input_tokens ?? 0,
-    cache_create_tokens: usage.cache_creation_input_tokens ?? 0,
+  console.warn(
+    `[knowledge_base] validation_error on first pass (reason=${first.validationReason}); retrying once`
+  );
+
+  // The retry guidance names the specific failure so the model can
+  // act on it. The §3 + base task-scoping system blocks remain
+  // identical above this block so prompt caching still hits.
+  const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation validator.
+Failure reason: ${first.validationReason}
+
+Re-output the answer now. This time:
+- Put a [corpus_id:<id>] tag at the end of EVERY sentence. No exceptions for openers, definitions, or topic restatements.
+- If a sentence is hard to ground in one corpus item, cite multiple: [corpus_id:abc][corpus_id:def].
+- If you genuinely cannot ground a claim in the kept set, drop that claim entirely rather than ship it uncited.
+- If the corpus does not answer the question at all, output exactly the fallback string from your earlier instructions.
+
+Output the answer now.`;
+
+  const second = await runSynthesisRoundTrip(userText, keptIds, retryGuidance);
+
+  // Telemetry is aggregated across both attempts so cost is visible
+  // in the audit trail. The agent_status reported to the route is the
+  // second attempt's status — that's what the user sees.
+  const aggregatedTele = {
+    tokens_in: first.tokensIn + second.tokensIn,
+    tokens_out: first.tokensOut + second.tokensOut,
+    cache_read_tokens: first.cacheRead + second.cacheRead,
+    cache_create_tokens: first.cacheCreate + second.cacheCreate,
   };
 
-  if (text.length === 0) {
-    console.warn("[knowledge_base] parse_error: empty response");
+  if (second.status === "ok") {
+    console.log("[knowledge_base] retry succeeded — answer recovered");
     return {
-      ...empty,
-      ...baseTelemetry,
-      status: "parse_error",
+      answer_markdown: second.answerMarkdown,
+      citations: [] as KnowledgeBaseCitation[],
+      validation_reason: null,
+      cited_corpus_ids: second.citedIds,
+      ...aggregatedTele,
+      status: "ok",
       duration_ms: Date.now() - t0,
     };
   }
 
-  const v = validate(text, keptIds);
-  if (!v.ok) {
-    console.warn(`[knowledge_base] validation_error: ${v.reason}`);
-    return {
-      ...empty,
-      ...baseTelemetry,
-      status: "validation_error",
-      validation_reason: v.reason,
-      duration_ms: Date.now() - t0,
-    };
-  }
-
-  // ok path. Citations are returned to the route as cited_corpus_ids
-  // only; the route hydrates the full KnowledgeBaseCitation list
-  // (with title + source_kind) via getKnowledgeItemsByIds. We start
-  // the citations array empty here so the result shape is uniform.
+  // Second pass also failed. Surface the second attempt's failure
+  // reason (more actionable than the first one if it's a different
+  // validation issue).
+  console.warn(
+    `[knowledge_base] retry also failed: status=${second.status} reason=${second.validationReason}`
+  );
   return {
-    answer_markdown: text,
-    citations: [] as KnowledgeBaseCitation[],
-    validation_reason: null,
-    cited_corpus_ids: v.citedIds,
-    ...baseTelemetry,
-    status: "ok",
+    ...empty,
+    ...aggregatedTele,
+    status: second.status,
+    validation_reason: second.validationReason,
     duration_ms: Date.now() - t0,
   };
 }
+
