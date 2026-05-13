@@ -182,23 +182,26 @@ export function extractCitedCorpusIds(markdown: string): string[] {
 // uncited prose past the fallback gate.
 const FALLBACK_REMAINDER_MAX_CHARS = 240;
 
-// Round 3 — broadened fallback allowlist. Cowork round-2 smoke
-// caught the prior regex as too narrow: when the model emitted
-// "A philosophy reference work would be needed to answer this
-// question", the validator rejected the trailing sentence because
-// "philosophy reference work" wasn't in the allowlist. That's a
-// legitimate source-type suggestion per the spec §3 prompt — the
-// parenthetical examples ("a press release, a definitions page, a
-// deal history") are EXAMPLES, not an exhaustive list. The new
-// regex covers (a) the original source-kind vocabulary, (b) common
-// reference-source nouns (encyclopedia, reference work, academic
-// source, industry publication), and (c) the structural phrase
-// "would be needed/required/appropriate/helpful to answer" so the
-// validator accepts any well-formed source suggestion that names
-// what kind of source would help. Random uncited factual asides
-// still fail because they won't match either branch.
+// Round 3 broadened the vocabulary list to cover encyclopedia /
+// reference work / academic source / industry publication so the
+// model's natural fallback suggestions (e.g. "A philosophy
+// reference work would be needed") pass. Codex round-3 review
+// flagged a structural-phrase branch (`would be (needed|required|
+// appropriate|helpful|necessary|better)`) I'd added alongside as
+// too permissive — it would have approved arbitrary trailing
+// prose like "A bull would be appropriate." Dropping that branch;
+// keeping only the source-noun vocabulary list.
+//
+// Coverage check: a trailing sentence must name a source type
+// from this list. If the model emits a legitimate source
+// suggestion that doesn't use one of these nouns (rare, given
+// the prompt's parenthetical examples), the validator rejects
+// and the UI shows the bare fallback string without the
+// suggestion sentence. That's a worse UX than ideal but it
+// preserves the spec safety property: only well-formed source
+// suggestions pass, not arbitrary uncited prose.
 const FALLBACK_SOURCE_SUGGESTION_RE =
-  /(press\s+releas|definitions?\s+(?:page|entry)|deal\s+histor|case\s+stud|internal\s+reference|terminolog|glossary|corpus|encyclopedia|reference\s+(?:work|source|book|document|page|entry)|knowledge\s+(?:source|base)|industry\s+publication|academic\s+source|sponsorship\s+(?:vocab|definition)|would\s+be\s+(?:needed|required|appropriate|helpful|necessary|better))/i;
+  /(press\s+releas|definitions?\s+(?:page|entry)|deal\s+histor|case\s+stud|internal\s+reference|terminolog|glossary|corpus|encyclopedia|reference\s+(?:work|source|book|document|page|entry)|knowledge\s+(?:source|base)|industry\s+publication|academic\s+source|sponsorship\s+(?:vocab|definition))/i;
 
 // Codex Order 4 #1 (round 2 still-open): claim-level citation
 // enforcement. EVERY non-lead-in sentence in the answer must carry
@@ -309,45 +312,26 @@ function sentenceHasCitation(text: string): boolean {
   return /\[corpus_id:[A-Za-z0-9_-]+\]/.test(text);
 }
 
-// Round 3 validator-relax: the per-sentence rule (Codex Order 4 #1
-// round 2) over-enforced. Natural prose conventions exist —
-// definitional openers and topic restatements don't introduce
-// fabrication risk because the user supplied the topic. The
-// fabrication risk lives in SPECIFIC content: numbers, dollar
-// amounts, percentages, year ranges, dates, named entities not in
-// the user's query. The validator now requires citations on every
-// SENTENCE that contains specifics + at least one citation per
-// PARAGRAPH (so an entirely-uncited paragraph still fails). This
-// matches how real grounded writing works (Wikipedia, technical
-// docs, academic) and aligns with the actual safety property:
-// uncited substantive claims are blocked, uncited grammatical
-// scaffolding is allowed.
-//
-// Tokens that count as "specifics" — any of these in an uncited
-// sentence triggers rejection:
-//   - dollar amounts: $1, $1.5M, $200,000
-//   - percentages: 50%, 50-70%
-//   - explicit year counts: 5 years, 5-7 years
-//   - 4-digit years: 2026
-//   - explicit number ranges: 50-70
-//   - large numbers: 1.5M, 2 million, 3 billion
-const SPECIFIC_CONTENT_RE =
-  /(\$\d|\d+\s*%|\d+\s*(?:to|-|–)\s*\d+|\d+\s*(?:years?|months?|weeks?|days?)|\b(?:19|20)\d{2}\b|\d+\.\d+|\b\d+\s*[KMB]\b|\b\d+\s*(?:million|billion|thousand)\b)/i;
-
-function sentenceHasSpecifics(text: string): boolean {
-  const stripped = strippedContent(text);
-  return SPECIFIC_CONTENT_RE.test(stripped);
-}
-
-// Split a markdown answer into paragraphs (blocks separated by
-// blank lines). Bullet lists are treated as one paragraph unless
-// blank lines separate them. Empty paragraphs are dropped.
-function splitIntoParagraphs(markdown: string): string[] {
-  return markdown
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0);
-}
+// Round 3 (REVERTED in round 4 post-Codex review). I previously
+// introduced a per-paragraph + specifics-only validator on the
+// argument that natural-language conventions don't cite topic
+// sentences. Codex correctly flagged two blockers:
+//   (1) Non-numeric substantive claims can ship uncited if any
+//       sibling sentence in the paragraph has a citation —
+//       "AOR means Agency of Record. It is used in sponsorship
+//       planning [corpus_id:x]." passes the relaxed rule but the
+//       first sentence is a factual claim.
+//   (2) The spec §3 locked prompt says "every factual claim must
+//       be IMMEDIATELY followed by a citation tag." Per-paragraph
+//       grounding violates the "immediately followed" wording at
+//       the spec text level, regardless of how reasonable the
+//       relaxation argument is.
+// The right long-term fix is an LLM-verification pass parallel to
+// the Strategy Oversight Agent — an LLM can semantically
+// distinguish topic restatement from factual claim. That's a
+// v0.2 deferral. For now we honor the locked §3 spec verbatim:
+// strict per-sentence rule. Temperature 0.2 + named-failure-mode
+// retry guidance are the practical mitigations.
 
 /**
  * Citation validation. Three layers per Spec §5 + Codex Order 4 tighteners:
@@ -444,62 +428,26 @@ function validate(
     }
   }
 
-  // Round 3 relaxed rule. Replaces the strict per-sentence check
-  // from Codex Order 4 #1 round 2.
-  //
-  // Safety property preserved: uncited substantive claims are
-  // still blocked. Two layers:
-  //
-  //   (a) PARAGRAPH-LEVEL: every paragraph must contain at least
-  //       one [corpus_id:<id>] tag somewhere. An entirely-uncited
-  //       paragraph means the model wrote prose with no grounding
-  //       in the kept set — always a fabrication risk regardless
-  //       of sentence shape.
-  //
-  //   (b) SENTENCE-LEVEL: within each paragraph, any sentence that
-  //       contains specifics (dollar amounts, percentages, year
-  //       counts, date ranges, large numbers) must carry its own
-  //       inline citation. Specifics are the actual fabrication
-  //       surface — "$1 of activation per $1 of rights fee",
-  //       "contracts run 5-7 years", "rights fees of $200M".
-  //       Topic-restatement openers ("AOR stands for Agency of
-  //       Record") and summary sentences ("category exclusivity
-  //       protects the sponsor") carry no specifics and don't
-  //       require their own inline tag — the paragraph-level
-  //       citation grounds the substantive content next to them.
-  //
-  // This explicitly relaxes the Codex Order 4 #1 round-2 ask
-  // ("every sentence must cite"). Rationale: the round-2 rule was
-  // structurally right (uncited prose shouldn't slip past) but
-  // implementation-strict (Wikipedia doesn't cite topic sentences;
-  // the spec §3 prompt says "every factual claim" which is a
-  // semantic standard, not a syntactic one). The new rule matches
-  // the spec's intent while letting natural definitional openers
-  // pass.
-  const paragraphs = splitIntoParagraphs(trimmed);
-  for (let i = 0; i < paragraphs.length; i++) {
-    const para = paragraphs[i];
-    if (!sentenceHasCitation(para)) {
-      const snippet = para.slice(0, 120) + (para.length > 120 ? "…" : "");
+  // Codex Order 4 #1 round 2 — REINSTATED in round 4 after Codex
+  // round-3 blocker review caught the per-paragraph relaxation
+  // violating §3's "immediately followed" wording. Every sentence
+  // that carries claim content (any letter content after stripping
+  // citation tags, not a list lead-in ending in ':') must carry
+  // at least one citation tag inline.
+  const sentences = chunkIntoFactualSentences(trimmed);
+  for (const s of sentences) {
+    // Skip pure-scaffolding (citation-tag-only, punctuation-only).
+    if (!sentenceHasLetters(s.text)) continue;
+    // Skip lead-ins; the items they introduce are validated separately.
+    if (isListLeadIn(s.text)) continue;
+    if (!sentenceHasCitation(s.text)) {
+      // Truncate the sentence in the reason so audit_log args stay
+      // sensible; the validation_reason is what the route stamps.
+      const snippet = s.text.slice(0, 120) + (s.text.length > 120 ? "…" : "");
       return {
         ok: false,
-        reason: `paragraph ${i + 1} has no citation: ${snippet}`,
+        reason: `uncited factual sentence: ${snippet}`,
       };
-    }
-    // Walk sentences within this paragraph. Uncited sentences are
-    // allowed UNLESS they contain specifics.
-    const sentences = chunkIntoFactualSentences(para);
-    for (const s of sentences) {
-      if (!sentenceHasLetters(s.text)) continue;
-      if (isListLeadIn(s.text)) continue;
-      if (sentenceHasCitation(s.text)) continue;
-      if (sentenceHasSpecifics(s.text)) {
-        const snippet = s.text.slice(0, 120) + (s.text.length > 120 ? "…" : "");
-        return {
-          ok: false,
-          reason: `uncited sentence with specific content (numbers/percentages/dates): ${snippet}`,
-        };
-      }
     }
   }
 
@@ -733,41 +681,28 @@ export async function synthesizeKnowledgeBaseAnswer(
   // act on it. The §3 + base task-scoping system blocks remain
   // identical above this block so prompt caching still hits.
   //
-  // Round 3 — the retry now calls out the two specific failure
-  // shapes Cowork round 2 saw repeatedly:
-  //   (1) Definitional opener: "X stands for/is/means Y" without
-  //       a citation tag — the model treats restatement as not-
-  //       a-claim. The new validator allows this UNLESS the
-  //       opener carries specifics, but we still want the model
-  //       to cite it for clarity.
-  //   (2) Numeric rule-of-thumb claim: "$1 of activation per $1
-  //       of rights", "5-7 year contracts" — the model paraphrases
-  //       the rule without attaching the citation. The new
-  //       validator REQUIRES citation on sentences with specifics,
-  //       so this is the load-bearing case.
+  // Round 4: rewritten to align with strict per-sentence rule
+  // (Codex round-3 review re-affirmed the §3 "immediately
+  // followed" wording, so per-sentence is the canonical contract).
+  // Codex round-3 #7 [nit] also flagged the prior retry example's
+  // concrete dollar amounts as a priming risk — they could push
+  // the model toward unsupported numeric content if the kept set
+  // doesn't contain those numbers. New examples use abstract
+  // placeholders and never invent specific values.
   const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation validator.
 Failure reason: ${first.validationReason}
 
-The two specific failure shapes the validator catches:
+The strict rule: every sentence that carries claim content must end with at least one [corpus_id:<id>] tag inline. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
 
-(1) DEFINITIONAL OPENER without a citation. Example of what you may have done wrong:
-    "AOR stands for Agency of Record in sponsorship contexts."
-  Correct form:
-    "AOR stands for Agency of Record in sponsorship contexts [corpus_id:<the-AOR-row-id>]."
-
-(2) NUMERIC RULE-OF-THUMB without a citation. Example of what you may have done wrong:
-    "The industry rule of thumb is that brands spend $1 of activation per $1 of rights fee."
-  Correct form:
-    "The industry rule of thumb is that brands spend $1.50 to $3.00 of activation for every $1.00 in rights fees [corpus_id:<the-activation-row-id>]."
-  Any sentence that contains a dollar amount, percentage, year range, date, or other specific number MUST end with a [corpus_id:<id>] tag — those are the highest fabrication risk.
+The most common failure shape we see: the model writes a definitional opener like "<TERM> stands for <DEFINITION>." or "<TERM> is the <CATEGORY> for <CONTEXT>." and DOES NOT attach a [corpus_id:<id>] tag because it treats the opener as a restatement of the user's question rather than a factual claim. The validator does not draw that distinction — the sentence asserts that the term means the definition, that is a factual claim, and it must be cited.
 
 Re-output the answer now. This time:
-- Every paragraph must contain at least one [corpus_id:<id>] tag.
-- Any sentence containing specifics (numbers, percentages, dollar amounts, year ranges, named entities) MUST end with a citation.
-- Topic-restatement sentences and summary sentences can go uncited if the paragraph already has a citation, BUT it is safer to cite them too.
-- If a sentence is hard to ground in one corpus item, cite multiple: [corpus_id:abc][corpus_id:def].
-- If you genuinely cannot ground a claim in the kept set, drop that claim entirely rather than ship it uncited.
-- If the corpus does not answer the question at all, output exactly the fallback string from your earlier instructions.
+- Every sentence (including definitional openers, topic restatements, and summaries) must end with at least one [corpus_id:<id>] tag from the kept set above.
+- Use only IDs that appear in the kept set above. Do not invent IDs.
+- If a sentence is hard to ground in one corpus item, cite multiple with adjacent tags.
+- If a sentence is genuinely unsupported by the kept set, drop the sentence entirely rather than ship it uncited.
+- Do not introduce numeric specifics (dollar amounts, percentages, year ranges, dates) that are not present in the kept set bodies — invent nothing.
+- If the corpus genuinely does not answer the question, output exactly the fallback string from your earlier instructions.
 
 Output the answer now.`;
 
