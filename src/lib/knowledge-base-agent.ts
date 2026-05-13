@@ -41,6 +41,21 @@ import type {
 const TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 1100;
 
+// Round 3 sampling-variance fix. The KB synthesis pass is
+// correctness-first — the model's job is to ground every claim in
+// the kept set, not to produce novel prose. Default temperature
+// (~1.0) introduced enough variance that the same query could pass
+// citation validation on one call and fail on another (Cowork
+// round-2 smoke showed exactly this: API run 1 → validation_error,
+// API run 2 of the same query → ok). Lowering to 0.2 keeps just
+// enough variation for natural phrasing while making citation
+// behavior deterministic.
+//
+// The Strategy Dev Agent + Outreach generator deliberately keep
+// higher temperature because they need prose variation in their
+// outputs; the KB chatbot does not.
+const SYNTHESIS_TEMPERATURE = 0.2;
+
 // Truncation caps. The kept set is small (curator drops to <=12) so
 // these don't fire often, but they protect cost in the worst case.
 const PER_ITEM_BODY_MAX_CHARS = 1400;
@@ -167,17 +182,26 @@ export function extractCitedCorpusIds(markdown: string): string[] {
 // uncited prose past the fallback gate.
 const FALLBACK_REMAINDER_MAX_CHARS = 240;
 
-// Codex Order 4 #7 (round 2 still-open): the §3 prompt's one
-// trailing sentence is specifically a suggestion of "what kind of
-// source would answer it (a press release, a definitions page, a
-// deal history)". The validator now requires the trailing sentence
-// to mention at least one source-kind vocabulary phrase. The
-// vocabulary covers the spec examples + the knowledge_items source
-// kinds + a few synonyms tolerable in natural language. Anything
-// else in the trailing sentence (e.g. an uncited factual aside) is
-// rejected.
+// Round 3 broadened the vocabulary list to cover encyclopedia /
+// reference work / academic source / industry publication so the
+// model's natural fallback suggestions (e.g. "A philosophy
+// reference work would be needed") pass. Codex round-3 review
+// flagged a structural-phrase branch (`would be (needed|required|
+// appropriate|helpful|necessary|better)`) I'd added alongside as
+// too permissive — it would have approved arbitrary trailing
+// prose like "A bull would be appropriate." Dropping that branch;
+// keeping only the source-noun vocabulary list.
+//
+// Coverage check: a trailing sentence must name a source type
+// from this list. If the model emits a legitimate source
+// suggestion that doesn't use one of these nouns (rare, given
+// the prompt's parenthetical examples), the validator rejects
+// and the UI shows the bare fallback string without the
+// suggestion sentence. That's a worse UX than ideal but it
+// preserves the spec safety property: only well-formed source
+// suggestions pass, not arbitrary uncited prose.
 const FALLBACK_SOURCE_SUGGESTION_RE =
-  /(press\s+releas|definitions?\s+page|deal\s+histor|case\s+stud|internal\s+reference|terminolog|glossary|corpus|sponsorship\s+(?:vocab|definition))/i;
+  /(press\s+releas|definitions?\s+(?:page|entry)|deal\s+histor|case\s+stud|internal\s+reference|terminolog|glossary|corpus|encyclopedia|reference\s+(?:work|source|book|document|page|entry)|knowledge\s+(?:source|base)|industry\s+publication|academic\s+source|sponsorship\s+(?:vocab|definition))/i;
 
 // Codex Order 4 #1 (round 2 still-open): claim-level citation
 // enforcement. EVERY non-lead-in sentence in the answer must carry
@@ -288,6 +312,27 @@ function sentenceHasCitation(text: string): boolean {
   return /\[corpus_id:[A-Za-z0-9_-]+\]/.test(text);
 }
 
+// Round 3 (REVERTED in round 4 post-Codex review). I previously
+// introduced a per-paragraph + specifics-only validator on the
+// argument that natural-language conventions don't cite topic
+// sentences. Codex correctly flagged two blockers:
+//   (1) Non-numeric substantive claims can ship uncited if any
+//       sibling sentence in the paragraph has a citation —
+//       "AOR means Agency of Record. It is used in sponsorship
+//       planning [corpus_id:x]." passes the relaxed rule but the
+//       first sentence is a factual claim.
+//   (2) The spec §3 locked prompt says "every factual claim must
+//       be IMMEDIATELY followed by a citation tag." Per-paragraph
+//       grounding violates the "immediately followed" wording at
+//       the spec text level, regardless of how reasonable the
+//       relaxation argument is.
+// The right long-term fix is an LLM-verification pass parallel to
+// the Strategy Oversight Agent — an LLM can semantically
+// distinguish topic restatement from factual claim. That's a
+// v0.2 deferral. For now we honor the locked §3 spec verbatim:
+// strict per-sentence rule. Temperature 0.2 + named-failure-mode
+// retry guidance are the practical mitigations.
+
 /**
  * Citation validation. Three layers per Spec §5 + Codex Order 4 tighteners:
  *
@@ -383,11 +428,12 @@ function validate(
     }
   }
 
-  // Codex Order 4 #1 (round 2): every sentence that carries claim
-  // content must be cited. The prior word floor leaked short
-  // factual assertions; this implementation drops the floor and
-  // exempts only (a) pure-scaffolding pseudo-sentences and
-  // (b) list / quote lead-ins ending in ':'.
+  // Codex Order 4 #1 round 2 — REINSTATED in round 4 after Codex
+  // round-3 blocker review caught the per-paragraph relaxation
+  // violating §3's "immediately followed" wording. Every sentence
+  // that carries claim content (any letter content after stripping
+  // citation tags, not a list lead-in ending in ':') must carry
+  // at least one citation tag inline.
   const sentences = chunkIntoFactualSentences(trimmed);
   for (const s of sentences) {
     // Skip pure-scaffolding (citation-tag-only, punctuation-only).
@@ -481,6 +527,7 @@ async function runSynthesisRoundTrip(
       {
         model: MODEL,
         max_tokens: MAX_TOKENS,
+        temperature: SYNTHESIS_TEMPERATURE,
         system: systemStack,
         messages: [{ role: "user", content: userText }],
       },
@@ -633,14 +680,29 @@ export async function synthesizeKnowledgeBaseAnswer(
   // The retry guidance names the specific failure so the model can
   // act on it. The §3 + base task-scoping system blocks remain
   // identical above this block so prompt caching still hits.
+  //
+  // Round 4: rewritten to align with strict per-sentence rule
+  // (Codex round-3 review re-affirmed the §3 "immediately
+  // followed" wording, so per-sentence is the canonical contract).
+  // Codex round-3 #7 [nit] also flagged the prior retry example's
+  // concrete dollar amounts as a priming risk — they could push
+  // the model toward unsupported numeric content if the kept set
+  // doesn't contain those numbers. New examples use abstract
+  // placeholders and never invent specific values.
   const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation validator.
 Failure reason: ${first.validationReason}
 
+The strict rule: every sentence that carries claim content must end with at least one [corpus_id:<id>] tag inline. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
+
+The most common failure shape we see: the model writes a definitional opener like "<TERM> stands for <DEFINITION>." or "<TERM> is the <CATEGORY> for <CONTEXT>." and DOES NOT attach a [corpus_id:<id>] tag because it treats the opener as a restatement of the user's question rather than a factual claim. The validator does not draw that distinction — the sentence asserts that the term means the definition, that is a factual claim, and it must be cited.
+
 Re-output the answer now. This time:
-- Put a [corpus_id:<id>] tag at the end of EVERY sentence. No exceptions for openers, definitions, or topic restatements.
-- If a sentence is hard to ground in one corpus item, cite multiple: [corpus_id:abc][corpus_id:def].
-- If you genuinely cannot ground a claim in the kept set, drop that claim entirely rather than ship it uncited.
-- If the corpus does not answer the question at all, output exactly the fallback string from your earlier instructions.
+- Every sentence (including definitional openers, topic restatements, and summaries) must end with at least one [corpus_id:<id>] tag from the kept set above.
+- Use only IDs that appear in the kept set above. Do not invent IDs.
+- If a sentence is hard to ground in one corpus item, cite multiple with adjacent tags.
+- If a sentence is genuinely unsupported by the kept set, drop the sentence entirely rather than ship it uncited.
+- Do not introduce numeric specifics (dollar amounts, percentages, year ranges, dates) that are not present in the kept set bodies — invent nothing.
+- If the corpus genuinely does not answer the question, output exactly the fallback string from your earlier instructions.
 
 Output the answer now.`;
 
