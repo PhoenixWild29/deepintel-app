@@ -522,49 +522,199 @@ interface CuratorDTO {
   theme: string | null;
 }
 
+// Order 4 Knowledge Base mode types — local to this component so we
+// don't drag the full @/types surface into the client bundle.
+type AskMode = "feed" | "knowledge_base";
+
+interface KnowledgeBaseCitationDTO {
+  corpus_id: string;
+  title: string;
+  source_kind: string;
+  cited_in_answer: boolean;
+}
+interface KnowledgeBaseSynthesisDTO {
+  answer_markdown: string | null;
+  status: string;
+  validation_reason: string | null;
+  citations: KnowledgeBaseCitationDTO[];
+}
+interface KnowledgeItemRowDTO {
+  id: string;
+  source_kind: string;
+  title: string;
+  body_markdown: string;
+  source_url: string | null;
+  verification_status: string;
+  ingested_at: string;
+  similarity: number;
+}
+
+const KB_NO_INFO_PREFIX = "The knowledge base does not have this information.";
+const CITATION_RE = /\[corpus_id:([A-Za-z0-9_-]+)\]/g;
+
+// Render synthesis markdown with citation tags replaced by clickable
+// pills that scroll the matching Sources-used card into view + open
+// the corpus detail drawer. Keeps the rendering purely client-side
+// — markdown formatting (paragraph breaks, lists) is intentionally
+// simple here, matching the Outreach generator's approach.
+function renderAnswerMarkdown(
+  text: string,
+  onCite: (corpus_id: string) => void
+): React.ReactNode {
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  CITATION_RE.lastIndex = 0;
+  let key = 0;
+  while ((m = CITATION_RE.exec(text)) !== null) {
+    if (m.index > last) {
+      parts.push(<span key={key++}>{text.slice(last, m.index)}</span>);
+    }
+    const id = m[1];
+    parts.push(
+      <button
+        key={key++}
+        type="button"
+        onClick={() => onCite(id)}
+        className="inline-flex items-center text-[10px] uppercase tracking-wider font-mono px-1.5 py-0.5 rounded border border-accent-blue/40 text-accent-blue bg-accent-blue/10 hover:bg-accent-blue/20 transition-colors align-baseline mx-0.5"
+        title={`Citation [corpus_id:${id}] — click to view source`}
+      >
+        {id.slice(0, 8)}
+      </button>
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) {
+    parts.push(<span key={key++}>{text.slice(last)}</span>);
+  }
+  return parts;
+}
+
+function KnowledgeBaseItemCard({
+  item,
+  whyMatched,
+  isCited,
+  onOpenDetail,
+}: {
+  item: KnowledgeItemRowDTO;
+  whyMatched: string | null;
+  isCited: boolean;
+  onOpenDetail: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpenDetail}
+      className={`w-full text-left bg-stadium-panel border rounded-xl p-4 transition-colors hover:border-accent-blue/50 ${
+        isCited ? "border-accent-blue/40" : "border-stadium-border"
+      }`}
+    >
+      <div className="flex items-baseline justify-between gap-2 flex-wrap">
+        <div className="flex items-baseline gap-2 flex-wrap">
+          <span className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded border border-stadium-border text-stadium-muted">
+            {item.source_kind}
+          </span>
+          <span
+            className={`text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded border ${
+              item.verification_status === "canonical"
+                ? "border-emerald-500/40 text-emerald-200 bg-emerald-500/10"
+                : "border-cyan-500/40 text-cyan-200 bg-cyan-500/10"
+            }`}
+          >
+            {item.verification_status}
+          </span>
+          {isCited && (
+            <span className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded border border-accent-blue/40 text-accent-blue bg-accent-blue/10">
+              cited
+            </span>
+          )}
+        </div>
+        <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
+          id:{item.id.slice(0, 8)}
+        </span>
+      </div>
+      <div className="text-sm text-stadium-text mt-2 font-medium break-words">
+        {item.title}
+      </div>
+      {whyMatched && (
+        <div className="text-xs text-stadium-text/70 italic mt-1.5">
+          {whyMatched}
+        </div>
+      )}
+    </button>
+  );
+}
+
 function Search() {
   const [q, setQ] = useState("");
+  const [askMode, setAskMode] = useState<AskMode>("feed");
   const [results, setResults] = useState<Item[]>([]);
+  const [kbItems, setKbItems] = useState<KnowledgeItemRowDTO[]>([]);
   const [curator, setCurator] = useState<CuratorDTO | null>(null);
   const [curatorStatus, setCuratorStatus] = useState<string>("");
+  const [synthesis, setSynthesis] = useState<KnowledgeBaseSynthesisDTO | null>(null);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
-  const [mode, setMode] = useState<string>("");
+  const [respMode, setRespMode] = useState<string>("");
   const [showDropped, setShowDropped] = useState(false);
+  const [drawerCorpusId, setDrawerCorpusId] = useState<string | null>(null);
 
   // Search runs on explicit submit (Enter / button / suggestion click) — NOT
   // on every keystroke. Each call hits OpenAI's embeddings API; per-keystroke
   // would burn the budget.
-  const run = async (query: string) => {
-    if (!query.trim()) { setResults([]); setHasSearched(false); return; }
+  const run = async (query: string, mode: AskMode) => {
+    if (!query.trim()) { setResults([]); setKbItems([]); setSynthesis(null); setHasSearched(false); return; }
     setLoading(true);
     setHasSearched(true);
     setShowDropped(false);
+    setDrawerCorpusId(null);
     try {
       const res = await fetch("/api/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query }),
+        body: JSON.stringify({ query, mode }),
       });
       const j = await res.json();
-      setResults(j.items || []);
-      setMode(j.mode || "");
+      setRespMode(j.mode || "");
       setCurator(j.curator || null);
       setCuratorStatus(j.curator_status || "");
+      if (mode === "knowledge_base") {
+        setKbItems(Array.isArray(j.items) ? (j.items as KnowledgeItemRowDTO[]) : []);
+        setResults([]);
+        setSynthesis(j.synthesis ?? null);
+      } else {
+        setResults(Array.isArray(j.items) ? (j.items as Item[]) : []);
+        setKbItems([]);
+        setSynthesis(null);
+      }
     } finally { setLoading(false); }
   };
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    run(q);
+    run(q, askMode);
   };
 
   const onSuggestion = (s: string) => {
     setQ(s);
-    run(s);
+    run(s, askMode);
   };
 
-  const suggestions = [
+  const onSwitchMode = (next: AskMode) => {
+    if (next === askMode) return;
+    setAskMode(next);
+    // Reset results when switching so the user doesn't see stale
+    // cards from the other mode under the new toggle.
+    setResults([]);
+    setKbItems([]);
+    setSynthesis(null);
+    setCurator(null);
+    setCuratorStatus("");
+    setHasSearched(false);
+    setDrawerCorpusId(null);
+  };
+
+  const feedSuggestions = [
     "competitor moves in AI",
     "anchor sponsor at risk",
     "PGA TOUR sponsorship news",
@@ -572,18 +722,62 @@ function Search() {
     "NIL ruling",
     "agent framework launch",
   ];
+  const kbSuggestions = [
+    "What is an upfront",
+    "What does AOR mean",
+    "Who are the PGA TOUR's largest sponsors",
+    "Define Powered By in sponsorship",
+    "What is a presenting sponsor",
+  ];
+  const suggestions = askMode === "knowledge_base" ? kbSuggestions : feedSuggestions;
+
+  const drawerItem = drawerCorpusId
+    ? kbItems.find((k) => k.id === drawerCorpusId) ?? null
+    : null;
 
   return (
     <div className="space-y-4">
       <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-6">
         <h1 className="font-display text-3xl tracking-wide text-white mb-1">ASK DEEPINTEL</h1>
-        <p className="text-sm text-stadium-text/70 mb-4">Semantic search across every source agent. Type a phrase, hit Enter — results match by meaning, not keyword.</p>
+        <p className="text-sm text-stadium-text/70 mb-4">
+          {askMode === "knowledge_base"
+            ? "Cited answers from the Sports Biz Knowledge Base. The chatbot grounds every claim in indexed corpus content — terminology, deal histories, press releases."
+            : "Semantic search across every source agent. Type a phrase, hit Enter — results match by meaning, not keyword."}
+        </p>
+        <div className="flex items-center gap-1 mb-4">
+          <button
+            type="button"
+            onClick={() => onSwitchMode("feed")}
+            className={`text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border transition-colors ${
+              askMode === "feed"
+                ? "bg-accent-blue text-stadium-bg border-accent-blue"
+                : "border-stadium-border text-stadium-muted hover:bg-stadium-bg/60"
+            }`}
+          >
+            Search the feed
+          </button>
+          <button
+            type="button"
+            onClick={() => onSwitchMode("knowledge_base")}
+            className={`text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border transition-colors ${
+              askMode === "knowledge_base"
+                ? "bg-accent-blue text-stadium-bg border-accent-blue"
+                : "border-stadium-border text-stadium-muted hover:bg-stadium-bg/60"
+            }`}
+          >
+            Ask the Knowledge Base
+          </button>
+        </div>
         <form onSubmit={onSubmit} className="relative">
           <input
             type="text"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Ask anything about your accounts, the market, or your watchlist…"
+            placeholder={
+              askMode === "knowledge_base"
+                ? "Ask a training question — terminology, deal history, sponsorship vocabulary…"
+                : "Ask anything about your accounts, the market, or your watchlist…"
+            }
             className="w-full px-4 py-3 pr-24 text-base bg-stadium-bg border border-stadium-border rounded-xl text-white placeholder:text-stadium-muted focus:outline-none focus:ring-2 focus:ring-accent-blue/60 focus:border-accent-blue/60 transition-all"
           />
           <button
@@ -591,7 +785,7 @@ function Search() {
             disabled={!q.trim() || loading}
             className="absolute right-2 top-1/2 -translate-y-1/2 px-3 py-1.5 bg-accent-blue text-stadium-bg rounded-lg font-display tracking-widest text-xs hover:bg-cyan-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            {loading ? "…" : "SEARCH"}
+            {loading ? "…" : askMode === "knowledge_base" ? "ASK" : "SEARCH"}
           </button>
         </form>
         {!hasSearched && (
@@ -608,7 +802,144 @@ function Search() {
           </div>
         )}
       </div>
-      {hasSearched && (loading
+
+      {/* Knowledge Base mode rendering */}
+      {hasSearched && askMode === "knowledge_base" && (loading
+        ? <div className="text-center py-12 text-stadium-muted">Asking the Knowledge Base…</div>
+        : (() => {
+            const citedSet = new Set((synthesis?.citations ?? []).filter((c) => c.cited_in_answer).map((c) => c.corpus_id));
+            const keptByCorpusId = new Map<string, CuratedItemDTO>();
+            for (const k of curator?.kept ?? []) keptByCorpusId.set(k.item_id, k);
+            const answerOk =
+              synthesis !== null &&
+              synthesis.status === "ok" &&
+              typeof synthesis.answer_markdown === "string" &&
+              synthesis.answer_markdown.length > 0;
+            return (
+              <div className="space-y-4">
+                {/* Answer block */}
+                <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-5">
+                  <div className="text-[10px] font-display tracking-widest text-accent-blue mb-2">ANSWER</div>
+                  {answerOk ? (
+                    <div className="text-sm text-stadium-text whitespace-pre-wrap leading-relaxed">
+                      {renderAnswerMarkdown(synthesis!.answer_markdown!, setDrawerCorpusId)}
+                    </div>
+                  ) : (
+                    <div className="text-sm text-stadium-text/80">
+                      {KB_NO_INFO_PREFIX} A press release, a definitions page, or a deal-history entry in the corpus would help.
+                      {synthesis?.validation_reason && (
+                        <div className="mt-2 text-[10px] uppercase tracking-wider text-stadium-muted font-mono italic">
+                          status: {synthesis.status}
+                          {synthesis.validation_reason ? ` · ${synthesis.validation_reason}` : ""}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Citations block — hidden on fallback per Spec §2.4 */}
+                {answerOk && synthesis!.citations.filter((c) => c.cited_in_answer).length > 0 && (
+                  <div className="bg-stadium-panel rounded-2xl border border-stadium-border p-5">
+                    <div className="text-[10px] font-display tracking-widest text-accent-blue mb-3">CITATIONS</div>
+                    <div className="space-y-1.5">
+                      {synthesis!.citations
+                        .filter((c) => c.cited_in_answer)
+                        .map((c) => (
+                          <button
+                            key={c.corpus_id}
+                            type="button"
+                            onClick={() => setDrawerCorpusId(c.corpus_id)}
+                            className="w-full text-left text-xs text-stadium-text hover:text-accent-blue transition-colors font-mono"
+                          >
+                            <span className="text-accent-blue">[corpus_id:{c.corpus_id.slice(0, 8)}]</span>
+                            <span className="text-stadium-muted mx-1">·</span>
+                            <span>{c.title}</span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Sources used (curator kept set) — always rendered so the
+                    admin can judge whether a corpus update is needed even in
+                    the fallback state */}
+                <div>
+                  <div className="text-[10px] font-display tracking-widest text-accent-blue mb-2">
+                    SOURCES USED ({kbItems.length})
+                  </div>
+                  {kbItems.length === 0 ? (
+                    <div className="text-center py-8 text-stadium-muted">
+                      No corpus rows matched. Ingest reference content via /knowledge-admin to surface this question.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {kbItems.map((item) => {
+                        const kept = keptByCorpusId.get(item.id);
+                        return (
+                          <KnowledgeBaseItemCard
+                            key={item.id}
+                            item={item}
+                            whyMatched={kept?.why_matched ?? null}
+                            isCited={citedSet.has(item.id)}
+                            onOpenDetail={() => setDrawerCorpusId(item.id)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Detail drawer */}
+                {drawerItem && (
+                  <div
+                    className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-start justify-end"
+                    onClick={() => setDrawerCorpusId(null)}
+                  >
+                    <div
+                      className="bg-stadium-panel border border-stadium-border w-full max-w-xl h-full overflow-y-auto p-6"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-baseline justify-between flex-wrap gap-2">
+                        <div className="flex items-baseline gap-2 flex-wrap">
+                          <span className="text-[10px] uppercase tracking-wider font-mono px-2 py-0.5 rounded border border-stadium-border text-stadium-muted">
+                            {drawerItem.source_kind}
+                          </span>
+                          <span className="text-[10px] uppercase tracking-wider font-mono text-stadium-muted">
+                            id:{drawerItem.id.slice(0, 8)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerCorpusId(null)}
+                          className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted hover:bg-stadium-bg/60"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <h2 className="font-display text-lg tracking-wide text-white mt-3">{drawerItem.title}</h2>
+                      {drawerItem.source_url && (
+                        <a
+                          href={drawerItem.source_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-accent-blue hover:underline mt-1 break-all block"
+                        >
+                          {drawerItem.source_url}
+                        </a>
+                      )}
+                      <pre className="whitespace-pre-wrap text-xs text-stadium-text/85 font-mono mt-4 bg-stadium-bg/60 border border-stadium-border rounded-lg p-3">
+                        {drawerItem.body_markdown}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()
+      )}
+
+      {/* Feed mode rendering — unchanged from v0.1 */}
+      {hasSearched && askMode === "feed" && (loading
         ? <div className="text-center py-12 text-stadium-muted">Searching…</div>
         : (() => {
             const itemsById = new Map(results.map((r) => [r.id, r]));
@@ -622,19 +953,13 @@ function Search() {
                   .map((d) => ({ d, item: itemsById.get(d.item_id) }))
                   .filter((x): x is { d: DroppedItemDTO; item: Item } => Boolean(x.item))
               : [];
-            // Defensive: validator should already guarantee kept ids hydrate,
-            // but if the mapping is somehow empty while we have raw results,
-            // fall back to embedding order rather than rendering an empty page.
             const useCurator =
               !!curator &&
               curatorStatus === "ok" &&
               (keptCardsRaw.length > 0 || results.length === 0);
             const keptCards = useCurator ? keptCardsRaw : [];
-            // Curator-unavailable notice fires only on semantic searches where
-            // we tried to curate but couldn't — not on keyword fallback or the
-            // intentional too-few-items skip.
             const showUnavailableNotice =
-              mode === "semantic" &&
+              respMode === "semantic" &&
               !useCurator &&
               curatorStatus &&
               curatorStatus !== "ok" &&
@@ -646,7 +971,7 @@ function Search() {
                   <div className="text-[10px] font-display tracking-widest text-accent-blue">
                     {(useCurator ? keptCards.length : results.length)} {(useCurator ? keptCards.length : results.length) === 1 ? "RESULT" : "RESULTS"}
                   </div>
-                  {mode && <div className="text-[10px] uppercase tracking-wider text-stadium-muted">{mode === "semantic" ? "Semantic" : "Keyword fallback"}</div>}
+                  {respMode && <div className="text-[10px] uppercase tracking-wider text-stadium-muted">{respMode === "semantic" ? "Semantic" : "Keyword fallback"}</div>}
                 </div>
                 {useCurator && curator!.theme && (
                   <div className="text-[11px] italic text-stadium-muted/90 mb-1">{curator!.theme}</div>
@@ -889,9 +1214,13 @@ interface DeepIntelAppProps {
   // — /strategy-admin re-enforces the same gate server-side, so a
   // tampered client can't actually reach the admin surface.
   canSeeStrategyAdmin: boolean;
+  // Server-resolved from isStrategyAdmin alone (Spec_Order_4 §4 puts
+  // Knowledge Admin behind the same role gate as Strategy Admin but
+  // not the reviewer gate — reviewer is a Strategy-only concept).
+  canSeeKnowledgeAdmin: boolean;
 }
 
-export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin }: DeepIntelAppProps) {
+export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin, canSeeKnowledgeAdmin }: DeepIntelAppProps) {
   const [view, setView] = useState("briefing");
 
   const VIEWS = [
@@ -926,6 +1255,16 @@ export default function DeepIntelApp({ userId, userName, userRole, canSeeStrateg
             </nav>
           </div>
           <div className="flex items-center gap-3">
+            {canSeeKnowledgeAdmin && (
+              <a
+                href="/knowledge-admin"
+                className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10 transition-colors"
+                title="Open the admin surface for the Knowledge Base corpus (admin role)"
+              >
+                Knowledge Admin
+                <span aria-hidden="true">→</span>
+              </a>
+            )}
             {canSeeStrategyAdmin && (
               <a
                 href="/strategy-admin"

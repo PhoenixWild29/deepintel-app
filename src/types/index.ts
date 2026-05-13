@@ -383,6 +383,87 @@ export type StrategyDevAgentStatus =
   | "validation_error"
   | "error";
 
+// Order 4 — Knowledge Base Layer. The corpus is structurally
+// parallel to items but semantically different: each row is a piece
+// of reference content (press release, deal history, terminology,
+// case study, internal reference) rather than a time-stamped signal.
+export type KnowledgeSourceKind =
+  | "press_release"
+  | "deal_history"
+  | "terminology"
+  | "case_study"
+  | "internal_reference";
+
+export type KnowledgeVerificationStatus =
+  | "unverified"
+  | "reviewed"
+  | "canonical";
+
+export interface KnowledgeItem {
+  id: string;
+  source_kind: KnowledgeSourceKind;
+  title: string;
+  body_markdown: string;
+  source_url: string | null;
+  internal_doc_tag: string | null;
+  author_persona_id: PersonaId | null;
+  source_item_id: string | null;
+  brand_account_id: string | null;
+  property_account_id: string | null;
+  verification_status: KnowledgeVerificationStatus;
+  superseded_by: string | null;
+  acknowledged_by: PersonaId | null;
+  acknowledged_at: string | null;
+  ingested_at: string;
+  created_at: string;
+}
+
+// Retrieval-shape returned by the match_knowledge_items RPC.
+export interface KnowledgeItemMatch {
+  id: string;
+  source_kind: KnowledgeSourceKind;
+  title: string;
+  body_markdown: string;
+  source_url: string | null;
+  internal_doc_tag: string | null;
+  author_persona_id: PersonaId | null;
+  source_item_id: string | null;
+  brand_account_id: string | null;
+  property_account_id: string | null;
+  verification_status: KnowledgeVerificationStatus;
+  ingested_at: string;
+  similarity: number;
+}
+
+export type KnowledgeBaseAgentStatus =
+  | "ok"
+  | "timeout"
+  | "parse_error"
+  | "validation_error"
+  | "error"
+  | "empty_corpus";
+
+// What the synthesis pass returns to the route. answer_markdown
+// already passed citation validation; every [corpus_id:<id>] in it
+// resolves to an entry in citations. If status !== "ok",
+// answer_markdown is null and the UI renders the fallback state.
+export interface KnowledgeBaseSynthesisResult {
+  answer_markdown: string | null;
+  citations: KnowledgeBaseCitation[];
+  status: KnowledgeBaseAgentStatus;
+  validation_reason: string | null;
+}
+
+// One citation in the Citations block. `cited_in_answer` is true
+// when the corpus row was actually referenced in the synthesis
+// output (subset of the curator's kept set).
+export interface KnowledgeBaseCitation {
+  corpus_id: string;
+  title: string;
+  source_kind: KnowledgeSourceKind;
+  cited_in_answer: boolean;
+}
+
 // SD-3 list-row shape: metadata only, no rendered_markdown. The
 // version history list omits the body to keep payloads small —
 // detail view fetches a single full row by id.
