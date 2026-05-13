@@ -18,7 +18,16 @@
 import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
 import type { CuratedItem, CuratorResult, CuratorStatus, DroppedItem, PersonaId, Severity, SourceCategory } from "@/types";
 
-const MIN_ITEMS_TO_CURATE = 3;
+// Default minimum candidate count for feed-search mode — re-rank +
+// dedup of ~20 retrieval results needs at least a handful of items to
+// be worth the Claude call. KB mode passes a smaller floor (1) per
+// the curator signature below: a fresh corpus often has a single
+// high-similarity canonical hit on a focused training question, and
+// refusing to curate that single item means refusing to answer the
+// user at all. The synthesis prompt still depends on the curator's
+// "why_matched" annotation, so dropping the floor (rather than
+// bypassing the curator) keeps the agent's contract intact.
+const DEFAULT_MIN_ITEMS_TO_CURATE = 3;
 const TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 900;
 
@@ -195,10 +204,21 @@ function validate(raw: unknown, inputIds: Set<string>): CuratorResult | string {
 /**
  * Run the Ask Curator. Fail-soft: returns status + null curator on any
  * failure path. Caller logs telemetry + decides UX fallback.
+ *
+ * minItemsToCurate is a per-call floor that the caller chooses based
+ * on its corpus shape. Feed-search mode keeps the default of 3 —
+ * curating a sub-3-candidate result set is rarely worth the Claude
+ * call. Knowledge Base mode passes 1, because a sparse fresh corpus
+ * often returns a single canonical hit on a focused training
+ * question and refusing to curate that means refusing to answer.
+ * The synthesis prompt expects "why_matched" annotations from the
+ * curator; lowering the floor is the right move rather than
+ * bypassing the curator entirely.
  */
 export async function curateSearchResults(
   query: string,
-  items: CuratorInputItem[]
+  items: CuratorInputItem[],
+  minItemsToCurate: number = DEFAULT_MIN_ITEMS_TO_CURATE
 ): Promise<CuratorRunResult> {
   const t0 = Date.now();
   const empty: Omit<CuratorRunResult, "status"> = {
@@ -210,7 +230,7 @@ export async function curateSearchResults(
     cache_create_tokens: 0,
   };
 
-  if (items.length < MIN_ITEMS_TO_CURATE) {
+  if (items.length < minItemsToCurate) {
     return { ...empty, status: "too_few_items", duration_ms: Date.now() - t0 };
   }
 
