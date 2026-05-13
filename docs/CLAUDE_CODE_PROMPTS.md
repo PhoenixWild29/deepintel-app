@@ -4,6 +4,8 @@ Copy-paste prompts for Claude Code in VS Code (or any Claude-Code-compatible edi
 
 **How to use:** open this repo in VS Code, open the Claude Code panel, paste the prompt block (between the `---` lines), hit enter. Claude Code will read `CLAUDE.md` automatically as ambient context.
 
+> **Status note (May 13, 2026 — main `81184fe`):** Of the Phase B prompts below, **B1 (PR Newswire), B2 (HackerNews), B4 (Supabase Auth), and B5 (pgvector)** all shipped. B3 (Slack alerts) is still pending workspace access. B6 (Goose orchestrator) is still v0.2. A new Phase D section near the end of this file covers the prompt patterns used for the Strategic Revenue Engine work (Orders 1–3 — Comms History, Strategy Oversight Agent, Strategy Dev Agent) that landed after the original Phase B was written.
+
 ---
 
 ## Phase A — Initial setup (do these once)
@@ -99,7 +101,7 @@ I want the production URL to be deepintel.[my-domain].com (I'll tell you the dom
 
 > Each prompt creates a feature branch, makes the change, opens a PR. Run them one at a time, merge when green.
 
-### B1. Add PR Newswire RSS source agent
+### B1. Add PR Newswire RSS source agent — ✅ SHIPPED
 
 ```
 Add a new source agent for PR Newswire releases.
@@ -126,7 +128,7 @@ Test:
 PR: open with the standard template, type=feat, screenshot of new items in the Team Feed, low risk.
 ```
 
-### B2. Add HackerNews source agent (for tech moves)
+### B2. Add HackerNews source agent (for tech moves) — ✅ SHIPPED
 
 ```
 Add a HackerNews source agent. Useful for surfacing AI/agent ecosystem signals (Goose, Anthropic, OpenAI, Cursor, etc.) that matter to Jason.
@@ -143,7 +145,7 @@ Branch: feat/hackernews-source
 Same test + PR pattern as B1.
 ```
 
-### B3. Real-time Slack alert on critical severity
+### B3. Real-time Slack alert on critical severity — ⏸ DEFERRED (blocked on SportsBiz Slack workspace access)
 
 ```
 Wire real-time Slack alerts: any item the Reasoner scores as `critical` should push a Slack message immediately.
@@ -171,7 +173,7 @@ Test:
 PR: type=feat, screenshot of the Slack alert format, medium risk (touches the core reasoner).
 ```
 
-### B4. Supabase Auth so each user only sees their persona
+### B4. Supabase Auth so each user only sees their persona — ✅ SHIPPED (B4a RLS + B4b real Auth)
 
 ```
 Add Supabase Auth. Currently the persona switcher is open — anyone with the URL can flip to anyone. Time to lock it down.
@@ -200,7 +202,7 @@ Test:
 PR: type=feat, screenshots of login page + locked dashboard, HIGH risk (auth change). Reviewer should check for IDOR vulnerabilities.
 ```
 
-### B5. Semantic search via pgvector
+### B5. Semantic search via pgvector — ✅ SHIPPED (migration 0003)
 
 ```
 Replace the keyword-only search with semantic search using pgvector and Anthropic embeddings.
@@ -226,7 +228,7 @@ Test:
 PR: type=feat, includes the migration, medium-high risk.
 ```
 
-### B6. Wire Goose orchestrator (replace Vercel Cron with Goose recipe)
+### B6. Wire Goose orchestrator (replace Vercel Cron with Goose recipe) — ⏸ DEFERRED (still v0.2)
 
 ```
 Replace the Vercel Cron-driven refresh with a Goose recipe. The same pipeline runs, but as a Goose extension that can also be invoked interactively from the CLI.
@@ -305,6 +307,49 @@ Run `npm outdated`. For each package that's behind:
 - For major bumps, open a separate branch per package so we can roll back individually.
 
 Do NOT bump Next.js, React, or @anthropic-ai/sdk without my explicit approval — those are high-blast-radius.
+```
+
+---
+
+## Phase D — Strategic Revenue Engine extension (Orders 1–3, all shipped)
+
+> The Revenue Engine work added between mid-May and May 13, 2026, was driven by spec docs in `Strategic_Revenue_Engine/`. The standing prompt pattern for this kind of work — and the pattern that ought to be reused for v0.2 extensions — is below.
+
+### D1. Pattern: implementing a sub-PR of a multi-Order extension
+
+```
+Implement <sub-PR id, e.g. "SD-2"> per Strategic_Revenue_Engine/Spec_Order_<N>_<Name>.md.
+
+Constraints (apply to every sub-PR in the Revenue Engine):
+- One sub-PR = one merge unit. Schema, route, UI, and tests for the sub-PR ship together; later sub-PRs are separate branches.
+- All schema goes through a numbered migration file in supabase/migrations/. Migration is idempotent (drop if exists; create if not exists).
+- Every new table is RLS service-role-only.
+- Every new route is auth-gated via getSessionPersona() + the per-feature role helper (e.g. isStrategyAdmin, isStrategyReviewer).
+- Every new agent has its §3 verbatim system prompt locked from the spec — do not paraphrase. The verbatim block + an additive task-scoping block + the cached SystemPrompt is the three-block pattern.
+- Every audit row is metadata only (no raw generated content); content goes to its purpose-built table (comms_history, regenerated_artifacts, strategy_versions, etc.).
+- Send the diff to Codex Cloud for plan-only review before merge. Apply any tighteners as a follow-up commit on the same branch.
+
+Smoke test pattern after merge: use /api/auth/login with a seeded demo persona (steve/steve2026 etc.), -c/-b cookie jar, replay against the new auth-gated route. Migration SQL is handed off inline in chat in a fenced ```sql block — never as a "go read this file" pointer.
+```
+
+### D2. Pattern: refreshing the SRE doc set after a sub-PR merges
+
+```
+The post-Order doc refresh covers these six docs every time a sub-PR ships:
+
+- Strategic_Revenue_Engine_Whats_Live.md — direct production status
+- Strategic_Revenue_Engine_Demo_Walkthrough.md — screenshare script
+- Strategic_Revenue_Engine_Overview_for_Steve_v2.md — stakeholder narrative
+- Strategic_Revenue_Engine_Architecture_Flow.md — ASCII diagrams + table registry
+- Strategic_Revenue_Engine_Plan.md + Strategic_Revenue_Engine_Deferred_Items.md — historical launch plan; gets a header note pointing at Whats_Live
+
+Pipeline:
+1. Edit the .md file.
+2. Regenerate the .docx via `pandoc <name>.md -o <name>.docx --standalone`.
+3. Regenerate the .pdf via pandoc → HTML (with the shared CSS inline) → Edge headless `--print-to-pdf=...`. The Word COM headless path hangs on this machine — don't retry it.
+4. Validate that the PDF page count and size are non-trivial (real PDFs are 130-240 KB and 5-14 pages for this doc set; a uniform 60 KB blank result means Edge resolved file:///tmp/ to C:\tmp\ instead of %TEMP% — pass the real Windows temp path).
+
+The same pipeline applies to the docs/ folder when those need to be brought in line with a sub-PR.
 ```
 
 ---

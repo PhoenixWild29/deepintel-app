@@ -1,13 +1,15 @@
 # Codex Review Prompt Playbook
 
-Copy-paste prompts for OpenAI Codex (or any reviewer-mode coding agent) to perform structured reviews after each Phase A/B/C build prompt completes. Pairs 1:1 with `docs/CLAUDE_CODE_PROMPTS.md`.
+Copy-paste prompts for OpenAI Codex (or any reviewer-mode coding agent) to perform structured reviews after each Phase A/B/C/D build prompt completes. Pairs 1:1 with `docs/CLAUDE_CODE_PROMPTS.md`.
 
 **The loop:**
 1. Paste a Claude Code build prompt → Claude Code does the work, opens a PR.
 2. Paste the matching Codex review prompt below → Codex returns structured findings.
 3. Decide: merge, ask Claude Code to address blocking findings, or close.
 
-**How to use:** open the same VS Code workspace, switch to the Codex panel, paste the prompt block. Codex reads `CODEX.md` automatically as ambient context.
+**How to use:** the established workflow is to send the PR diff to Codex Cloud (cloud.openai.com/codex) inline — paste the full diff in a fenced block within the prompt rather than referencing files by path. See `feedback_codex_prompt_format.md` in Claude Code's auto-memory for the exact prompt structure (the SD-3 PR #57 review pass is a good reference example).
+
+> **Status note (May 13, 2026 — main `81184fe`):** The "What v0.1 actually shipped" section below has been brought in sync with current reality. The Phase A and Phase B review prompts that follow are still useful for any new repos cut from this template; for in-flight work on this codebase the relevant prompts are in Phase C and the newer SRE sub-PR review pattern (described at the end of this file).
 
 ---
 
@@ -15,15 +17,19 @@ Copy-paste prompts for OpenAI Codex (or any reviewer-mode coding agent) to perfo
 
 These are non-obvious facts about the codebase that reviewers regularly miss. Skim before your first review on this repo:
 
-- **Four source agents are live**, not three. Reddit RSS shipped in v0.1 alongside Google News, SEC EDGAR, and Federal Register. Don't flag the absence of Reddit; do flag if a new agent doesn't follow the same pattern.
+- **Seven source agents are live**: Google News RSS, SEC EDGAR, Federal Register, Reddit RSS, PR Newswire RSS, HackerNews, Sports Tech Investments. Don't flag absences from this list; do flag if a new agent doesn't follow the same pattern.
 - **`ai_actions` is `Partial<Record<PersonaId, string>>`**, not a single `ai_action: string`. Every item carries different recommended actions for different personas. Any change that flattens this back to a single string is a 🛑 architectural regression.
 - **The cron route streams NDJSON with a 10-second heartbeat** (`/api/cron/refresh-sources`). This is required because Vercel's edge proxy enforces a ~60s response-start timeout independent of `maxDuration`. Any PR that reverts to a single JSON response is breaking production.
 - **The Reasoner dedup query is chunked (DEDUP_BATCH=20).** A single `.in("external_id", [...])` with long Google News URLs blows past PostgREST's ~8KB URL cap and silently returns empty data. Any PR that removes the chunking is a stealth bug.
 - **Bulk insert is actually upsert** with `onConflict: "external_id", ignoreDuplicates: true`. Race-safe between concurrent cron runs. Don't refactor to plain insert.
 - **The Claude system prompt is deliberately >2048 tokens** to trigger Sonnet 4.6 prompt caching. Don't let a PR shorten it without verifying the token count stays above the cache threshold.
 - **UI uses the stadium-dark theme** — custom `stadium.bg`, `stadium.panel`, `accent.blue`, `accent.gold` from `tailwind.config.ts`, plus Inter and Bebas Neue fonts. Any new UI that uses raw Tailwind colors (e.g., `bg-slate-50`) instead of the stadium tokens is inconsistent.
-- **Cron is every 4 hours**, not hourly (`0 */4 * * *` in `vercel.json`).
+- **Two crons run**: `0 */4 * * *` to `/api/cron/refresh-sources` for source refresh, plus `0 9 * * *` to `/api/cron/deals-maintenance` for the Deal Ops dashboard.
 - **ESLint runs via flat config** — `npm run lint` is `eslint .`, not `next lint`.
+- **16 migrations** in `supabase/migrations/`, run in order from `0001_init.sql` through `0016_approve_strategy_version.sql`. Any new feature that needs schema is `00NN_<name>.sql` next-numbered.
+- **Real Supabase Auth is live** (B4b, May 2026). Middleware at `src/middleware.ts` 401s any unauthenticated `/api/*` request that isn't on the public-prefix allowlist (auth/cron/admin/login). New routes inherit this gate automatically.
+- **The Strategic Revenue Engine is live in three Orders**: Comms History (CH-1/2/3 — `comms_history` table), Strategy Oversight Agent (SO-1/2/3a/3b — `oversight_flags` + `regenerated_artifacts`), Strategy Dev Agent (SD-1/2/3 — `strategy_versions` + the `approve_strategy_version` plpgsql function). Don't suggest reverting any of these layers. Reviews of new work in these areas should check that the three-block prompt pattern (cached SystemPrompt + verbatim §3 prompt + additive task-scoping) is followed and that audit_log rows stay metadata-only.
+- **Personas + roles**: `steve = admin + reviewer`, `dave = reviewer`, `sarah` and `jason` are non-admin/non-reviewer. Role gates live in `src/lib/strategy-roles.ts`.
 
 ---
 
@@ -101,7 +107,7 @@ Use the standard review output format.
 
 ## Phase B reviews — v0.2 features
 
-### Review B1 — PR Newswire source
+### Review B1 — PR Newswire source — ✅ shipped (review prompt retained for template use)
 
 ```
 Review the feat/pr-newswire-source PR.
@@ -121,7 +127,7 @@ Plus:
 Use the standard review output format.
 ```
 
-### Review B2 — HackerNews source
+### Review B2 — HackerNews source — ✅ shipped
 
 ```
 Review the feat/hackernews-source PR.
@@ -137,7 +143,7 @@ Check:
 Use the standard review output format.
 ```
 
-### Review B3 — Slack alerts on critical severity
+### Review B3 — Slack alerts on critical severity — ⏸ deferred (no Slack workspace yet)
 
 ```
 Review feat/slack-critical-alerts.
@@ -158,7 +164,7 @@ Check:
 Use the standard review output format. Flag any IDOR-style concern even if it seems unlikely.
 ```
 
-### Review B4 — Supabase Auth (HIGH risk)
+### Review B4 — Supabase Auth (HIGH risk) — ✅ shipped (B4a RLS + B4b real Auth)
 
 ```
 Review feat/supabase-auth. This is HIGH risk — auth changes are where IDOR vulnerabilities hide. Be thorough and slow.
@@ -189,7 +195,7 @@ UI check:
 Use the standard review output format. If you find an IDOR or auth-bypass, mark the verdict 🛑 and DO NOT downgrade.
 ```
 
-### Review B5 — pgvector semantic search
+### Review B5 — pgvector semantic search — ✅ shipped (migration 0003)
 
 ```
 Review feat/pgvector-search.
@@ -206,7 +212,7 @@ Check:
 Use the standard review output format. Flag if the chosen embedding dimension doesn't match the column dimension — that's a runtime crash waiting to happen.
 ```
 
-### Review B6 — Goose orchestrator integration
+### Review B6 — Goose orchestrator integration — ⏸ deferred (still v0.2)
 
 ```
 Review feat/goose-orchestrator.
@@ -288,6 +294,57 @@ Check:
 
 Use the standard review output format.
 ```
+
+---
+
+## Phase D — Strategic Revenue Engine reviews
+
+The Revenue Engine sub-PRs (CH-1/2/3, SO-1/2/3a/3b, SD-1/2/3, RE-1/2/3/3a) all followed the same review pattern: paste the full diff inline in a fenced block, give Codex the context (which sub-PR, what spec section, what tightener-categories to look extra hard for), and ask for a numbered tightener list with severity tags (blocker / important / nit). The SD-3 PR #57 first-round review is a representative example.
+
+### Review D-template — sub-PR review prompt
+
+```
+Plan-only code review request. Do NOT propose patches; do NOT recommend implementations. Surface ONLY tighteners — concrete issues a reviewer should fix BEFORE merge — numbered, severity-tagged (blocker / important / nit), each with a short reason and the file:line it applies to. If the diff is clean, say so explicitly.
+
+Context: <sub-PR id and one-sentence what-it-does>. <Relevant prior-Order context — what's already live underneath this sub-PR.>
+
+Things to look extra carefully at (vary per sub-PR; pick 4-6):
+1. <Atomic invariant the sub-PR depends on, e.g. "the unique-partial-index on status='approved'">
+2. <Authorization split — what's admin-only vs reviewer-only vs both>
+3. <Audit log coverage — every attempt should write one row, or define the exclusion>
+4. <Input validation — regex / cap / shape gates>
+5. <Concurrency / race conditions — what serializes>
+6. <Anything else you'd catch in a serious pre-merge review>
+
+Diff:
+
+```diff
+<inline full diff here, no file paths or links>
+```
+
+End of diff. Return only your numbered tightener list (or "no tighteners — clean").
+```
+
+### Review D-followup — verification pass
+
+After the first review, the build agent addresses tighteners and pushes a follow-up commit on the same branch. Send Codex a second-pass prompt to confirm closure:
+
+```
+Plan-only verification pass. The previous review surfaced N tighteners on this PR (<sub-PR id>). Below is the follow-up commit that addresses them. Confirm each tightener is properly addressed (or call out anything still open). Do NOT propose patches; do NOT recommend implementations. Numbered, severity-tagged response only. If everything is addressed, say "all N clean".
+
+Original tighteners:
+1. <repeat the list>
+
+Follow-up commit:
+
+```diff
+<inline follow-up diff here>
+```
+
+End of follow-up diff. Verify each of the N tighteners is properly addressed and report.
+```
+
+This two-round pattern (review → tighten → verify) is the standing flow for any sub-PR that touches schema, route logic, agent prompts, security, or hash chains. Copy/cosmetic UI changes can skip the loop.
 
 ---
 
