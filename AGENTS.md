@@ -4,12 +4,12 @@ This project is designed to be picked up by both human engineers and AI coding a
 
 ## Architecture in 30 seconds
 
-- **Frontend**: Next.js 15 App Router + Tailwind v3 (stadium-dark theme — Inter + Bebas Neue, navy/cyan/gold palette in `tailwind.config.ts`). Single component `src/components/DeepIntelApp.tsx` is the whole UI.
-- **API**: Next.js route handlers under `src/app/api/`. Five endpoints: briefing, feed, search, feedback, cron.
-- **Data**: Supabase Postgres. Schema + 4 seeded personas in `supabase/migrations/0001_init.sql`.
-- **AI**: Anthropic Claude Sonnet 4.6 via `@anthropic-ai/sdk` ^0.92. Wrapped in `src/lib/claude.ts` with a deliberately long (>2048 token) cacheable system prompt.
-- **Sources**: `src/lib/sources/` — one file per source agent. v0.1 has **four**: Google News RSS, SEC EDGAR, Federal Register, Reddit RSS.
-- **Scheduling**: Vercel Cron. See `vercel.json`. Every 4 hours (`0 */4 * * *`) hit to `/api/cron/refresh-sources`. Route returns NDJSON streaming with a 10-second heartbeat (Vercel edge timeout workaround).
+- **Frontend**: Next.js 15 App Router + Tailwind v3 (stadium-dark theme — Inter + Bebas Neue, navy/cyan/gold palette in `tailwind.config.ts`). Main components: `DeepIntelApp.tsx` (briefings/feed UI), `RevenueEngine.tsx` (Revenue Engine tab), `StrategyAdmin.tsx` + tab children (admin Strategy.md surface).
+- **API**: Next.js route handlers under `src/app/api/`. ~30 endpoints across auth, briefing, feed, search, feedback, items, deals, admin, revenue-engine (prospects/implementation/outreach/approval/comms-history/oversight-flags + flag resolution), strategy-admin (draft + versions list/detail/approve), and two crons.
+- **Data**: Supabase Postgres. 16 migrations layered from `0001_init.sql` (base schema + 4 seeded personas) through `0016_approve_strategy_version.sql` (SD-3 atomic approval RPC). Run all of them, in order, in any fresh project.
+- **AI**: Anthropic Claude Sonnet 4.6 via `@anthropic-ai/sdk` ^0.92. Wrapped in `src/lib/claude.ts` with a deliberately long (>2048 token) cacheable system prompt. Five LLM call types: Implementation generator, Outreach generator, Strategy Oversight Agent (Pass 1 + Pass 2), Strategy Dev Agent, and the legacy item Reasoner.
+- **Sources**: `src/lib/sources/` — one file per source agent. v0.1 has **seven**: Google News RSS, SEC EDGAR, Federal Register, Reddit, PR Newswire, HackerNews, Sports Tech Investments.
+- **Scheduling**: Vercel Cron. See `vercel.json`. Source refresh every 4 hours (`0 */4 * * *`) to `/api/cron/refresh-sources`; deal-maintenance daily at 09:00 UTC to `/api/cron/deals-maintenance`. The refresh route returns NDJSON streaming with a 10-second heartbeat (Vercel edge timeout workaround).
 
 ## How to add a new source agent
 
@@ -60,7 +60,7 @@ Goose will translate that to SQL against the `items` table and return results. T
 4. Claude returns JSON: `{ ai_summary, ai_actions, severity, source_category, persona_relevance, tags }`. Note: **`ai_actions` is `Partial<Record<PersonaId, string>>`** — a per-persona action map, not a single string. Each item carries different recommended actions for different personas on the same data.
 5. **Bulk upsert** into `items` with `onConflict: "external_id", ignoreDuplicates: true`. Defense-in-depth against race conditions between concurrent cron runs (the chunked dedup pre-check already filters most duplicates, but a race could slip one through).
 
-The full 6-agent pipeline (Planner → Retriever → Reasoner → Reflector → Finalizer → Evaluator) is deliberately deferred to v0.2. v0.1 collapses everything into a single Claude pass to keep the prototype tight.
+The legacy item Reasoner stays a one-pass design. The Strategic Revenue Engine (which shipped after this file was first written) is the multi-agent pipeline now: Implementation generator → Strategy Oversight Pass 1 → Outreach generator → Strategy Oversight Pass 2 → Reviewer (Acknowledge / Escalate / Regenerate) → approval to `comms_history`. Plus the Strategy Dev Agent on the admin side that turns Strategy.md into a versioned, Reviewer-approved artifact.
 
 ### Why the system prompt is so long
 
@@ -68,16 +68,18 @@ The system prompt in `src/lib/claude.ts` is intentionally >2048 tokens — Sonne
 
 ## v0.2 roadmap
 
-In rough order (Reddit already shipped in v0.1; Slack alerts deferred until SportsBiz workspace access):
+Items already shipped in v0.1 (since this file was first written): Reddit + PR Newswire + HackerNews source agents; real Supabase Auth (B4b); RLS hardening across every table (B4a); owner-correction feedback loop (PR-7); pgvector for semantic search on `ai_summary` (migration 0003); Strategic Revenue Engine Orders 1–3.
 
-1. **Real-time alerts** — webhook to Slack / mobile push when severity = critical. **Deferred** until Sam has a SportsBiz Slack workspace to wire to.
-2. **Auth** — Supabase Auth so each user only sees their persona; team feed visible to all authed users.
-3. **Reflector** — separate hallucination + dedup pass. Currently inline; should be its own agent.
-4. **Evaluator** — wire the feedback loop. Use `feedback` table → update `profiles.source_weights` weekly.
-5. **More sources** — PR Newswire RSS, GDELT, HackerNews. Each its own PR, source-agent pattern from §"How to add a new source agent" above.
-6. **Internal Signals agent** — hooks into AssetROI database for sponsor dwell-time anomaly detection. Strategic moat — needs SportsBiz infra access first.
-7. **Goose orchestration** — replace the Vercel cron with a Goose recipe that runs the same pipeline but exposes `/run-deepintel-refresh` as a recipe URL.
-8. **Semantic search** — pgvector on `ai_summary` for the Ask tab.
+Remaining v0.2 work, in rough order:
+
+1. **Real email send** — Gmail API integration. Currently Send writes to `comms_history` + `audit_log` but does not actually email. After Send, an outbound queue + delivery + bounce/reply ingestion + feedback loop into Comms History.
+2. **Response / outcome tracking** — wire reply rates and meeting-set rates back into Comms History so the Outreach generator can learn from what worked.
+3. **HubSpot CRM integration** — `crm_links` table designed, sync route designed; blocked on workspace access.
+4. **Investor-side replication** — mirror pipeline against an investor signal stream. Reg D 506(b)/506(c) gating on the Outreach generator's task block.
+5. **Real-time alerts** — webhook to Slack / mobile push when severity = critical. Deferred until Sam has a SportsBiz Slack workspace to wire to.
+6. **Auto-suggested Strategy edits from Oversight flag patterns** — when the same capability gap fires repeatedly across drafts, pre-populate the Strategy admin form with the corresponding input change. Today the Ops Team Member writes inputs from scratch each time.
+7. **Internal Signals agent** — hooks into AssetROI database for sponsor dwell-time anomaly detection. Strategic moat — needs SportsBiz infra access first.
+8. **Goose orchestration** — replace the Vercel cron with a Goose recipe that runs the same pipeline but exposes `/run-deepintel-refresh` as a recipe URL.
 
 ## Conventions
 
@@ -102,12 +104,20 @@ In rough order (Reddit already shipped in v0.1; Slack alerts deferred until Spor
 - `README.md` — quickstart
 - `SETUP.md` — verbose setup
 - `package.json` — deps + scripts
-- `vercel.json` — cron config
-- `supabase/migrations/0001_init.sql` — schema
+- `vercel.json` — cron config (2 crons)
+- `supabase/migrations/` — 16 migrations, run in order from `0001_init.sql` through `0016_approve_strategy_version.sql`
+- `Strategic_Revenue_Engine/` — the full doc set for the Revenue Engine (Plan, Whats_Live, Demo_Walkthrough, Architecture_Flow, Overview_for_Steve_v2, Deferred_Items, Spec_Order_1/2/3)
 - `src/types/index.ts` — shared types
 - `src/lib/supabase.ts` — DB clients
-- `src/lib/claude.ts` — Reasoner LLM wrapper
-- `src/lib/sources/*.ts` — source agents
-- `src/lib/reasoner.ts` — the score-and-store pipeline
-- `src/app/page.tsx` + `src/components/DeepIntelApp.tsx` — UI
-- `src/app/api/**/route.ts` — API endpoints
+- `src/lib/auth.ts` — Supabase Auth helpers
+- `src/middleware.ts` — auth gate for non-public routes
+- `src/lib/claude.ts` — LLM wrapper + cached system prompt
+- `src/lib/sources/*.ts` — 7 source agents
+- `src/lib/reasoner.ts` — the legacy item score-and-store pipeline
+- `src/lib/strategy-*.ts` — Strategy Dev Agent + versions store + roles + DB-first reader
+- `src/lib/comms-history-store.ts` — CH-1 reader
+- `src/lib/oversight-*.ts` — Strategy Oversight Agent + flag store + regenerate
+- `src/app/page.tsx` + `src/components/DeepIntelApp.tsx` — briefings/feed UI
+- `src/components/RevenueEngine.tsx` — Revenue Engine tab
+- `src/app/strategy-admin/page.tsx` + `src/components/StrategyAdmin*.tsx` — admin Strategy.md surface
+- `src/app/api/**/route.ts` — API endpoints (30 route files)

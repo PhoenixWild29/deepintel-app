@@ -1,17 +1,18 @@
 # DeepIntel
 
-Personalized intelligence agents for SportsBiz. Pulls from public data feeds, synthesizes with Claude, delivers per-person morning briefings + a shared team feed.
+Personalized intelligence agents for SportsBiz. Pulls from public data feeds, synthesizes with Claude, delivers per-person morning briefings + a shared team feed + a full Strategic Revenue Engine for client + investor outreach.
 
-> **v0.1 — alpha.** Free data sources only. Built to prove the architecture, not the production scale.
+> **v0.1 — live.** Free data sources only. All three Orders of the Strategic Revenue Engine shipped (Comms History, Strategy Oversight, Strategy Dev). Real email send + investor-side replication are v0.2.
 
 ## What it is
 
-DeepIntel is a working prototype of the per-person intelligence platform defined in `DeepIntel_Definition.docx` and `DeepIntel_Live_Spec.docx`. It runs four cooperating layers:
+DeepIntel is the live per-person intelligence platform defined in `DeepIntel_Definition.docx` and `DeepIntel_Live_Spec.docx`, with the Strategic Revenue Engine extension on top. The app runs five cooperating layers:
 
-1. **Source agents** — Node modules that fetch from public feeds (Google News RSS, SEC EDGAR, Federal Register, Reddit, PR Newswire RSS) and normalize to a common shape.
+1. **Source agents** — Seven Node modules that fetch from public feeds (Google News RSS, SEC EDGAR, Federal Register, Reddit, PR Newswire, HackerNews, Sports Tech Investments) and normalize to a common shape.
 2. **Reasoner** — Claude-powered pass that scores severity, generates a recommended action, deduplicates, and tags items per persona.
-3. **Storage** — Supabase Postgres for items, profiles, briefings, feedback.
-4. **UI** — Next.js app that renders per-persona briefings, the team feed, alerts, and natural-language search. Lifted from the HTML prototype with no UX changes.
+3. **Storage** — Supabase Postgres for items, profiles, briefings, feedback, deal lifecycle, comms history, oversight flags, regenerated artifacts, and versioned Strategy.md.
+4. **Revenue Engine** — Per-prospect Implementation.md → Outreach.mds generator with capability grounding, separate-LLM oversight pass, High-flag approval gate, Reviewer Acknowledge / Escalate / Regenerate, and a Strategy.md admin surface with version history + Reviewer approval + diff view.
+5. **UI** — Next.js app that renders per-persona briefings, the team feed, natural-language search, the Revenue Engine page, and the Strategy admin page.
 
 ## Quick setup (15 minutes end-to-end)
 
@@ -22,7 +23,7 @@ DeepIntel is a working prototype of the per-person intelligence platform defined
    ```
 2. **Provision Supabase** (free tier is fine)
    - Create a new project at supabase.com.
-   - In the SQL editor, run `supabase/migrations/0001_init.sql`.
+   - In the SQL editor, run every migration in `supabase/migrations/` in order from `0001_init.sql` through `0016_approve_strategy_version.sql`. The app will not function with only `0001` — Revenue Engine, Strategy versioning, Deal Ops, RLS, and oversight all require the later migrations.
    - Copy your project URL + anon key + service_role key into `.env.local` (see `.env.example`).
 3. **Get an Anthropic API key**
    - console.anthropic.com → API Keys → create.
@@ -48,24 +49,31 @@ See `SETUP.md` for the verbose walkthrough.
 
 ## What's wired in v0.1
 
-- ✅ Multi-persona UI (Steve / Dave / Sarah / Jason) — lifted from the HTML prototype
-- ✅ Three live source agents (Google News, SEC EDGAR, Federal Register) — all free
+- ✅ Multi-persona UI (Steve / Dave / Sarah / Jason) backed by real Supabase Auth
+- ✅ Seven live source agents (Google News, SEC EDGAR, Federal Register, Reddit, PR Newswire, HackerNews, Sports Tech Investments) — all free
 - ✅ Claude-powered reasoner: severity, action, persona-relevance scoring
-- ✅ Every-4-hour Vercel Cron that refreshes feeds (with NDJSON streaming + dedup + prompt caching)
-- ✅ Supabase storage for items + briefings + profiles
+- ✅ Two Vercel Crons: source refresh every 4 hours, deal-maintenance daily at 09:00 UTC
+- ✅ Supabase storage for items + briefings + profiles + accounts + deals + comms history + oversight flags + regenerated artifacts + strategy versions
 - ✅ Personalized "My Briefing" per persona, shared "Team Feed", "Ask" search
+- ✅ Deal Ops: deal lifecycle, maintenance dashboard, owner-override loop
+- ✅ **Strategic Revenue Engine — all three Orders live:**
+  - Per-prospect Implementation.md + Outreach.mds generation with capability grounding
+  - Comms History layer (every approved Outreach persisted + fed back into future generations)
+  - Strategy Oversight Agent (separate-LLM review of every generation, High-flag approval block, Acknowledge / Escalate / Regenerate with archive)
+  - Strategy Dev Agent + `/strategy-admin` admin surface (versioned Reviewer-approved Strategy.md with version history + diff view)
 
 ## What's coming in v0.2
 
-- 4 more source agents (Reddit sentiment, PR Newswire, GDELT global news, Hacker News for tech moves)
+- Real email send via Gmail API (currently Send writes to `comms_history` + `audit_log` but does not actually email)
+- Response / outcome tracking that feeds reply rates and meeting-set rates back into Comms History
+- HubSpot CRM integration (blocked on workspace access)
+- Investor-side replication of the engine (different ICP, different signals, Reg D-compliant outreach)
 - Real-time alerts via webhook → Slack DM
-- Profile editor UI
-- Feedback loop wired (thumbs up/down → Evaluator agent → profile update)
 - Goose orchestrator integration (replaces the custom cron with Goose recipes)
 
 ## Architecture (one paragraph)
 
-A Vercel Cron triggers `/api/cron/refresh-sources` every hour. That route invokes each source agent in parallel; agents fetch their feed, parse to a normalized item shape, and pass items to the Reasoner. The Reasoner sends each item to Claude with a structured prompt that returns severity, recommended action, persona-relevance, and tags. Items are written to Supabase. The Next.js UI fetches per-persona briefings via `/api/briefing/:userId/today` and the team feed via `/api/feed`. Auth is currently disabled for v0.1 — anyone with the URL can switch personas. Lock down with Supabase Auth before sharing publicly.
+A Vercel Cron triggers `/api/cron/refresh-sources` every 4 hours; a second daily cron at 09:00 UTC runs `/api/cron/deals-maintenance`. The refresh route invokes seven source agents in parallel; each agent fetches its feed, parses to a normalized item shape, and passes items to the Reasoner. The Reasoner sends each item to Claude with a structured prompt that returns severity, recommended action, persona-relevance, and tags. Items are written to Supabase. On top of that base layer sits the Strategic Revenue Engine: an admin picks a prospect, the engine generates Implementation.md + Outreach.mds drafts grounded in the currently-approved Strategy.md, a separate Strategy Oversight Agent grades the output, a Reviewer resolves any flags, and the approved Outreach is persisted to `comms_history`. The canonical Strategy.md itself is now versioned in `strategy_versions` — admins edit seven structured capability inputs, the Strategy Dev Agent synthesizes a draft, a Reviewer (Steve / Dave) approves via an atomic Postgres transaction. Auth is real Supabase Auth with per-route role gates.
 
 ## Running Goose alongside this app
 

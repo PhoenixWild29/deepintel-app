@@ -13,38 +13,43 @@ ASCII reference diagrams for the Revenue Engine layers as deployed. For an inter
 ## 1. The high-level layer stack
 
 ```
-+-------------------------------------------------------------+
-|                       REVENUE ENGINE TAB                     |
-|                  (src/components/RevenueEngine.tsx)          |
-+-------------------------------------------------------------+
-                              |
-              +---------------+----------------+
-              |                                |
-              v                                v
-+----------------------+         +-----------------------------+
-|  GENERATIVE LAYER    |         |  DETECTIVE LAYER            |
-|  (preventive guard)  |         |  (review-time guard)        |
-|                      |         |                             |
-|  - Implementation    |         |  - Strategy Oversight Agent |
-|    generator         |  ---->  |    (separate LLM call)      |
-|  - Outreach          |  flags  |  - Reviewer surface         |
-|    generator         |         |  - Acknowledge / Escalate   |
-|                      |         |  - Regenerate + archive     |
-+----------------------+         +-----------------------------+
-              |                                |
-              | approved drafts                | resolved flags +
-              | (verbatim)                     | regenerate audits
-              v                                v
-+-------------------------------------------------------------+
-|                       PERSISTENCE LAYER                      |
-|                                                              |
-|  comms_history    | substantive content store (CH-1)         |
-|  oversight_flags  | flag store (SO-1)                        |
-|  regenerated_     | archive store (SO-3b)                    |
-|    artifacts      |                                          |
-|  audit_log        | metadata-only forensic chain             |
-+-------------------------------------------------------------+
++-----------------------------+             +-----------------------------+
+|     REVENUE ENGINE TAB      |             |     STRATEGY ADMIN PAGE     |
+| (src/components/            |             | (src/app/strategy-admin/    |
+|  RevenueEngine.tsx)         |             |  page.tsx + StrategyAdmin*) |
+|                             |             |                             |
+|  Per-prospect Implementation|             |  Edit inputs | History |    |
+|  + Outreach generation      |             |  Diff view                  |
++--------------+--------------+             +--------------+--------------+
+               |                                           |
+               v                                           v
++----------------------+    +-----------------------------++-----------------------+
+|  GENERATIVE LAYER    |    |  DETECTIVE LAYER            ||  STRATEGY DEV LAYER  |
+|  (preventive guard)  |    |  (review-time guard)        ||  (source-of-truth)   |
+|                      |    |                             ||                      |
+|  - Implementation    |    |  - Strategy Oversight Agent ||  - Strategy Dev Agent|
+|    generator         |--->|    (separate LLM call)      ||    (SD-1/2/3)        |
+|  - Outreach          |flag|  - Reviewer surface         ||  - Reviewer approve  |
+|    generator         |    |  - Acknowledge / Escalate   ||    (atomic RPC,      |
+|                      |    |  - Regenerate + archive     ||    archives prior)   |
++----------+-----------+    +--------------+--------------++-----------+----------+
+           |                               |                           |
+           | approved drafts (verbatim)    | resolved flags +          | new canonical
+           |                               | regenerate audits         | Strategy.md
+           v                               v                           v
++--------------------------------------------------------------------------------+
+|                              PERSISTENCE LAYER                                 |
+|                                                                                |
+|  comms_history       | substantive content store (CH-1)                        |
+|  oversight_flags     | flag store (SO-1)                                       |
+|  regenerated_        | archive store (SO-3b)                                   |
+|    artifacts         |                                                         |
+|  strategy_versions   | versioned/Reviewer-approved Strategy.md history (SD-1)  |
+|  audit_log           | metadata-only forensic chain                            |
++--------------------------------------------------------------------------------+
 ```
+
+Downstream generators (Implementation + Outreach + the two Oversight passes) always read the currently-approved row from `strategy_versions` via `getStrategyMarkdown()` — the static Plan extract is the v0.1 seed but no longer the canonical source.
 
 ---
 
@@ -429,4 +434,4 @@ Every "verbatim" prompt is locked to a specific spec section with an explicit /*
 
 ---
 
-*Generated May 8, 2026 — main `8db3e8b`. ASCII-only; if a visual diagram is needed for a deck, this doc is the source of truth for what to render.*
+*Generated May 13, 2026 — main `81184fe`. ASCII-only; if a visual diagram is needed for a deck, this doc is the source of truth for what to render.*
