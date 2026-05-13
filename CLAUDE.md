@@ -24,32 +24,65 @@ GitHub: `https://github.com/PhoenixWild29/deepintel-app`
 ```
 src/
 ├── app/
-│   ├── api/                          ← all backend routes
+│   ├── api/                          ← all backend routes (30 route.ts files as of 0016)
+│   │   ├── auth/{login,logout}/route.ts
 │   │   ├── briefing/[userId]/route.ts
 │   │   ├── feed/route.ts
 │   │   ├── search/route.ts
 │   │   ├── feedback/route.ts
-│   │   └── cron/refresh-sources/route.ts
+│   │   ├── items/[id]/sales-context/route.ts
+│   │   ├── deals/                    ← deal lifecycle + maintenance (PR-5/6)
+│   │   ├── admin/                    ← service-role admin endpoints
+│   │   ├── revenue-engine/           ← prospects, implementation, outreach,
+│   │   │                                approval, comms-history, oversight-flags
+│   │   ├── strategy-admin/           ← Strategy Dev surface (SD-1/2/3):
+│   │   │   ├── draft/route.ts        ← admin submits a draft via the agent
+│   │   │   └── versions/             ← list, [id] detail, [id]/approve
+│   │   └── cron/                     ← refresh-sources + deals-maintenance
+│   ├── strategy-admin/page.tsx       ← admin Strategy.md page (3 tabs)
+│   ├── login/page.tsx                ← Supabase Auth login form
 │   ├── layout.tsx
 │   ├── page.tsx                      ← thin shim that renders DeepIntelApp
 │   └── globals.css
 ├── components/
-│   └── DeepIntelApp.tsx              ← the entire UI
+│   ├── DeepIntelApp.tsx              ← the briefings/feed UI
+│   ├── RevenueEngine.tsx             ← Revenue Engine tab + child panels
+│   ├── StrategyAdmin.tsx             ← admin shell with three tabs
+│   ├── StrategyAdminHistoryTab.tsx   ← version list + Reviewer approve modal
+│   └── StrategyAdminDiffTab.tsx      ← side-by-side diff
 ├── lib/
 │   ├── supabase.ts                   ← anon + service-role clients
-│   ├── claude.ts                     ← Reasoner (LLM wrapper) + system prompt
+│   ├── auth.ts                       ← Supabase Auth helpers (real auth, not demo)
+│   ├── claude.ts                     ← LLM wrapper + cached system prompt
 │   ├── reasoner.ts                   ← score-and-store pipeline
-│   └── sources/
+│   ├── strategy-md.ts                ← DB-first canonical Strategy.md reader
+│   ├── strategy-versions-store.ts    ← SD-2/3 read/write helpers + approval RPC
+│   ├── strategy-dev-agent.ts         ← Strategy Dev Agent (§3 verbatim prompt)
+│   ├── strategy-roles.ts             ← admin / reviewer persona config
+│   ├── comms-history-store.ts        ← CH-1 reader
+│   ├── oversight-*.ts                ← Strategy Oversight Agent + flag store
+│   └── sources/                      ← 7 source agents
 │       ├── google-news.ts
 │       ├── sec-edgar.ts
 │       ├── federal-register.ts
 │       ├── reddit.ts
+│       ├── pr-newswire.ts
+│       ├── hackernews.ts
+│       ├── sports-tech-investments.ts
 │       └── index.ts                  ← register new sources here
+├── middleware.ts                     ← auth gate (B4b) for non-public routes
 ├── types/
 │   └── index.ts                      ← shared types
 supabase/
-└── migrations/
-    └── 0001_init.sql                 ← schema + 4 seeded personas
+└── migrations/                       ← 16 migrations, run all of them in order:
+    ├── 0001_init.sql                 ← base schema + 4 seeded personas
+    ├── 0002 → 0011                   ← per-persona actions, pgvector, brief,
+    │                                    sales/deal-ops, RLS, owner overrides
+    ├── 0012_comms_history.sql        ← CH-1
+    ├── 0013_oversight_flags.sql      ← SO-1
+    ├── 0014_regenerated_artifacts.sql ← SO-3b
+    ├── 0015_strategy_versions.sql    ← SD-1 versioned Strategy.md
+    └── 0016_approve_strategy_version.sql ← SD-3 atomic approval RPC + list RPC
 ```
 
 ## Hard rules

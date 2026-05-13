@@ -22,7 +22,7 @@ npm install
 2. Pick a name (`deepintel`), region, and database password. Save the password.
 3. Wait ~2 minutes for the project to provision.
 4. In the project dashboard, go to **SQL Editor → New Query**.
-5. Open `supabase/migrations/0001_init.sql` from this repo, copy the entire contents into the SQL editor, and click **Run**. This creates the schema (items, profiles, briefings, feedback, audit_log).
+5. Run every migration in `supabase/migrations/` in order, from `0001_init.sql` through `0016_approve_strategy_version.sql`. Open each file, copy the contents into a new SQL query, and run. The migrations layer the base schema (items, profiles, briefings, feedback, audit_log) then add the per-persona action map, pgvector, morning brief, sales/deal-ops schema, RLS hardening, owner-override loop, Comms History, Oversight Flags, Regenerated Artifacts archive, and the versioned Strategy.md table + approval RPC. The app will not function with only `0001` — every layer above the briefing feed depends on later migrations.
 6. Go to **Settings → API**. Copy:
    - Project URL (looks like `https://xxx.supabase.co`)
    - `anon` public key
@@ -73,6 +73,7 @@ This:
 - Pulls Google News RSS for ~20 SportsBiz-relevant queries (Wells Fargo + sponsorship, etc.)
 - Pulls SEC EDGAR for the 6 anchor sponsors' recent filings
 - Pulls Federal Register for FTC/sports-betting/NIL regulatory news
+- Pulls Reddit, PR Newswire, HackerNews, and the Sports Tech Investments tracker
 - Sends each item to Claude for scoring
 - Writes everything to Supabase
 
@@ -106,7 +107,7 @@ Then in Vercel:
 2. **Environment Variables**: paste in everything from `.env.local`.
 3. Deploy.
 
-The hourly cron in `vercel.json` activates automatically once deployed.
+The two crons in `vercel.json` activate automatically once deployed: source refresh every 4 hours (`0 */4 * * *`), deal-maintenance daily at 09:00 UTC (`0 9 * * *`).
 
 ## Step 8 — Custom domain (optional)
 
@@ -114,7 +115,7 @@ In Vercel project → **Domains** → Add → enter `deepintel.yourdomain.com` (
 
 ## Step 9 — Verify cron
 
-After deploy, in Vercel project → **Crons** tab. You should see `/api/cron/refresh-sources` scheduled hourly. Manually trigger once to seed prod:
+After deploy, in Vercel project → **Crons** tab. You should see two entries: `/api/cron/refresh-sources` scheduled every 4 hours and `/api/cron/deals-maintenance` scheduled daily at 09:00 UTC. Manually trigger the refresh once to seed prod:
 
 ```bash
 curl https://deepintel.yourdomain.com/api/cron/refresh-sources \
@@ -137,4 +138,4 @@ Spread the cron over more time. Edit `vercel.json` to run at minute 0, 15, 30, 4
 
 ## Next steps
 
-Once you've got it running, see the **What's coming in v0.2** section in `README.md`. The next priorities are: more source agents, real-time alerts, profile editor UI, and Goose integration.
+Once you've got it running, see the **What's coming in v0.2** section in `README.md`. The Strategic Revenue Engine (Orders 1–3) is already live in v0.1 — the v0.2 priorities are real email send via Gmail API, response / outcome tracking, HubSpot CRM integration, investor-side replication, real-time alerts, and Goose orchestration.
