@@ -45,6 +45,7 @@ import { embed } from "@/lib/embeddings";
 import { curateSearchResults, type CuratorInputItem } from "@/lib/curator";
 import {
   searchKnowledgeItems,
+  keywordSearchKnowledgeItems,
   getKnowledgeItemsByIds,
 } from "@/lib/knowledge-items-store";
 import {
@@ -194,18 +195,38 @@ export async function POST(req: NextRequest) {
   // -----------------------------------------------------------------
   if (mode === "knowledge_base") {
     let matches: KnowledgeItemMatch[] = [];
+    // Codex Order 4 #2 (round 2 still-open): when the OpenAI embedding
+    // call fails, fall back to a KEYWORD search over knowledge_items
+    // (NOT over items). Same verification gate (reviewed + canonical
+    // only), same supersede filter, same table. The KB chatbot
+    // remains usable in a degraded mode during an embedding outage
+    // without ever surfacing non-corpus results.
+    let retrievalMode: "semantic" | "keyword" = "semantic";
     if (!queryEmbedding) {
-      console.warn("[search/kb] embedding unavailable; returning empty KB response");
+      retrievalMode = "keyword";
+      console.warn("[search/kb] embedding unavailable; using KB keyword fallback");
+      try {
+        matches = await keywordSearchKnowledgeItems(query, 12);
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.error("[search/kb] keyword fallback error:", msg);
+      }
     } else {
       try {
         matches = await searchKnowledgeItems(queryEmbedding, 12);
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[search/kb] match_knowledge_items error:", msg);
-        // Codex Order 4 #2 fix: do NOT fall through to the items
-        // keyword fallback. Treat retrieval failure as "no corpus
-        // results" and return the empty-corpus KB response shape so
-        // the citation contract is preserved.
+        // Codex Order 4 #2: when the semantic RPC errors, also drop
+        // to the KB keyword fallback over knowledge_items rather
+        // than returning empty. Same verification gate as above.
+        retrievalMode = "keyword";
+        try {
+          matches = await keywordSearchKnowledgeItems(query, 12);
+        } catch (e2: unknown) {
+          const msg2 = e2 instanceof Error ? e2.message : String(e2);
+          console.error("[search/kb] keyword fallback after RPC error:", msg2);
+        }
       }
     }
 
@@ -220,7 +241,9 @@ export async function POST(req: NextRequest) {
       );
 
       // Curator audit (parallel to feed-mode behavior so analytics
-      // queries stay uniform across modes).
+      // queries stay uniform across modes). retrieval_mode lets the
+      // audit table distinguish semantic-path runs from KB keyword-
+      // fallback runs without parsing query_hash collisions.
       try {
         const { error: auditError } = await supa.from("audit_log").insert({
           agent_id: "ask_curator",
@@ -228,6 +251,7 @@ export async function POST(req: NextRequest) {
           args: {
             query_hash: queryHash,
             mode: "knowledge_base",
+            retrieval_mode: retrievalMode,
             input_item_ids: curatorInputs.map((c) => c.id),
             kept_item_ids: curator.curator?.kept.map((k) => k.item_id) ?? [],
             dropped_item_ids: curator.curator?.dropped.map((d) => d.item_id) ?? [],
@@ -350,6 +374,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         mode: "knowledge_base",
+        retrieval_mode: retrievalMode,
         items: matches,
         total: matches.length,
         curator: curator.curator,
@@ -367,6 +392,7 @@ export async function POST(req: NextRequest) {
     // below by returning a clean "no results" payload.
     return NextResponse.json({
       mode: "knowledge_base",
+      retrieval_mode: retrievalMode,
       items: [] as KnowledgeItemMatch[],
       total: 0,
       curator: null,

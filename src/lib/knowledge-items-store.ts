@@ -343,3 +343,50 @@ export async function searchKnowledgeItems(
   const rows = (data as unknown[] | null) ?? [];
   return rows.map((r) => r as KnowledgeItemMatch);
 }
+
+/**
+ * Codex Order 4 #2 (round 2 still-open): keyword fallback over the
+ * corpus when the OpenAI embedding call is unavailable. Preserves
+ * every retrieval invariant the semantic path enforces:
+ *   - same table (knowledge_items, NOT items)
+ *   - same verification gate (reviewed + canonical only,
+ *     never unverified)
+ *   - same supersede filter (superseded_by is null)
+ * Result rows are returned in the KnowledgeItemMatch shape with
+ * similarity null so downstream callers (curator + synthesis) can
+ * treat them identically. We do a single ILIKE pass over title +
+ * body_markdown rather than a two-stage tsvector setup; the corpus
+ * is small enough that simple substring matching is adequate as a
+ * degraded path, and there's no separate FTS index to drift.
+ */
+export async function keywordSearchKnowledgeItems(
+  query: string,
+  matchCount: number = 12,
+  supa: ServiceClient = getServiceClient()
+): Promise<KnowledgeItemMatch[]> {
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return [];
+  // Escape ILIKE wildcards so user-supplied % / _ don't behave like
+  // wildcards. Supabase's PostgREST .ilike() treats the value as a
+  // pattern so we need to escape the LIKE metacharacters that aren't
+  // our own % wrapper. \\ also needs escaping for completeness.
+  const escaped = trimmed.replace(/[\\%_]/g, (m) => `\\${m}`);
+  const pattern = `%${escaped}%`;
+  const { data, error } = await supa
+    .from("knowledge_items")
+    .select(
+      "id, source_kind, title, body_markdown, source_url, internal_doc_tag, author_persona_id, source_item_id, brand_account_id, property_account_id, verification_status, ingested_at"
+    )
+    .is("superseded_by", null)
+    .in("verification_status", ["reviewed", "canonical"])
+    .or(`title.ilike.${pattern},body_markdown.ilike.${pattern}`)
+    .order("ingested_at", { ascending: false })
+    .limit(matchCount);
+  if (error) {
+    throw new Error(`knowledge_items keyword search failed: ${error.message}`);
+  }
+  const rows = ((data as Omit<KnowledgeItemMatch, "similarity">[] | null) ?? []).map(
+    (r) => ({ ...r, similarity: 0 } as KnowledgeItemMatch)
+  );
+  return rows;
+}

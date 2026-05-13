@@ -146,15 +146,32 @@ export function extractCitedCorpusIds(markdown: string): string[] {
 // uncited prose past the fallback gate.
 const FALLBACK_REMAINDER_MAX_CHARS = 240;
 
-// Codex Order 4 #1: claim-level citation enforcement. Every factual
-// sentence in the answer must carry at least one [corpus_id:<id>]
-// tag. A "factual sentence" here is one whose body — after stripping
-// citation tags + markdown scaffolding — exceeds the word floor
-// below. Headers, list lead-ins, and short transitions are exempt.
-// The floor is a heuristic: the §3 prompt forbids any unsupported
-// claim, but pragmatically a 4-word "Examples include:" lead-in
-// before a cited bullet list isn't a fabrication risk.
-const FACTUAL_SENTENCE_MIN_WORDS = 8;
+// Codex Order 4 #7 (round 2 still-open): the §3 prompt's one
+// trailing sentence is specifically a suggestion of "what kind of
+// source would answer it (a press release, a definitions page, a
+// deal history)". The validator now requires the trailing sentence
+// to mention at least one source-kind vocabulary phrase. The
+// vocabulary covers the spec examples + the knowledge_items source
+// kinds + a few synonyms tolerable in natural language. Anything
+// else in the trailing sentence (e.g. an uncited factual aside) is
+// rejected.
+const FALLBACK_SOURCE_SUGGESTION_RE =
+  /(press\s+releas|definitions?\s+page|deal\s+histor|case\s+stud|internal\s+reference|terminolog|glossary|corpus|sponsorship\s+(?:vocab|definition))/i;
+
+// Codex Order 4 #1 (round 2 still-open): claim-level citation
+// enforcement. EVERY non-lead-in sentence in the answer must carry
+// at least one [corpus_id:<id>] tag. The prior word floor leaked
+// short factual assertions (e.g. "AOR means Agent of Record." —
+// 5 words, factual, uncited). The new rule: every sentence that
+// has any letter content after stripping citation tags must be
+// cited, with two narrow exceptions:
+//   - Sentences ending in ':' are list / quote lead-ins; the
+//     following bullet items carry citations, not the lead-in.
+//   - Sentences whose stripped content is empty (pure markdown
+//     scaffolding, citation-only "[corpus_id:x]" pseudo-sentences,
+//     etc.) are not claims and don't need their own citation.
+// Markdown headers and bullet markers are already removed upstream
+// in chunkIntoFactualSentences().
 
 interface ValidationOk {
   ok: true;
@@ -227,8 +244,23 @@ function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
   return chunks;
 }
 
-function countWords(s: string): number {
-  return s.replace(/\[corpus_id:[A-Za-z0-9_-]+\]/g, " ").trim().split(/\s+/).filter(Boolean).length;
+function strippedContent(s: string): string {
+  return s.replace(/\[corpus_id:[A-Za-z0-9_-]+\]/g, " ").trim();
+}
+
+function sentenceHasLetters(s: string): boolean {
+  // True when, after stripping citation tags, the sentence still
+  // contains alphabetic characters (i.e. carries claim content of
+  // its own, vs being a pure citation tag pseudo-sentence).
+  return /[a-zA-Z]/.test(strippedContent(s));
+}
+
+function isListLeadIn(s: string): boolean {
+  // "Examples include:", "The two ICPs are:" — these introduce a
+  // list / quote and the actual claims live in the following bullets
+  // (which the validator visits separately and requires to be cited).
+  const trimmed = strippedContent(s);
+  return trimmed.endsWith(":");
 }
 
 function sentenceHasCitation(text: string): boolean {
@@ -285,12 +317,28 @@ function validate(
     }
     // Count sentence terminators in the remainder. Allowing exactly
     // one sentence covers the §3-allowed "suggest in one sentence
-    // what kind of source would answer it".
+    // what kind of source would answer it". Zero sentences is also
+    // fine — the model may emit just the literal fallback phrase.
     const sentenceMatches = remainder.match(/[.!?]+(\s|$)/g) || [];
     if (sentenceMatches.length > 1) {
       return {
         ok: false,
         reason: `fallback remainder has ${sentenceMatches.length} sentences; at most one allowed`,
+      };
+    }
+    // Codex Order 4 #7 (round 2): if a trailing sentence exists, it
+    // must be a source-type suggestion per the §3 prompt — not an
+    // arbitrary uncited aside. The vocabulary check is permissive
+    // (matches "press release", "definitions page", "deal history",
+    // "case study", "internal reference", "terminology", "glossary",
+    // "corpus", or "sponsorship vocab/definition") but does reject
+    // a trailing sentence that has none of these markers, which is
+    // what blocks the leak path Codex flagged.
+    if (remainder.length > 0 && !FALLBACK_SOURCE_SUGGESTION_RE.test(remainder)) {
+      const snippet = remainder.slice(0, 120) + (remainder.length > 120 ? "…" : "");
+      return {
+        ok: false,
+        reason: `fallback trailing sentence is not a source-type suggestion: ${snippet}`,
       };
     }
     return { ok: true, citedIds: [] };
@@ -314,18 +362,24 @@ function validate(
     }
   }
 
-  // Codex Order 4 #1 — every factual sentence must carry a citation.
+  // Codex Order 4 #1 (round 2): every sentence that carries claim
+  // content must be cited. The prior word floor leaked short
+  // factual assertions; this implementation drops the floor and
+  // exempts only (a) pure-scaffolding pseudo-sentences and
+  // (b) list / quote lead-ins ending in ':'.
   const sentences = chunkIntoFactualSentences(trimmed);
   for (const s of sentences) {
-    const words = countWords(s.text);
-    if (words < FACTUAL_SENTENCE_MIN_WORDS) continue;
+    // Skip pure-scaffolding (citation-tag-only, punctuation-only).
+    if (!sentenceHasLetters(s.text)) continue;
+    // Skip lead-ins; the items they introduce are validated separately.
+    if (isListLeadIn(s.text)) continue;
     if (!sentenceHasCitation(s.text)) {
       // Truncate the sentence in the reason so audit_log args stay
       // sensible; the validation_reason is what the route stamps.
       const snippet = s.text.slice(0, 120) + (s.text.length > 120 ? "…" : "");
       return {
         ok: false,
-        reason: `uncited factual sentence (${words} words): ${snippet}`,
+        reason: `uncited factual sentence: ${snippet}`,
       };
     }
   }
