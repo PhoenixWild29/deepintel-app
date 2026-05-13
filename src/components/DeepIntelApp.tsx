@@ -884,9 +884,14 @@ interface DeepIntelAppProps {
   userId: string;
   userName: string;
   userRole: string;
+  // Server-resolved (in src/app/page.tsx) from isStrategyAdmin ||
+  // isStrategyReviewer. Client-side use is best-effort UX gating only
+  // — /strategy-admin re-enforces the same gate server-side, so a
+  // tampered client can't actually reach the admin surface.
+  canSeeStrategyAdmin: boolean;
 }
 
-export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAppProps) {
+export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin }: DeepIntelAppProps) {
   const [view, setView] = useState("briefing");
 
   const VIEWS = [
@@ -920,7 +925,19 @@ export default function DeepIntelApp({ userId, userName, userRole }: DeepIntelAp
               ))}
             </nav>
           </div>
-          <UserBadge userId={userId} userName={userName} userRole={userRole} />
+          <div className="flex items-center gap-3">
+            {canSeeStrategyAdmin && (
+              <a
+                href="/strategy-admin"
+                className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10 transition-colors"
+                title="Open the admin surface for the canonical Strategy.md (admin / reviewer roles)"
+              >
+                Strategy Admin
+                <span aria-hidden="true">→</span>
+              </a>
+            )}
+            <UserBadge userId={userId} userName={userName} userRole={userRole} />
+          </div>
         </div>
       </header>
 
