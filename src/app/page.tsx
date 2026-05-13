@@ -19,12 +19,18 @@ export default async function Page() {
   // of the client bundle. Client-side use is best-effort UX only —
   // /strategy-admin enforces the real gate again on its own request.
   const canSeeStrategyAdmin = isStrategyAdmin(persona) || isStrategyReviewer(persona);
+  // Knowledge Admin (Spec_Order_4 §4) shares the admin-role gate but
+  // not the reviewer gate. Same client-best-effort caveat: the
+  // /knowledge-admin page and /api/knowledge-admin/* routes
+  // re-enforce server-side.
+  const canSeeKnowledgeAdmin = isStrategyAdmin(persona);
   return (
     <DeepIntelApp
       userId={persona}
       userName={profile.name}
       userRole={profile.role}
       canSeeStrategyAdmin={canSeeStrategyAdmin}
+      canSeeKnowledgeAdmin={canSeeKnowledgeAdmin}
     />
   );
 }

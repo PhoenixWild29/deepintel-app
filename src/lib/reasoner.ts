@@ -8,6 +8,7 @@ import { computeBriefingForPersona, utcDateString } from "./briefing-compute";
 import { generateMorningBrief, type BriefInputItem } from "./morning-brief";
 import { resolveAccountsForItems } from "./account-resolver";
 import { recommendOwnersForItems } from "./owner-recommender";
+import { mirrorPrNewswireToCorpus } from "./knowledge-pr-newswire-mirror";
 import type { RawItem, PersonaId } from "@/types";
 
 const PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
@@ -166,6 +167,25 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
           `owners=${ownerStats.recommendations_written} ` +
           `errors=${linkStats.errors + ownerStats.errors}`
         );
+
+        // Order 4 Path A: mirror PR Newswire press releases into
+        // the knowledge_items corpus. Spec_Order_4 §2.2 frames PR
+        // Newswire items as inherently reference content. Failures
+        // here log a warning; the cron run still returns success.
+        try {
+          const mirror = await mirrorPrNewswireToCorpus(newIds, supa);
+          if (mirror.scanned > 0) {
+            console.log(
+              `[knowledge_mirror] scanned=${mirror.scanned} ` +
+              `inserted=${mirror.inserted} ` +
+              `skipped_existing=${mirror.skipped_existing} ` +
+              `errors=${mirror.errors}`
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[knowledge_mirror] threw:`, msg);
+        }
       }
     }
   } catch (e: unknown) {
