@@ -30,19 +30,17 @@ What is live in production today, as of May 13, 2026, verified against the codeb
 
 **Status: Live in production.** Spec: `Spec_Order_4_Knowledge_Base_Layer.md`. The `knowledge_items` table is live (migration 0017). PR Newswire mirror writes corpus rows alongside feed items. `/knowledge-admin` accepts direct markdown ingest. `/api/knowledge-admin/promote` promotes items to corpus. The synthesis agent (`src/lib/knowledge-base-agent.ts`) runs after the Ask Curator when the user is in Knowledge Base mode, with the locked synthesis system prompt enforcing strict citation discipline. The Ask DeepIntel tab now has a mode toggle between Search the feed and Ask the Knowledge Base. Verification status gating (`reviewed` and `canonical` only in production queries) and citation validation (every `[corpus_id:<id>]` must resolve) are wired.
 
-### Order 4.5: Knowledge Base LLM Verification Agent
+### Order 4.5: Knowledge Base LLM Verification Agent (live, shipped in PR #67)
 
-Status: queued behind Order 5, structurally derived from the PR #67 sentence-splitter review chain.
+**Status: Live in production**, shipped as part of PR #67 alongside the sentence-splitter calibration. Codex round-4 review of PR #67 ruled that residual abbreviation-merge leaks in the syntactic splitter (lowercase-neutral run-on and uppercase-title run-on) could not be deferred to a follow-up Order without violating the locked §3 "immediately followed" rule; the verification agent had to ship with the splitter fixes, not after.
 
-The Knowledge Base synthesis agent enforces per-sentence citation discipline through a regex-based sentence splitter plus a citation validator. The splitter has a documented residual limitation: when the model emits a run-on sentence with an abbreviation period sitting between two distinct factual claims (e.g. "The lead is Dr. Smith oversees revenue [corpus_id:x]" or "This is about etc. it also claims Y [corpus_id:x]"), no heuristic operating on the raw text can distinguish a legitimate mid-sentence abbreviation from a sentence-boundary abbreviation. Closing this fully requires semantic understanding, which lives at the LLM layer, not the regex layer.
+Spec: `Spec_Order_4_Knowledge_Base_Layer.md` §6 (locked verbatim verification system prompt) and §7 (verification pipeline wiring). Code: `src/lib/knowledge-base-verifier.ts` plus the integration in `src/lib/knowledge-base-agent.ts:synthesizeKnowledgeBaseAnswer`.
 
-Order 4.5 adds a second-pass LLM verification agent parallel to the Strategy Oversight Agent. After the synthesis pass produces a candidate answer, the verification agent takes the answer plus the kept corpus set, and emits a structured per-claim verdict: for each factual assertion in the answer, is it immediately followed by a resolvable `[corpus_id:<id>]` tag? Any uncited factual claim triggers the existing fallback path. The agent's system prompt is locked verbatim and lives in the spec the same way the Order 2 Oversight Agent's prompt does. Same posture: locked prompt, separate LLM call, structured output, no creative liberties.
+How it works: after the synthesis pass produces a candidate answer and the strict per-sentence citation validator passes, the verification agent takes the answer plus the kept corpus set's IDs and emits a structured verdict — `{"verdict": "ok"}` or `{"verdict": "uncited_claim", "uncited_claims": [...]}`. An `uncited_claim` verdict triggers the existing retry path with retry guidance that names the verifier's specific findings. If the retry still fails verification, the user sees the fallback string. The agent runs at temperature 0 for determinism, shares the cached SYSTEM_PROMPT with the synthesis agent so calls bill at cache-read rates after the first call of a deployment, and fails soft on infrastructure errors (timeout / parse error / provider error degrade to "trust the strict validator").
 
-Trade-off: doubles per-query KB latency and cost (one extra Claude call per Knowledge Base question), and introduces a calibration loop on the verification agent itself (it can have its own false positives and false negatives). Worth the cost because it is the structural close for the splitter residuals and matches the §3 "immediately followed" wording at the semantic layer rather than just the syntactic layer.
+The verifier's clause-level rule covers the splitter residuals semantically: abbreviation-merge leaks where "X Inc. The next year [x]" or "...by Dr. it shows X [x]" hide an uncited earlier clause behind a later citation are now caught at the LLM layer regardless of which way the splitter calibrated the period suppression.
 
-Empirical trigger for prioritization: if Cowork smoke or production audit surfaces a leak matching the documented row-3 or row-4 patterns (lowercase neutral continuation, uppercase title continuation), Order 4.5 jumps ahead of Order 5. Until then, Order 5 is the higher-leverage next deliverable.
-
-Depends on Order 4 (live). Independent of Order 5.
+Cost: one additional Claude call per Knowledge Base query in synthesis mode. Cache-read pricing after first call. The `verifier_status` field on the audit_log row makes the verifier's outcome (`ok` / `uncited_claim` / `timeout` / `parse_error` / `error` / `not_run`) visible to forensic analysis.
 
 ### Order 5: Brand and Property Entity Layer (next)
 
@@ -78,7 +76,7 @@ Adds the trade-publication and platform sources Steve, Dave, and Ryan named. Ini
     v
 [Live] Order 4: Knowledge Base Layer
     |
-    +---> Order 4.5: KB LLM Verification Agent (queued; promotion-on-trigger)
+    +---> [Live] Order 4.5: KB LLM Verification Agent (shipped in PR #67)
     |
     v
 [Next] Order 5: Brand and Property Entity Layer

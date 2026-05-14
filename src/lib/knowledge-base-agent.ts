@@ -31,7 +31,9 @@
 // the call (PII-safe query hash), so any drift surfaces in audit.
 
 import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
+import { verifyKnowledgeBaseAnswer } from "./knowledge-base-verifier";
 import type {
+  KbVerifierStatus,
   KnowledgeBaseAgentStatus,
   KnowledgeBaseCitation,
   KnowledgeBaseSynthesisResult,
@@ -274,17 +276,21 @@ type ValidationResult = ValidationOk | ValidationError;
 //
 //   TITLE_PREFIX (Mr., Dr., Prof., Ph., ...): suppress on UPPERCASE.
 //     The dominant legitimate pattern is "Mr. Smith" / "Dr. Jones"
-//     (row 4 in title form — the proper-noun continuation). Row 4
-//     leaks; row 3 (lowercase title) is rare enough in practice that
-//     we accept the split. The "...by Dr. it shows X" lowercase-
-//     continuation leak documented at Codex round-3 IS caught.
+//     (row 4 in title form — the proper-noun continuation). The
+//     row-4 uppercase-title-continuation leak is caught downstream
+//     by the Order 4.5 verifier. The "...by Dr. it shows X"
+//     lowercase-continuation leak is caught HERE at the syntactic
+//     layer (row 3 splits and the uncited prefix rejects).
 //
 //   NEUTRAL (Inc., Corp., etc., No., Jan., U.S., ...): suppress on
 //     LOWERCASE or DIGIT. The dominant legitimate pattern is
 //     "Inc. is widely used" / "No. 1" / "Jan. 15" (row 1 + numeric
-//     reference variants). Row 1 merges; row 3 (lowercase neutral)
-//     leaks; row 2 (uppercase neutral, e.g. "U.S. Treasury")
-//     false-splits.
+//     reference variants). The row-3 lowercase-neutral-continuation
+//     leak is caught downstream by the Order 4.5 verifier. Row 2
+//     uppercase-neutral ("U.S. Treasury") false-splits at this
+//     layer — the verifier does not undo false-splits, so this
+//     remains a known false-reject for proper-noun compound
+//     continuations.
 //
 // The remaining row-3 (neutral lowercase) and row-4 (title uppercase)
 // LEAKS are the cost of preserving legitimate sentence structures in
@@ -293,18 +299,20 @@ type ValidationResult = ValidationOk | ValidationError;
 //     "U.S. Treasury..." legitimate sentence rejects), OR
 //   - Semantic understanding (LLM-verification pass).
 //
-// v0.1 ships with the residuals documented and prompt-side discipline
-// pushing the model to avoid run-on patterns. Order 4.5 (LLM
-// verification agent parallel to the Strategy Oversight Agent) is
-// the structural close — same posture as the per-paragraph
-// relaxation rejected in round-3: when heuristics hit their limit,
-// add an LLM pass. See Build_Roadmap.md.
+// Order 4.5 (KB LLM verification agent, shipped in this PR per Codex
+// round-4 verdict) closes both residuals at the LLM layer. The
+// verifier runs downstream of this validator, takes the candidate
+// answer + the kept corpus IDs, and emits a per-claim verdict that
+// detects clause-level uncited claims the splitter cannot catch.
+// Spec §6 (verbatim verifier prompt) and Spec §7 (pipeline wiring)
+// document the structural close. See src/lib/knowledge-base-verifier.ts
+// for the implementation.
 //
-// Empirical note: across Cowork smoke runs to date, the observed
-// failure modes have all been on row-1/row-2 splitter bugs (the
-// decimal "$1.50" case that motivated PR #67 in the first place).
-// Row-3 and row-4 run-on leaks are theoretical — no smoke output
-// has matched the run-on shape Codex constructed.
+// This validator remains the primary syntactic gate — it catches the
+// row-1/row-2 splitter bugs (the decimal "$1.50" case that motivated
+// PR #67 in the first place) deterministically and cheaply, without
+// burning a Claude call. The verifier is the secondary semantic gate
+// that catches the row-3/row-4 run-on leaks the splitter cannot.
 //
 // Special notes:
 //   - "St." (Saint / Street) moved title→neutral (round-3 nit #5).
@@ -863,12 +871,32 @@ async function runSynthesisRoundTrip(
   };
 }
 
+// Per-pass verifier tele (zero when verifier didn't run).
+interface VerifierTele {
+  tokens_in: number;
+  tokens_out: number;
+  cache_read_tokens: number;
+  cache_create_tokens: number;
+}
+const ZERO_VERIFIER_TELE: VerifierTele = {
+  tokens_in: 0,
+  tokens_out: 0,
+  cache_read_tokens: 0,
+  cache_create_tokens: 0,
+};
+
+// "Soft-degrade" verifier statuses: infrastructure failures where we
+// trust the upstream strict validator and ship anyway.
+function isVerifierDegraded(s: KbVerifierStatus): boolean {
+  return s === "timeout" || s === "parse_error" || s === "error";
+}
+
 export async function synthesizeKnowledgeBaseAnswer(
   query: string,
   kept: KbCuratorKeptItem[]
 ): Promise<KbRunResult> {
   const t0 = Date.now();
-  const empty: Omit<KbRunResult, "status"> = {
+  const empty: Omit<KbRunResult, "status" | "verifier_status"> = {
     answer_markdown: null,
     citations: [],
     validation_reason: null,
@@ -881,102 +909,196 @@ export async function synthesizeKnowledgeBaseAnswer(
   };
 
   // Fail-soft per Spec §5: if retrieval returns zero kept items,
-  // the synthesis pass does not run.
+  // the synthesis pass does not run; the verifier doesn't run either.
   if (kept.length === 0) {
-    return { ...empty, status: "empty_corpus", duration_ms: Date.now() - t0 };
+    return {
+      ...empty,
+      status: "empty_corpus",
+      verifier_status: "not_run",
+      duration_ms: Date.now() - t0,
+    };
   }
 
   const keptIds = new Set(kept.map((k) => k.corpus_id));
   const userText = buildUserPrompt(query, kept);
 
-  // First pass — no retry guidance, default three-block system stack.
+  // ---- First synthesis pass + verifier ----
   const first = await runSynthesisRoundTrip(userText, keptIds, null);
+  let verifierFirstStatus: KbVerifierStatus = "not_run";
+  let verifierFirstTele: VerifierTele = ZERO_VERIFIER_TELE;
+  let firstUncitedClaims: string[] = [];
 
-  if (first.status === "ok") {
+  if (first.status === "ok" && first.answerMarkdown) {
+    const v = await verifyKnowledgeBaseAnswer(first.answerMarkdown, kept);
+    verifierFirstStatus = v.status;
+    verifierFirstTele = {
+      tokens_in: v.tokens_in,
+      tokens_out: v.tokens_out,
+      cache_read_tokens: v.cache_read_tokens,
+      cache_create_tokens: v.cache_create_tokens,
+    };
+    firstUncitedClaims = v.uncited_claims;
+  }
+
+  const firstTele = {
+    tokens_in: first.tokensIn + verifierFirstTele.tokens_in,
+    tokens_out: first.tokensOut + verifierFirstTele.tokens_out,
+    cache_read_tokens: first.cacheRead + verifierFirstTele.cache_read_tokens,
+    cache_create_tokens: first.cacheCreate + verifierFirstTele.cache_create_tokens,
+  };
+
+  // First-pass success: synthesis ok AND verifier ok (or verifier
+  // soft-degraded — strict validator was primary gate, fall-back is
+  // documented in Spec §7).
+  if (
+    first.status === "ok" &&
+    (verifierFirstStatus === "ok" || isVerifierDegraded(verifierFirstStatus))
+  ) {
+    if (verifierFirstStatus !== "ok") {
+      console.warn(
+        `[knowledge_base] verifier degraded on first pass (status=${verifierFirstStatus}); shipping based on strict validator gate`
+      );
+    }
     return {
       answer_markdown: first.answerMarkdown,
       citations: [] as KnowledgeBaseCitation[],
       validation_reason: null,
       cited_corpus_ids: first.citedIds,
-      tokens_in: first.tokensIn,
-      tokens_out: first.tokensOut,
-      cache_read_tokens: first.cacheRead,
-      cache_create_tokens: first.cacheCreate,
+      ...firstTele,
       status: "ok",
+      verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
-  // Retry path. ONLY a validation_error gets a second shot. Timeout,
-  // parse_error, and provider error are infrastructure failures —
-  // retrying immediately would burn tokens against a likely-still-
-  // broken pipe. Cowork smoke (round 1) confirmed validation_error
-  // is what happens in practice when the model misses citations on
-  // definitional openers, so the retry covers the realistic failure
-  // mode.
-  if (first.status !== "validation_error") {
+  // Determine whether a retry is justified. Two retryable conditions:
+  //   (a) synthesis returned validation_error from the strict validator
+  //   (b) synthesis was ok but verifier flagged uncited_claim
+  // Synthesis infrastructure failures (timeout, parse_error, error)
+  // are non-retryable — same posture as before this commit.
+  const retryTrigger: { reason: string; isFromVerifier: boolean } | null =
+    first.status === "validation_error"
+      ? {
+          reason: first.validationReason ?? "validator rejected output",
+          isFromVerifier: false,
+        }
+      : verifierFirstStatus === "uncited_claim"
+        ? {
+            reason:
+              firstUncitedClaims.length > 0
+                ? `verifier flagged uncited claims: ${firstUncitedClaims
+                    .map((c) => `"${c}"`)
+                    .join("; ")}`
+                : "verifier flagged uncited claims",
+            isFromVerifier: true,
+          }
+        : null;
+
+  if (!retryTrigger) {
     console.warn(
       `[knowledge_base] non-retryable status=${first.status} on first pass; returning fallback`
     );
     return {
       ...empty,
-      tokens_in: first.tokensIn,
-      tokens_out: first.tokensOut,
-      cache_read_tokens: first.cacheRead,
-      cache_create_tokens: first.cacheCreate,
+      ...firstTele,
       status: first.status,
       validation_reason: first.validationReason,
+      verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
   console.warn(
-    `[knowledge_base] validation_error on first pass (reason=${first.validationReason}); retrying once`
+    `[knowledge_base] first pass failed (${
+      retryTrigger.isFromVerifier ? "verifier" : "validator"
+    }: ${retryTrigger.reason}); retrying once`
   );
 
-  // The retry guidance names the specific failure so the model can
-  // act on it. The §3 + base task-scoping system blocks remain
-  // identical above this block so prompt caching still hits.
+  // Retry guidance — names which gate flagged the failure and what
+  // the canonical citation rule is. Cached SYSTEM_PROMPT + verbatim
+  // §3 + base task-scoping remain identical above this block so
+  // prompt caching still hits on retry.
   //
-  // Round 4: rewritten to align with strict per-sentence rule
-  // (Codex round-3 review re-affirmed the §3 "immediately
-  // followed" wording, so per-sentence is the canonical contract).
-  // Codex round-3 #7 [nit] also flagged the prior retry example's
-  // concrete dollar amounts as a priming risk — they could push
-  // the model toward unsupported numeric content if the kept set
-  // doesn't contain those numbers. New examples use abstract
-  // placeholders and never invent specific values.
-  const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation validator.
-Failure reason: ${first.validationReason}
+  // The clause-level wording covers the verifier's run-on detection
+  // (abbreviation-merge and comma-joined claim shapes Codex round-3
+  // identified) without contradicting the strict per-sentence
+  // validator.
+  const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation discipline ${
+    retryTrigger.isFromVerifier
+      ? "verifier (second-pass LLM check)"
+      : "validator (per-sentence syntactic check)"
+  }.
+Failure reason: ${retryTrigger.reason}
 
-The strict rule: every sentence that carries claim content must end with at least one [corpus_id:<id>] tag inline. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
+The strict rule: every factual claim — every sentence, and every independent factual clause within a sentence — must be immediately followed by at least one [corpus_id:<id>] tag from the kept set. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
 
-The most common failure shape we see: the model writes a definitional opener like "<TERM> stands for <DEFINITION>." or "<TERM> is the <CATEGORY> for <CONTEXT>." and DOES NOT attach a [corpus_id:<id>] tag because it treats the opener as a restatement of the user's question rather than a factual claim. The validator does not draw that distinction — the sentence asserts that the term means the definition, that is a factual claim, and it must be cited.
+Common failure shapes:
+  - Definitional opener uncited: "<TERM> stands for <DEFINITION>." — this is a factual claim about a vocabulary term and MUST carry a citation.
+  - Run-on hiding an earlier claim: "<CLAIM A>. <abbrev with period>. <CLAIM B [corpus_id:x]>." — an abbreviation period (Dr., Inc., etc., U.S., e.g.) can merge two distinct claims; the trailing citation does NOT cover the earlier claim. Each clause needs its own inline citation.
+  - Comma-joined claims: "<CLAIM A>, <CLAIM B [corpus_id:x]>" — same issue. Each independent factual clause needs its own inline citation, before the next clause begins.
 
 Re-output the answer now. This time:
-- Every sentence (including definitional openers, topic restatements, and summaries) must end with at least one [corpus_id:<id>] tag from the kept set above.
+- Every sentence AND every independent factual clause within a sentence must end with at least one [corpus_id:<id>] tag from the kept set above.
 - Use only IDs that appear in the kept set above. Do not invent IDs.
 - If a sentence is hard to ground in one corpus item, cite multiple with adjacent tags.
-- If a sentence is genuinely unsupported by the kept set, drop the sentence entirely rather than ship it uncited.
+- If a sentence or clause is genuinely unsupported by the kept set, drop it entirely rather than ship it uncited.
 - Do not introduce numeric specifics (dollar amounts, percentages, year ranges, dates) that are not present in the kept set bodies — invent nothing.
 - If the corpus genuinely does not answer the question, output exactly the fallback string from your earlier instructions.
 
 Output the answer now.`;
 
+  // ---- Retry: second synthesis pass + verifier ----
   const second = await runSynthesisRoundTrip(userText, keptIds, retryGuidance);
+  let verifierSecondStatus: KbVerifierStatus = "not_run";
+  let verifierSecondTele: VerifierTele = ZERO_VERIFIER_TELE;
+  let secondUncitedClaims: string[] = [];
 
-  // Telemetry is aggregated across both attempts so cost is visible
-  // in the audit trail. The agent_status reported to the route is the
-  // second attempt's status — that's what the user sees.
+  if (second.status === "ok" && second.answerMarkdown) {
+    const v2 = await verifyKnowledgeBaseAnswer(second.answerMarkdown, kept);
+    verifierSecondStatus = v2.status;
+    verifierSecondTele = {
+      tokens_in: v2.tokens_in,
+      tokens_out: v2.tokens_out,
+      cache_read_tokens: v2.cache_read_tokens,
+      cache_create_tokens: v2.cache_create_tokens,
+    };
+    secondUncitedClaims = v2.uncited_claims;
+  }
+
   const aggregatedTele = {
-    tokens_in: first.tokensIn + second.tokensIn,
-    tokens_out: first.tokensOut + second.tokensOut,
-    cache_read_tokens: first.cacheRead + second.cacheRead,
-    cache_create_tokens: first.cacheCreate + second.cacheCreate,
+    tokens_in:
+      first.tokensIn +
+      verifierFirstTele.tokens_in +
+      second.tokensIn +
+      verifierSecondTele.tokens_in,
+    tokens_out:
+      first.tokensOut +
+      verifierFirstTele.tokens_out +
+      second.tokensOut +
+      verifierSecondTele.tokens_out,
+    cache_read_tokens:
+      first.cacheRead +
+      verifierFirstTele.cache_read_tokens +
+      second.cacheRead +
+      verifierSecondTele.cache_read_tokens,
+    cache_create_tokens:
+      first.cacheCreate +
+      verifierFirstTele.cache_create_tokens +
+      second.cacheCreate +
+      verifierSecondTele.cache_create_tokens,
   };
 
-  if (second.status === "ok") {
-    console.log("[knowledge_base] retry succeeded — answer recovered");
+  if (
+    second.status === "ok" &&
+    (verifierSecondStatus === "ok" || isVerifierDegraded(verifierSecondStatus))
+  ) {
+    if (verifierSecondStatus !== "ok") {
+      console.warn(
+        `[knowledge_base] verifier degraded on retry (status=${verifierSecondStatus}); shipping retry answer based on strict validator gate`
+      );
+    } else {
+      console.log("[knowledge_base] retry succeeded — synthesis + verifier both passed");
+    }
     return {
       answer_markdown: second.answerMarkdown,
       citations: [] as KnowledgeBaseCitation[],
@@ -984,21 +1106,38 @@ Output the answer now.`;
       cited_corpus_ids: second.citedIds,
       ...aggregatedTele,
       status: "ok",
+      verifier_status: verifierSecondStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
-  // Second pass also failed. Surface the second attempt's failure
-  // reason (more actionable than the first one if it's a different
-  // validation issue).
+  // Retry also failed: either synthesis infrastructure / validator
+  // failure, OR verifier still flagged uncited_claim. Surface the
+  // most actionable reason. Final status is the synthesis status
+  // when synthesis failed, or "validation_error" when synthesis
+  // passed but verifier rejected (so the route logs the gate that
+  // killed the answer, parallel to the existing strict-validator
+  // status surface).
+  const finalStatus: KnowledgeBaseAgentStatus =
+    second.status === "ok" ? "validation_error" : second.status;
+  const finalReason =
+    second.status === "ok"
+      ? secondUncitedClaims.length > 0
+        ? `verifier flagged uncited claims on retry: ${secondUncitedClaims
+            .map((c) => `"${c}"`)
+            .join("; ")}`
+        : "verifier flagged uncited claims on retry"
+      : second.validationReason;
+
   console.warn(
-    `[knowledge_base] retry also failed: status=${second.status} reason=${second.validationReason}`
+    `[knowledge_base] retry also failed: status=${finalStatus} verifier=${verifierSecondStatus} reason=${finalReason}`
   );
   return {
     ...empty,
     ...aggregatedTele,
-    status: second.status,
-    validation_reason: second.validationReason,
+    status: finalStatus,
+    validation_reason: finalReason,
+    verifier_status: verifierSecondStatus,
     duration_ms: Date.now() - t0,
   };
 }

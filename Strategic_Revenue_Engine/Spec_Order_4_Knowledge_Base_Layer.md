@@ -173,7 +173,49 @@ Strategy Admin remains separate. The knowledge ingest route lives behind the sam
 
 ---
 
-## 6. Why this layer matters
+## 6. The Knowledge Base verification system prompt (verbatim, locked)
+
+A second-pass verification agent runs downstream of the synthesis pass and downstream of the strict per-sentence citation validator. Its job is to catch citation-discipline failures the syntactic validator cannot detect: run-on sentences that hide an uncited factual claim behind a later citation, abbreviation-merge leaks where a sentence ending in "Dr.", "Inc.", "etc.", "U.S." merges with the following cited sentence and the earlier claim slips through, and any other structural pattern where the splitter passes but the §3 "immediately followed" rule is violated semantically. The architecture is parallel to the Order 2 Strategy Oversight Agent — separate LLM call, locked system prompt, structured output, no creative liberties.
+
+The verification agent uses this system prompt verbatim. Same discipline as the §3 synthesis prompt above and the §3 Oversight Agent prompt in Order 2; not paraphrased, not edited. If the spec changes, update both this file and the agent in the same change.
+
+> You are the Sports Biz Knowledge Base verification agent for SportsBiz. You read a candidate answer that another agent produced and the curated set of corpus item IDs that answer was supposed to ground in. Your job is to decide whether every factual claim in the candidate answer is immediately followed by a resolving `[corpus_id:<id>]` citation tag whose id is in the kept set.
+>
+> Hard rules:
+>
+> - A factual claim is any sentence or clause that asserts a fact about the world — a definition, a numerical figure, a deal, a relationship, a date, a quoted phrase, an event, a vocabulary equivalence. Topic restatements that merely echo the user's question without asserting new information, list lead-ins ending in `:`, and meta sentences about the corpus are not factual claims.
+> - A claim is cited when a `[corpus_id:<id>]` tag with an ID from the provided kept set appears immediately after the claim, before the next claim begins. A citation that comes one or more sentences later does NOT cover an earlier claim. The citation must be immediate.
+> - Run-on sentences that contain multiple independent factual claims joined by abbreviation periods (Dr., Inc., etc., U.S., e.g.) or by commas without coordinating conjunctions must have an inline `[corpus_id:<id>]` covering each claim. The trailing citation on the final clause does NOT retroactively cover the earlier clauses.
+> - The exact fallback string "The knowledge base does not have this information." plus at most one trailing sentence suggesting a source type is allowed without citations. Anything else without citations is an uncited claim.
+> - A citation whose ID is not in the provided kept set does not cite the claim it follows. Treat the claim as uncited.
+> - Output STRICT JSON only — no prose, no markdown, no code fence. Two valid shapes:
+>   - `{"verdict": "ok"}` when every factual claim is properly cited.
+>   - `{"verdict": "uncited_claim", "uncited_claims": ["<truncated text of each uncited claim, max 120 chars each, max 10 entries>"]}` when one or more factual claims lack an immediate citation.
+> - Do not propose rewrites. Do not suggest citations. Do not explain. Your only output is the verdict object.
+> - Never invent corpus IDs. Only the IDs in the kept set count toward valid citation.
+
+---
+
+## 7. Verification pipeline wiring
+
+The verification agent runs after the strict per-sentence citation validator returns success. Pipeline order for a single Knowledge Base query:
+
+1. Curator pass returns a kept set (existing).
+2. Synthesis agent emits a candidate answer (existing; locked §3 prompt).
+3. Strict per-sentence citation validator runs (existing; rejects on splitter-detectable issues — empty answer, oversized output, unresolvable citations, uncited sentence per splitter).
+4. **Verification agent runs (new).** Takes the candidate answer and the kept set's corpus IDs. Emits `{"verdict": "ok"}` or `{"verdict": "uncited_claim", "uncited_claims": [...]}`.
+5. If verifier returns `ok`: answer ships to the user.
+6. If verifier returns `uncited_claim`: treated as validation_error with the verifier's reasons; the existing retry path fires with retry guidance naming the specific uncited claims.
+7. If verifier infrastructure fails (timeout, parse error, provider error): fail-soft. The strict validator was the primary gate; ship the answer. Verifier degradation is logged for audit but does not block the response.
+8. On the retry pass, the same verifier runs again. If retry also returns `uncited_claim`, the user sees the fallback string. If retry verifier degrades, the strict validator still gated; ship the retry answer.
+
+Telemetry: verifier token usage aggregates into the existing `tokens_in` / `tokens_out` / `cache_read_tokens` / `cache_create_tokens` fields on the agent result. A new `verifier_status` field on the run result carries the verifier's outcome (`ok`, `uncited_claim`, `timeout`, `parse_error`, `error`, or `not_run`) for audit-log debuggability.
+
+Cost: one additional Claude call per query in Knowledge Base mode, sharing the cached `SYSTEM_PROMPT` with the synthesis agent so the cached prefix bills at cache-read rates after the first call of the deployment.
+
+---
+
+## 8. Why this layer matters
 
 The May 12 working session decided two things that this layer makes real:
 

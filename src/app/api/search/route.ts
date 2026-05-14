@@ -129,6 +129,7 @@ interface SynthesisAuditCtx {
   citedCorpusIds: string[];
   agentStatus: string;
   validationReason: string | null;
+  verifierStatus: string;
   tokensIn: number;
   tokensOut: number;
   cacheRead: number;
@@ -150,6 +151,7 @@ async function writeSynthesisAudit(ctx: SynthesisAuditCtx): Promise<void> {
         cited_corpus_ids: ctx.citedCorpusIds,
         agent_status: ctx.agentStatus,
         validation_reason: ctx.validationReason,
+        verifier_status: ctx.verifierStatus,
         tokens_in: ctx.tokensIn,
         tokens_out: ctx.tokensOut,
         cache_read_tokens: ctx.cacheRead,
@@ -322,6 +324,7 @@ export async function POST(req: NextRequest) {
             citations: [] as KnowledgeBaseCitation[],
             validation_reason: null as string | null,
             status: "empty_corpus" as const,
+            verifier_status: "not_run" as const,
             cited_corpus_ids: [] as string[],
             tokens_in: 0,
             tokens_out: 0,
@@ -332,6 +335,7 @@ export async function POST(req: NextRequest) {
 
       console.log(
         `[search/kb] q_hash=${queryHash} synthesis_status=${synthesis.status} ` +
+        `verifier_status=${synthesis.verifier_status} ` +
         `synthesis_ran=${shouldRunSynthesis} ` +
         `kept_for_synthesis=${keptForSynthesis.length} ` +
         `cited=${synthesis.cited_corpus_ids.length} ` +
@@ -348,6 +352,7 @@ export async function POST(req: NextRequest) {
         citedCorpusIds: synthesis.cited_corpus_ids,
         agentStatus: synthesis.status,
         validationReason: synthesis.validation_reason,
+        verifierStatus: synthesis.verifier_status,
         tokensIn: synthesis.tokens_in,
         tokensOut: synthesis.tokens_out,
         cacheRead: synthesis.cache_read_tokens,
