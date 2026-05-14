@@ -198,20 +198,25 @@ The verification agent uses this system prompt verbatim. Same discipline as the 
 
 ## 7. Verification pipeline wiring
 
-The verification agent runs after the strict per-sentence citation validator returns success. Pipeline order for a single Knowledge Base query:
+The verification agent runs after the strict per-sentence citation validator returns success. The verifier is fail-CLOSED: any non-`ok` outcome (including infrastructure failures) is treated as a verification rejection, never as a soft-degrade. This preserves the §3 / §6 property that no answer ships unless its citation discipline has been affirmatively verified.
+
+Pipeline order for a single Knowledge Base query:
 
 1. Curator pass returns a kept set (existing).
 2. Synthesis agent emits a candidate answer (existing; locked §3 prompt).
 3. Strict per-sentence citation validator runs (existing; rejects on splitter-detectable issues — empty answer, oversized output, unresolvable citations, uncited sentence per splitter).
 4. **Verification agent runs (new).** Takes the candidate answer and the kept set's corpus IDs. Emits `{"verdict": "ok"}` or `{"verdict": "uncited_claim", "uncited_claims": [...]}`.
 5. If verifier returns `ok`: answer ships to the user.
-6. If verifier returns `uncited_claim`: treated as validation_error with the verifier's reasons; the existing retry path fires with retry guidance naming the specific uncited claims.
-7. If verifier infrastructure fails (timeout, parse error, provider error): fail-soft. The strict validator was the primary gate; ship the answer. Verifier degradation is logged for audit but does not block the response.
-8. On the retry pass, the same verifier runs again. If retry also returns `uncited_claim`, the user sees the fallback string. If retry verifier degrades, the strict validator still gated; ship the retry answer.
+6. If verifier returns `uncited_claim`: treated as validation_error with the verifier's reasons; the retry path fires with retry guidance naming the specific uncited claims.
+7. If verifier infrastructure fails (timeout, parse error, provider error): fail-CLOSED. The verifier is the only gate that can detect the documented abbreviation-merge leaks; if it cannot run, the answer cannot ship as verified. On the first pass this triggers the retry path with generic citation-discipline guidance. On the retry pass this triggers the fallback string. The strict validator alone does NOT clear the answer when the verifier could not complete.
+8. On the retry pass, the same verifier runs again with the same fail-CLOSED rule. If retry returns `uncited_claim`, the user sees the fallback string. If retry verifier infrastructure-fails, the user sees the fallback string. Only `verdict: "ok"` on the retry pass clears the answer for shipping.
 
-Telemetry: verifier token usage aggregates into the existing `tokens_in` / `tokens_out` / `cache_read_tokens` / `cache_create_tokens` fields on the agent result. A new `verifier_status` field on the run result carries the verifier's outcome (`ok`, `uncited_claim`, `timeout`, `parse_error`, `error`, or `not_run`) for audit-log debuggability.
+Telemetry: verifier token usage aggregates into the existing `tokens_in` / `tokens_out` / `cache_read_tokens` / `cache_create_tokens` fields on the agent result. Two verifier-status fields carry forensic visibility:
 
-Cost: one additional Claude call per query in Knowledge Base mode, sharing the cached `SYSTEM_PROMPT` with the synthesis agent so the cached prefix bills at cache-read rates after the first call of the deployment.
+- `verifier_status`: the verifier's outcome on the pass whose result we're reporting (the shipped pass on success, the failing pass on rejection). Values: `ok`, `uncited_claim`, `timeout`, `parse_error`, `error`, `not_run`.
+- `first_verifier_status`: the verifier's outcome on the FIRST pass even when a retry happened. When `first_verifier_status` is `uncited_claim` but `verifier_status` is `ok` on a shipped retry, the audit row shows both that the verifier semantically caught a leak on the first pass AND that the retry recovered. Without this field, forensic queries lose visibility into first-pass verifier rejection on successful retries.
+
+Cost: one additional Claude call per query in Knowledge Base mode, sharing the cached `SYSTEM_PROMPT` with the synthesis agent so the cached prefix bills at cache-read rates after the first call of the deployment. In a sustained verifier outage every KB query falls back; this is the correct behavior under the locked §3 / §6 spec (fallback beats shipping a potentially-uncited answer).
 
 ---
 

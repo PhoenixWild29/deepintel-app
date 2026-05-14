@@ -460,14 +460,26 @@ export type KbVerifierStatus =
 // already passed citation validation; every [corpus_id:<id>] in it
 // resolves to an entry in citations. If status !== "ok",
 // answer_markdown is null and the UI renders the fallback state.
+//
 // verifier_status carries the Order 4.5 second-pass verifier's
-// outcome for audit-log debuggability.
+// outcome for the FINAL (shipped or rejected) pass — useful for
+// the route to log what gate the answer cleared.
+//
+// first_verifier_status carries the FIRST pass's verifier outcome
+// even when a retry happened (Codex round-5 important #2). When
+// first_verifier_status is "uncited_claim" but verifier_status is
+// "ok" on the shipped retry, the audit row shows both that the
+// verifier semantically caught a leak on the first pass AND that
+// the retry recovered. Without this field, forensic queries lose
+// the visibility into first-pass verifier rejection on shipped
+// answers.
 export interface KnowledgeBaseSynthesisResult {
   answer_markdown: string | null;
   citations: KnowledgeBaseCitation[];
   status: KnowledgeBaseAgentStatus;
   validation_reason: string | null;
   verifier_status: KbVerifierStatus;
+  first_verifier_status: KbVerifierStatus;
 }
 
 // One citation in the Citations block. `cited_in_answer` is true

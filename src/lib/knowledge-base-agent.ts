@@ -885,11 +885,34 @@ const ZERO_VERIFIER_TELE: VerifierTele = {
   cache_create_tokens: 0,
 };
 
-// "Soft-degrade" verifier statuses: infrastructure failures where we
-// trust the upstream strict validator and ship anyway.
-function isVerifierDegraded(s: KbVerifierStatus): boolean {
-  return s === "timeout" || s === "parse_error" || s === "error";
-}
+// FAIL-CLOSED VERIFIER POSTURE (Codex round-5 blockers 2 + 3).
+//
+// Earlier rounds treated verifier infrastructure failures (timeout,
+// parse_error, provider error) as soft-degrade — ship the answer
+// based on the strict validator alone. That re-opened the exact
+// row-3 / row-4 splitter leaks the verifier exists to close. The
+// verifier IS the structural close per Codex round-4 verdict; if
+// it cannot run, the spec's "no uncited answer ships" property
+// must be preserved by falling back, not by trusting the splitter.
+//
+// New rule: any non-ok verifier outcome on a pass is treated as a
+// pass failure. On first pass it triggers the retry path. On the
+// retry pass it triggers the fallback string.
+//
+//   Verifier statuses and what they mean for the pass:
+//     "ok"             -> pass succeeds, answer eligible to ship
+//     "uncited_claim"  -> verifier rejected; specific claims known
+//     "timeout"        -> verifier infra failure; treat as rejection
+//     "parse_error"    -> verifier infra failure; treat as rejection
+//     "error"          -> verifier infra failure; treat as rejection
+//     "not_run"        -> verifier never invoked (synth failed first
+//                         or empty corpus); the synth-side status
+//                         drives the outcome
+//
+// This means in a sustained verifier outage, every KB query falls
+// back to the "knowledge base does not have this information"
+// state. That is the right behavior under the locked §3 spec:
+// fallback beats shipping a potentially-uncited answer.
 
 export async function synthesizeKnowledgeBaseAnswer(
   query: string,
@@ -906,6 +929,7 @@ export async function synthesizeKnowledgeBaseAnswer(
     cache_read_tokens: 0,
     cache_create_tokens: 0,
     cited_corpus_ids: [],
+    first_verifier_status: "not_run",
   };
 
   // Fail-soft per Spec §5: if retrieval returns zero kept items,
@@ -947,18 +971,8 @@ export async function synthesizeKnowledgeBaseAnswer(
     cache_create_tokens: first.cacheCreate + verifierFirstTele.cache_create_tokens,
   };
 
-  // First-pass success: synthesis ok AND verifier ok (or verifier
-  // soft-degraded — strict validator was primary gate, fall-back is
-  // documented in Spec §7).
-  if (
-    first.status === "ok" &&
-    (verifierFirstStatus === "ok" || isVerifierDegraded(verifierFirstStatus))
-  ) {
-    if (verifierFirstStatus !== "ok") {
-      console.warn(
-        `[knowledge_base] verifier degraded on first pass (status=${verifierFirstStatus}); shipping based on strict validator gate`
-      );
-    }
+  // First-pass success: synthesis ok AND verifier ok. Strict.
+  if (first.status === "ok" && verifierFirstStatus === "ok") {
     return {
       answer_markdown: first.answerMarkdown,
       citations: [] as KnowledgeBaseCitation[],
@@ -967,34 +981,52 @@ export async function synthesizeKnowledgeBaseAnswer(
       ...firstTele,
       status: "ok",
       verifier_status: verifierFirstStatus,
+      first_verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
-  // Determine whether a retry is justified. Two retryable conditions:
+  // Determine whether a retry is justified. Three retryable conditions:
   //   (a) synthesis returned validation_error from the strict validator
-  //   (b) synthesis was ok but verifier flagged uncited_claim
+  //   (b) synthesis ok but verifier flagged uncited_claim
+  //   (c) synthesis ok but verifier had an infrastructure failure
+  //       (timeout, parse_error, error) — fail-closed retry per
+  //       Codex round-5 blockers 2 + 3.
   // Synthesis infrastructure failures (timeout, parse_error, error)
-  // are non-retryable — same posture as before this commit.
-  const retryTrigger: { reason: string; isFromVerifier: boolean } | null =
-    first.status === "validation_error"
-      ? {
-          reason: first.validationReason ?? "validator rejected output",
-          isFromVerifier: false,
-        }
-      : verifierFirstStatus === "uncited_claim"
-        ? {
-            reason:
-              firstUncitedClaims.length > 0
-                ? `verifier flagged uncited claims: ${firstUncitedClaims
-                    .map((c) => `"${c}"`)
-                    .join("; ")}`
-                : "verifier flagged uncited claims",
-            isFromVerifier: true,
-          }
-        : null;
+  // are NON-retryable — retrying immediately would burn tokens against
+  // a likely-still-broken pipe. Same posture as pre-round-5.
+  type RetryTrigger =
+    | { source: "validator"; reason: string }
+    | { source: "verifier_uncited"; reason: string }
+    | { source: "verifier_infra"; reason: string };
+
+  let retryTrigger: RetryTrigger | null = null;
+  if (first.status === "validation_error") {
+    retryTrigger = {
+      source: "validator",
+      reason: first.validationReason ?? "validator rejected output",
+    };
+  } else if (first.status === "ok" && verifierFirstStatus === "uncited_claim") {
+    retryTrigger = {
+      source: "verifier_uncited",
+      reason: `verifier flagged uncited claims: ${firstUncitedClaims
+        .map((c) => `"${c}"`)
+        .join("; ")}`,
+    };
+  } else if (
+    first.status === "ok" &&
+    (verifierFirstStatus === "timeout" ||
+      verifierFirstStatus === "parse_error" ||
+      verifierFirstStatus === "error")
+  ) {
+    retryTrigger = {
+      source: "verifier_infra",
+      reason: `verifier did not complete (status=${verifierFirstStatus}); fail-closed retry`,
+    };
+  }
 
   if (!retryTrigger) {
+    // synth_first infra error (timeout / parse_error / error). Fallback.
     console.warn(
       `[knowledge_base] non-retryable status=${first.status} on first pass; returning fallback`
     );
@@ -1004,31 +1036,31 @@ export async function synthesizeKnowledgeBaseAnswer(
       status: first.status,
       validation_reason: first.validationReason,
       verifier_status: verifierFirstStatus,
+      first_verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
   console.warn(
-    `[knowledge_base] first pass failed (${
-      retryTrigger.isFromVerifier ? "verifier" : "validator"
-    }: ${retryTrigger.reason}); retrying once`
+    `[knowledge_base] first pass failed (${retryTrigger.source}: ${retryTrigger.reason}); retrying once`
   );
 
-  // Retry guidance — names which gate flagged the failure and what
-  // the canonical citation rule is. Cached SYSTEM_PROMPT + verbatim
+  // Retry guidance — names which gate flagged the failure (or that
+  // the verifier could not complete) and reproduces the canonical
+  // §6 clause-level citation rule. Cached SYSTEM_PROMPT + verbatim
   // §3 + base task-scoping remain identical above this block so
   // prompt caching still hits on retry.
-  //
-  // The clause-level wording covers the verifier's run-on detection
-  // (abbreviation-merge and comma-joined claim shapes Codex round-3
-  // identified) without contradicting the strict per-sentence
-  // validator.
-  const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation discipline ${
-    retryTrigger.isFromVerifier
-      ? "verifier (second-pass LLM check)"
-      : "validator (per-sentence syntactic check)"
-  }.
-Failure reason: ${retryTrigger.reason}
+  const retryHeader =
+    retryTrigger.source === "verifier_infra"
+      ? `RETRY CONTEXT — the citation discipline verifier could not complete on your previous answer (${retryTrigger.reason}). Re-output the answer with maximum citation discipline as a precaution; the verifier will run again on the new output and must succeed.`
+      : `RETRY CONTEXT — your previous answer was rejected by the citation discipline ${
+          retryTrigger.source === "verifier_uncited"
+            ? "verifier (second-pass LLM check)"
+            : "validator (per-sentence syntactic check)"
+        }.
+Failure reason: ${retryTrigger.reason}`;
+
+  const retryGuidance = `${retryHeader}
 
 The strict rule: every factual claim — every sentence, and every independent factual clause within a sentence — must be immediately followed by at least one [corpus_id:<id>] tag from the kept set. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
 
@@ -1088,17 +1120,12 @@ Output the answer now.`;
       verifierSecondTele.cache_create_tokens,
   };
 
-  if (
-    second.status === "ok" &&
-    (verifierSecondStatus === "ok" || isVerifierDegraded(verifierSecondStatus))
-  ) {
-    if (verifierSecondStatus !== "ok") {
-      console.warn(
-        `[knowledge_base] verifier degraded on retry (status=${verifierSecondStatus}); shipping retry answer based on strict validator gate`
-      );
-    } else {
-      console.log("[knowledge_base] retry succeeded — synthesis + verifier both passed");
-    }
+  // Retry success: synthesis ok AND verifier ok. Strict — no
+  // soft-degrade on the retry path either.
+  if (second.status === "ok" && verifierSecondStatus === "ok") {
+    console.log(
+      `[knowledge_base] retry succeeded — synthesis + verifier both passed (first_verifier=${verifierFirstStatus})`
+    );
     return {
       answer_markdown: second.answerMarkdown,
       citations: [] as KnowledgeBaseCitation[],
@@ -1107,30 +1134,36 @@ Output the answer now.`;
       ...aggregatedTele,
       status: "ok",
       verifier_status: verifierSecondStatus,
+      first_verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
-  // Retry also failed: either synthesis infrastructure / validator
-  // failure, OR verifier still flagged uncited_claim. Surface the
-  // most actionable reason. Final status is the synthesis status
-  // when synthesis failed, or "validation_error" when synthesis
-  // passed but verifier rejected (so the route logs the gate that
-  // killed the answer, parallel to the existing strict-validator
-  // status surface).
-  const finalStatus: KnowledgeBaseAgentStatus =
-    second.status === "ok" ? "validation_error" : second.status;
-  const finalReason =
-    second.status === "ok"
-      ? secondUncitedClaims.length > 0
-        ? `verifier flagged uncited claims on retry: ${secondUncitedClaims
-            .map((c) => `"${c}"`)
-            .join("; ")}`
-        : "verifier flagged uncited claims on retry"
-      : second.validationReason;
+  // Retry failed at some gate. Compose the most actionable reason
+  // and the appropriate final status for the audit row.
+  let finalStatus: KnowledgeBaseAgentStatus;
+  let finalReason: string | null;
+  if (second.status !== "ok") {
+    // Synthesis itself failed on retry. Surface its status.
+    finalStatus = second.status;
+    finalReason = second.validationReason;
+  } else if (verifierSecondStatus === "uncited_claim") {
+    finalStatus = "validation_error";
+    finalReason = `verifier flagged uncited claims on retry: ${secondUncitedClaims
+      .map((c) => `"${c}"`)
+      .join("; ")}`;
+  } else {
+    // Verifier infrastructure failure on retry. Map to validation_error
+    // so the route's existing failure-state handling kicks in — the
+    // user sees the fallback string. The audit row captures the
+    // specific verifier_status for forensic queries.
+    finalStatus = "validation_error";
+    finalReason = `verifier did not complete on retry (status=${verifierSecondStatus}); fail-closed fallback`;
+  }
 
   console.warn(
-    `[knowledge_base] retry also failed: status=${finalStatus} verifier=${verifierSecondStatus} reason=${finalReason}`
+    `[knowledge_base] retry also failed: status=${finalStatus} ` +
+      `verifier=${verifierSecondStatus} first_verifier=${verifierFirstStatus} reason=${finalReason}`
   );
   return {
     ...empty,
@@ -1138,6 +1171,7 @@ Output the answer now.`;
     status: finalStatus,
     validation_reason: finalReason,
     verifier_status: verifierSecondStatus,
+    first_verifier_status: verifierFirstStatus,
     duration_ms: Date.now() - t0,
   };
 }

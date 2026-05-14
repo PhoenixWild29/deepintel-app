@@ -36,9 +36,19 @@ import type { KbCuratorKeptItem } from "./knowledge-base-agent";
 const VERIFIER_TIMEOUT_MS = 20_000;
 const VERIFIER_MAX_TOKENS = 600;
 const VERIFIER_TEMPERATURE = 0;
-const ANSWER_FORWARD_MAX_CHARS = 6000;
 const UNCITED_CLAIM_TEXT_MAX = 120;
 const UNCITED_CLAIMS_MAX_ENTRIES = 10;
+
+// SCOPE NOTE (Codex round-5 important #3). The verifier checks
+// citation DISCIPLINE — every factual claim is immediately followed
+// by a [corpus_id:<id>] tag whose id is in the kept set. It does
+// NOT check citation FIDELITY — whether the cited corpus row
+// actually supports the claim. Fidelity is the synthesis agent's
+// job, enforced by §3's "only cited corpus material" rule plus the
+// curator's "why_matched" annotations the agent sees. Closing the
+// fidelity gap as well would change §6 semantically and require the
+// verifier to read full corpus bodies (currently it sees only IDs).
+// That is intentionally out of scope for Order 4.5.
 
 /**
  * LOCKED VERBATIM TO Spec_Order_4_Knowledge_Base_Layer.md §6.
@@ -65,17 +75,24 @@ Hard rules:
 
 /**
  * Additive task-scoping block. NOT part of the verbatim §6 prompt.
- * Same three-block pattern as the synthesis agent. Pins the
- * input shape and reiterates the JSON-only output contract so
- * parseVerifierResponse has something deterministic to validate.
+ * Same three-block pattern as the synthesis agent. Pins the input
+ * shape and reiterates §6's clause-level immediacy rule so the model
+ * does not relax it under the influence of cached prose-completion
+ * priors.
+ *
+ * Codex round-5 blocker #1: prior wording said "at least one tag
+ * inside that sentence" which would approve a sentence containing
+ * one cited claim plus a later uncited claim. §6 requires per-claim
+ * immediacy. Rewritten to mirror §6 verbatim.
  */
-const KB_VERIFIER_TASK_SCOPING_BLOCK = `Task scoping (additive — does not override the verbatim §6 block above):
+const KB_VERIFIER_TASK_SCOPING_BLOCK = `Task scoping (additive — does not override the verbatim §6 block above; if anything below appears to weaken §6, the §6 rule takes precedence):
 
 - The next user message contains two sections. KEPT_CORPUS_IDS lists every corpus_id you may treat as a valid citation. ANSWER is the candidate answer text to evaluate.
-- Walk the answer sentence by sentence. For each sentence that contains factual claim content, check whether at least one \`[corpus_id:<id>]\` tag from the kept set sits inside that sentence. Sentences whose stripped content is empty (citation-tag-only, punctuation-only) are not claims. Sentences ending in \`:\` are list lead-ins; skip them — the bullet items that follow carry their own citations.
-- When a sentence appears to contain multiple independent factual clauses joined by an abbreviation period (Dr., Inc., etc., U.S., e.g.), evaluate each clause independently. The clause is cited only when a \`[corpus_id:<id>]\` tag appears within or immediately at the end of that clause, before the next clause begins.
-- Uncited claim entries in the output must be the trimmed text of the offending clause or sentence, truncated at 120 characters with an ellipsis if longer. Maximum 10 entries; if more exist, include the first 10 and stop.
-- Output exactly one JSON object. No code fence. No preamble. No explanation. The first character of your response must be \`{\` and the last must be \`}\`.`;
+- Walk the answer clause by clause, not just sentence by sentence. A clause is an independent factual assertion. A single sentence may contain multiple independent clauses joined by an abbreviation period (Dr., Inc., etc., U.S., e.g.), by a comma without a coordinating conjunction, by a semicolon, or by a dash. For EACH such clause that asserts a fact, a \`[corpus_id:<id>]\` tag from the kept set must appear immediately after that clause, before the next clause begins. A citation that appears at the end of the SENTENCE does NOT retroactively cover an earlier clause within the same sentence.
+- Skip clauses whose stripped content is empty (citation-tag-only, punctuation-only) — those are not claims. Skip sentences ending in \`:\` — those are list lead-ins and the bullet items that follow carry their own citations.
+- A citation whose id is not in KEPT_CORPUS_IDS does NOT count as a citation. Treat the clause it follows as uncited.
+- Uncited claim entries in the output must be the trimmed text of the offending clause or sentence, truncated at 120 characters with an ellipsis if longer. Maximum 10 entries; if more exist, include the first 10 and stop. If you emit verdict "uncited_claim" you MUST emit at least one non-empty uncited_claims entry; an empty array with verdict "uncited_claim" is a malformed response.
+- Output exactly one JSON object. No code fence. No preamble. No explanation. The first character of your response must be \`{\` and the last must be \`}\`. Output that contains any character outside the JSON object will be treated as a parse failure.`;
 
 export interface KbVerifierResult {
   status: KbVerifierStatus;
@@ -88,16 +105,20 @@ export interface KbVerifierResult {
 }
 
 function buildVerifierUserPrompt(answer: string, keptIds: string[]): string {
-  const truncatedAnswer =
-    answer.length > ANSWER_FORWARD_MAX_CHARS
-      ? answer.slice(0, ANSWER_FORWARD_MAX_CHARS) + "…"
-      : answer;
+  // Codex round-5 important #4: no truncation. The synthesis-side
+  // strict validator already rejects answers exceeding ANSWER_MAX_CHARS
+  // (4000) in knowledge-base-agent.ts, so the verifier never receives
+  // anything close to a model context limit. A prior verifier-side
+  // truncation cap was a latent leak: if the synthesis cap ever rose
+  // and an answer exceeded the verifier cap, the verifier could
+  // return "ok" on a truncated prefix while the full answer had
+  // uncited claims in the tail. Pass the full answer through.
   return [
     "KEPT_CORPUS_IDS (these are the only valid citation IDs):",
     keptIds.map((id) => `- ${id}`).join("\n"),
     "",
     "ANSWER:",
-    truncatedAnswer,
+    answer,
     "",
     "Emit the verdict object now. STRICT JSON only.",
   ].join("\n");
@@ -115,13 +136,24 @@ interface ParseError {
 type ParseResult = ParseOk | ParseError;
 
 function parseVerifierResponse(text: string): ParseResult {
-  const jsonMatch = text.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    return { ok: false, reason: "verifier returned non-JSON" };
+  // Codex round-5 important #1: §6 requires "STRICT JSON only — no
+  // prose, no markdown, no code fence". The prior regex `/\{[\s\S]*\}/`
+  // accepted the first `{...}` substring anywhere in the output,
+  // which would silently approve a verifier that emitted prose
+  // around a JSON object — masking drift behind a successfully
+  // parsed embedded object. Now: trimmed output must start with `{`
+  // and end with `}`. Anything else is parse_error.
+  const trimmed = text.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed[0] !== "{" ||
+    trimmed[trimmed.length - 1] !== "}"
+  ) {
+    return { ok: false, reason: "verifier response is not strict JSON (must start with { and end with })" };
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(jsonMatch[0]);
+    parsed = JSON.parse(trimmed);
   } catch (e) {
     return {
       ok: false,
@@ -141,14 +173,27 @@ function parseVerifierResponse(text: string): ParseResult {
     const claims: string[] = [];
     for (const c of rawClaims) {
       if (typeof c !== "string") continue;
-      const trimmed = c.trim();
-      if (trimmed.length === 0) continue;
+      const stripped = c.trim();
+      if (stripped.length === 0) continue;
       claims.push(
-        trimmed.length > UNCITED_CLAIM_TEXT_MAX
-          ? trimmed.slice(0, UNCITED_CLAIM_TEXT_MAX) + "…"
-          : trimmed
+        stripped.length > UNCITED_CLAIM_TEXT_MAX
+          ? stripped.slice(0, UNCITED_CLAIM_TEXT_MAX) + "…"
+          : stripped
       );
       if (claims.length >= UNCITED_CLAIMS_MAX_ENTRIES) break;
+    }
+    // Codex round-5 nit: uncited_claim verdict with no usable
+    // uncited_claims entries is malformed per §6 (the JSON schema
+    // requires non-empty claims when verdict is uncited_claim). Treat
+    // as parse_error so the retry path can fall to fallback rather
+    // than ship vague retry guidance. Combined with the fail-closed
+    // posture below, parse_error on first pass triggers a synthesis
+    // retry and on retry triggers fallback — both safe paths.
+    if (claims.length === 0) {
+      return {
+        ok: false,
+        reason: "verifier emitted verdict=uncited_claim with empty uncited_claims array",
+      };
     }
     return { ok: true, verdict: "uncited_claim", uncitedClaims: claims };
   }
