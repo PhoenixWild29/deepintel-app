@@ -509,6 +509,216 @@ export interface StrategyVersionSummary {
   rendered_markdown_length: number;
 }
 
+// ============================================================================
+// Order 5 — Brand and Property Entity Layer (Spec_Order_5_*.md, migration 0018).
+// BP-1 ships schema-side types; BP-2 will add the resolver agent types, BP-3
+// the admin-curation request/response shapes, BP-4 the public detail-view
+// payloads.
+// ============================================================================
+
+// Locked enums from Spec_Order_5 §2.3. Keep these unions in lockstep with the
+// CHECK constraints in supabase/migrations/0018_brand_property_entities.sql;
+// any change here requires a matching migration change in the same commit.
+export type BrandVertical =
+  | "financial_services"
+  | "beverages"
+  | "automotive"
+  | "tech"
+  | "consumer_goods"
+  | "telecom"
+  | "retail"
+  | "healthcare"
+  | "pharma"
+  | "airlines"
+  | "hotels"
+  | "insurance"
+  | "food"
+  | "apparel"
+  | "gaming"
+  | "media"
+  | "energy"
+  | "crypto"
+  | "other";
+
+export type PropertyKind =
+  | "league"
+  | "team"
+  | "venue"
+  | "event"
+  | "athlete"
+  | "media_property"
+  | "tour"
+  | "conference"
+  | "league_subproperty";
+
+export type PropertySportCategory =
+  | "nfl"
+  | "nba"
+  | "mlb"
+  | "nhl"
+  | "mls"
+  | "ncaa"
+  | "golf"
+  | "tennis"
+  | "racing"
+  | "esports"
+  | "boxing"
+  | "mma"
+  | "soccer"
+  | "olympics"
+  | "multi_sport"
+  | "other";
+
+export type SponsorshipDesignation =
+  | "title_sponsor"
+  | "presenting_sponsor"
+  | "official_partner"
+  | "official_supplier"
+  | "proud_partner"
+  | "powered_by"
+  | "in_association_with"
+  | "media_partner"
+  | "founding_partner"
+  | "marketing_partner"
+  | "unspecified";
+
+export type SponsorshipCategory =
+  | "naming_rights"
+  | "jersey_patch"
+  | "entitlement"
+  | "category_exclusivity"
+  | "presenting_partnership"
+  | "supplier"
+  | "media"
+  | "activation_only";
+
+export type SponsorshipStatus =
+  | "active"
+  | "expired"
+  | "terminated_early"
+  | "announced_not_started"
+  | "rumored"
+  | "negotiating";
+
+export type ActivationAssetKind =
+  | "tv_spot"
+  | "print_ad"
+  | "digital_campaign"
+  | "in_venue_signage"
+  | "merchandise"
+  | "event_activation"
+  | "social_post"
+  | "pr_campaign"
+  | "other";
+
+export type ResolverReviewStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "auto_linked";
+
+// Read-side shapes for the new tables. Optional fields are columns the
+// migration leaves nullable.
+export interface Brand {
+  id: string;
+  canonical_name: string;
+  aliases: string[];
+  parent_brand_id: string | null;
+  vertical: BrandVertical | null;
+  country: string | null;
+  region: string | null;
+  aor_name: string | null;
+  aor_contact: string | null;
+  aor_last_updated: string | null;
+  public_website: string | null;
+  notes: string | null;
+  account_id: string | null;
+  is_deleted: boolean;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Property {
+  id: string;
+  canonical_name: string;
+  aliases: string[];
+  parent_property_id: string | null;
+  property_kind: PropertyKind;
+  sport_category: PropertySportCategory | null;
+  geography: string | null;
+  public_website: string | null;
+  notes: string | null;
+  is_deleted: boolean;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Sponsorship {
+  id: string;
+  brand_id: string;
+  property_id: string;
+  designation: SponsorshipDesignation;
+  designation_text: string | null;
+  sponsorship_category: SponsorshipCategory | null;
+  start_date: string | null;
+  end_date: string | null;
+  renewal_target_date: string | null;
+  annual_value: number | null;
+  currency: string | null;
+  // At least one of value_source_item_id / value_source_corpus_id must be
+  // non-null when annual_value is non-null (CHECK constraint).
+  value_source_item_id: string | null;
+  value_source_corpus_id: string | null;
+  status: SponsorshipStatus;
+  source_item_ids: string[];
+  deal_id: string | null;
+  is_deleted: boolean;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SponsorshipActivation {
+  id: string;
+  sponsorship_id: string;
+  asset_kind: ActivationAssetKind;
+  // At least one of asset_url / asset_file_ref must be non-null
+  // (CHECK constraint).
+  asset_url: string | null;
+  asset_file_ref: string | null;
+  published_at: string | null;
+  notes: string | null;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+}
+
+export interface ResolverReviewQueueEntry {
+  id: string;
+  source_item_id: string;
+  // Match against existing canonical rows. Null when the resolver did not
+  // find a confident match; the *_new_*_name fields carry the parsed text
+  // the resolver wants admin to consider for a new canonical row.
+  candidate_brand_id: string | null;
+  candidate_property_id: string | null;
+  candidate_sponsorship_id: string | null;
+  candidate_new_brand_name: string | null;
+  candidate_new_property_name: string | null;
+  // 0..1 floats, null when the resolver couldn't score.
+  brand_match_confidence: number | null;
+  property_match_confidence: number | null;
+  resolver_used_llm: boolean;
+  llm_rationale_brand: string | null;
+  llm_rationale_property: string | null;
+  is_sponsorship_event: boolean | null;
+  review_status: ResolverReviewStatus;
+  reviewed_by_persona_id: PersonaId | null;
+  reviewed_at: string | null;
+  resolver_correlation_id: string;
+  created_at: string;
+}
+
 // SO-3b: read-side shape for regenerated_artifacts rows. Only used by
 // future forensic queries; SO-3b itself doesn't expose a reader, but
 // the type lives here so SO-3b consumers and any future reader API
