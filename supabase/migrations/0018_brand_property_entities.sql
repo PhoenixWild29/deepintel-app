@@ -73,11 +73,16 @@
 --     annual_value is set.
 --   - Activation asset references are present AND non-empty.
 --   - Brand and Property canonical_name are UNIQUE (case-insensitive) for
---     non-deleted rows — duplicate canonical entries are rejected.
---   - Sponsorship survives source-row deletion: when items / knowledge_items
---     are deleted, ON DELETE SET NULL nulls value_source_*; a BEFORE UPDATE
---     trigger then nulls annual_value + currency too, so the value-source-
---     required CHECK still holds without blocking the source DELETE.
+--     non-deleted rows — duplicate canonical entries are rejected. Defensive
+--     soft-delete cleanup runs before the unique index is created so
+--     installs that applied earlier iterations don't fail.
+--   - Sponsorship value-source FK columns are ON DELETE RESTRICT — deleting
+--     an item or knowledge_items row that a sponsorship cites as its value
+--     source is blocked. Admin must explicitly null the value source (and
+--     annual_value) on the sponsorship before deleting the source row.
+--     This is the "deletion is rare and gated" posture from §3 applied in
+--     both directions: entity deletion never cascades to source items, and
+--     source deletion never silently degrades an entity's rights-fee claim.
 --   - created_at / updated_at on all five new tables are NOT NULL (defaults
 --     to now() on insert; protected by NOT NULL against explicit-null writes).
 
@@ -133,6 +138,27 @@ alter table brands
 -- Canonical name is unique (case-insensitive) for non-deleted brands.
 -- Codex round-2 important #3: canonical implies uniqueness. The unique
 -- index also doubles as the lookup index BP-2 / BP-3 will use.
+--
+-- Codex round-3 important #3 — defensive cleanup. Installs that applied
+-- earlier iterations of this migration may have non-deleted duplicates
+-- across case-insensitive canonical_name groups. Soft-delete all but the
+-- earliest-created row in each group BEFORE creating the unique index, so
+-- the index can build on already-applied environments. Fresh installs
+-- no-op (the table is empty).
+update brands b
+set is_deleted = true,
+    updated_at = now()
+from (
+  select id,
+    row_number() over (
+      partition by lower(canonical_name)
+      order by created_at, id
+    ) as rn
+  from brands
+  where is_deleted = false
+) ranked
+where b.id = ranked.id and ranked.rn > 1;
+
 drop index if exists brands_canonical_name_idx;
 create unique index if not exists brands_canonical_name_unique_idx
   on brands(lower(canonical_name))
@@ -202,6 +228,21 @@ alter table properties
 
 -- Canonical name is unique (case-insensitive) for non-deleted properties.
 -- Codex round-2 important #4: same canonical-entity contract as brands.
+-- Codex round-3 important #3: defensive cleanup before the unique index.
+update properties p
+set is_deleted = true,
+    updated_at = now()
+from (
+  select id,
+    row_number() over (
+      partition by lower(canonical_name)
+      order by created_at, id
+    ) as rn
+  from properties
+  where is_deleted = false
+) ranked
+where p.id = ranked.id and ranked.rn > 1;
+
 drop index if exists properties_canonical_name_idx;
 create unique index if not exists properties_canonical_name_unique_idx
   on properties(lower(canonical_name))
@@ -233,8 +274,15 @@ create table if not exists sponsorships (
   renewal_target_date date,
   annual_value numeric(15, 2),
   currency text default 'USD',
-  value_source_item_id uuid references items(id) on delete set null,
-  value_source_corpus_id uuid references knowledge_items(id) on delete set null,
+  -- value_source FKs are ON DELETE RESTRICT (Codex round-3 important #1/#2):
+  -- deleting an item / knowledge_items row that a sponsorship cites as its
+  -- value source is blocked. Admin must explicitly null the value source
+  -- on the sponsorship first. The prior SET NULL + cascade-trigger pattern
+  -- was too permissive — an admin update that happened to null both
+  -- value_source columns silently erased the rights-fee claim instead of
+  -- being rejected by the value-source-required CHECK.
+  value_source_item_id uuid references items(id) on delete restrict,
+  value_source_corpus_id uuid references knowledge_items(id) on delete restrict,
   status text not null default 'rumored',
   source_item_ids uuid[] not null default '{}',
   deal_id uuid references deals(id) on delete set null,
@@ -418,43 +466,41 @@ create trigger sponsorships_source_items_invariants_trg
   for each row
   execute function sponsorships_source_items_invariants();
 
--- Codex round-2 important #1: value_source FK + CHECK constraint cascade
--- conflict. When the backing item or corpus row is deleted, PG's FK
--- ON DELETE SET NULL nulls value_source_item_id / value_source_corpus_id
--- on the sponsorship row. If annual_value was non-null and only one
--- source was set, that UPDATE would then violate the value-source-
--- required CHECK and block the original DELETE.
+-- Codex round-3 important #1/#2 + nit: the round-2 sponsorships_value_source_
+-- cascade trigger fired on ANY update that nulled both value-source columns,
+-- not just FK cascades. An admin UPDATE that accidentally cleared the source
+-- columns would silently null annual_value (and currency) instead of being
+-- rejected by the value-source-required CHECK. The trigger could not
+-- distinguish admin updates from cascade updates at the row level, and
+-- prompt-time detection via pg_trigger_depth() or similar is fragile.
 --
--- This BEFORE UPDATE trigger fires ahead of the CHECK: when both value
--- sources become null but annual_value is non-null, it nulls annual_value
--- (and the currency-required CHECK then also passes). The sponsorship
--- survives source deletion with no rights-fee claim — matching the
--- "source rows survive / no cascade into entity tables" posture by way
--- of degrading the claim rather than blocking the source operation.
---
--- Trigger runs on UPDATE only. On INSERT the round-1 CHECK is the right
--- enforcement — admin shouldn't be able to create a row with annual_value
--- but no source; let the CHECK reject directly.
-create or replace function sponsorships_value_source_cascade()
-returns trigger
-language plpgsql
-as $$
-begin
-  if new.annual_value is not null
-     and new.value_source_item_id is null
-     and new.value_source_corpus_id is null then
-    new.annual_value := null;
-    new.currency := null;
-  end if;
-  return new;
-end;
-$$;
-
+-- Replaced with ON DELETE RESTRICT on the FK columns (declared inline in
+-- the create table above, plus the alter-constraint statements below for
+-- idempotency on installs that previously applied round-2). Source-row
+-- deletion is now blocked when a sponsorship references the source; admin
+-- must null the value-source columns and annual_value explicitly first.
+-- This is the "deletion is rare and gated" posture from §3.
 drop trigger if exists sponsorships_value_source_cascade_trg on sponsorships;
-create trigger sponsorships_value_source_cascade_trg
-  before update on sponsorships
-  for each row
-  execute function sponsorships_value_source_cascade();
+drop function if exists sponsorships_value_source_cascade();
+
+-- Idempotently restate the FK posture for installs that applied round-2
+-- with ON DELETE SET NULL. Postgres assigns the default
+-- <table>_<column>_fkey name to the FKs declared inline above.
+alter table sponsorships
+  drop constraint if exists sponsorships_value_source_item_id_fkey;
+alter table sponsorships
+  add constraint sponsorships_value_source_item_id_fkey
+  foreign key (value_source_item_id)
+  references items(id)
+  on delete restrict;
+
+alter table sponsorships
+  drop constraint if exists sponsorships_value_source_corpus_id_fkey;
+alter table sponsorships
+  add constraint sponsorships_value_source_corpus_id_fkey
+  foreign key (value_source_corpus_id)
+  references knowledge_items(id)
+  on delete restrict;
 
 -- ============================================================================
 -- sponsorship_activations — per-asset rows under a Sponsorship
@@ -596,14 +642,19 @@ create index if not exists resolver_review_queue_correlation_idx
 --     deduplicate (was exact-case only).
 --   Codex round-2 important #5: dedupe is now case-INSENSITIVE — "Wells
 --     Fargo", "wells fargo", "WELLS FARGO" collapse to a single canonical
---     entry. Per-case-group winner is the lexicographically-first value
---     (which under ASCII puts uppercase variants first; deterministic).
---   Codex round-2 nit #1: output array ordering is now deterministic via
---     a trailing ORDER BY so audit diffs don't churn on benign reorders.
--- Case preservation note: the first lex-sorted variant per case-insensitive
--- group survives, so an ingestion of {"Wells Fargo", "WELLS FARGO"} stores
--- {"WELLS FARGO"}. Admin curation can edit aliases directly if a preferred
--- case is wanted.
+--     entry.
+--   Codex round-2 nit #1: output array ordering is deterministic via
+--     a trailing ORDER BY (case-insensitive lex) so audit diffs don't
+--     churn on benign reorders.
+--   Codex round-3 important #4: per-case-group winner now prefers "Title
+--     Case" variants (initial-uppercase + has-lowercase) over ALL-CAPS or
+--     all-lowercase. Heuristic: rank initial-uppercase first, then has-
+--     lowercase, then lex order as final tiebreaker. For input {"Wells
+--     Fargo", "wells fargo", "WELLS FARGO"}, the winner is "Wells Fargo".
+--
+-- Aliases are primarily for case-insensitive matching by the BP-2 resolver.
+-- User-facing entity display should use canonical_name; admin curation in
+-- BP-3 can edit aliases directly when a specific display variant is wanted.
 -- ============================================================================
 create or replace function order5_normalize_aliases(p_aliases text[])
 returns text[]
@@ -612,7 +663,7 @@ immutable
 as $$
   select coalesce(
     (
-      select array_agg(a order by a)
+      select array_agg(a order by lower(a), a)
       from (
         select distinct on (lower(a)) a
         from (
@@ -620,7 +671,15 @@ as $$
           from unnest(coalesce(p_aliases, '{}'::text[])) as t
         ) as trimmed
         where length(a) > 0
-        order by lower(a), a
+        order by
+          lower(a),
+          -- prefer variants that begin with an uppercase letter
+          case when a ~ '^[A-Z]' then 0 else 1 end,
+          -- among those, prefer variants that have at least one lowercase
+          -- letter (rejects pure ALL-CAPS)
+          case when a ~ '[a-z]' then 0 else 1 end,
+          -- deterministic final tiebreaker
+          a
       ) as deduped
     ),
     '{}'::text[]
