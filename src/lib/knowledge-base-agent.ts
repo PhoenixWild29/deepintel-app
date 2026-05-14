@@ -239,15 +239,87 @@ interface SentenceChunk {
   endIdx: number;
 }
 
+// Common English abbreviations whose trailing period is NOT a sentence
+// terminator. Cowork round-3 smoke caught the prior naive splitter
+// mis-splitting on decimal numbers — e.g. the model wrote
+// "brands spend $1.50 to $3.00 [corpus_id:ff741292]." and the
+// splitter cut at the period inside $1.50, treating "spend $1." as
+// its own (uncited) sentence and rejecting the entire answer.
+// The same class of bug would hit "Mr. Smith", "Inc.", "e.g.", etc.
+// Stored as lowercase tokens; the lookup lowercases the matched word.
+const COMMON_ABBREVIATIONS: ReadonlySet<string> = new Set([
+  "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st",
+  "inc", "corp", "ltd", "co", "llc", "plc",
+  "etc", "vs", "cf", "ca", "ie", "eg", "viz",
+  "no", "vol", "ed", "ch", "pp", "fig",
+  "am", "pm",
+]);
+
+// Compound abbreviations whose form is letter-period-letter (no word
+// boundary between). The trailing period is checked against these
+// patterns by looking back ~4 characters.
+const COMPOUND_ABBREVIATIONS: ReadonlyArray<RegExp> = [
+  /\b[uU]\.[sS]$/,
+  /\b[uU]\.[kK]$/,
+  /\b[uU]\.[nN]$/,
+  /\b[eE]\.[uU]$/,
+  /\b[eE]\.[gG]$/,
+  /\b[iI]\.[eE]$/,
+  /\b[aA]\.[mM]$/,
+  /\b[pP]\.[mM]$/,
+];
+
+function isAbbreviationEnd(text: string, periodIdx: number): boolean {
+  // The period is at periodIdx. First check compound patterns
+  // (which include their own preceding period).
+  const beforePeriod = text.slice(0, periodIdx);
+  for (const pat of COMPOUND_ABBREVIATIONS) {
+    if (pat.test(beforePeriod)) return true;
+  }
+  // Then check single-word abbreviations — grab the last word.
+  const m = beforePeriod.match(/([A-Za-z]+)$/);
+  if (!m) return false;
+  return COMMON_ABBREVIATIONS.has(m[1].toLowerCase());
+}
+
+/**
+ * Sentence-boundary detection. A terminator (. ! ?) is a sentence
+ * boundary ONLY when at least one of:
+ *
+ *   - It sits at end-of-string / end-of-line.
+ *   - It is followed by whitespace + the likely first character of
+ *     the next sentence: uppercase letter, opening bracket `[`
+ *     (for a citation tag at the start of the next sentence — rare
+ *     but possible), opening paren `(`, or quote mark.
+ *
+ * AND the terminator is NOT one of:
+ *
+ *   - The period inside a decimal number (digit-period-digit).
+ *     Cowork round-3 smoke surfaced this as the root cause of
+ *     deterministic Activation-query failures: the model emitted
+ *     "$1.50 to $3.00 [...]" correctly cited, but the splitter
+ *     cut at the first period and rejected the answer.
+ *   - The closing period of a common abbreviation (Mr., Dr., Inc.,
+ *     Corp., etc., U.S., e.g., i.e., a.m., p.m., ...).
+ *
+ * Worked examples (each one is a single test case in the comment
+ * here — if a future change breaks one, the smoke test will catch
+ * it but we want the documented behavior to live alongside the code):
+ *
+ *   "$1.50 to $3.00 [corpus_id:x]."     -> 1 sentence
+ *   "AOR stands for it [corpus_id:a]. It is widely used [corpus_id:a]."  -> 2 sentences
+ *   "Mr. Smith works at Inc. Corp."     -> 1 sentence
+ *   "Per e.g. and i.e. usage [corpus_id:a]."   -> 1 sentence
+ *   "U.S. dollars [corpus_id:a]."       -> 1 sentence
+ *   "Why? Because [corpus_id:a]."       -> 2 sentences (? + space + uppercase)
+ *   "The fee is $5. Five dollars [corpus_id:a]."  -> 2 sentences (period + space + uppercase, NOT a decimal)
+ */
 function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
   const chunks: SentenceChunk[] = [];
   // Strip code fences first — content inside fenced blocks isn't a
   // synthesis claim that needs grounding. We replace fenced content
   // with whitespace of equal length so offsets stay aligned.
   const stripped = markdown.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length));
-  // Walk line by line; within each line break into sentences by
-  // terminal punctuation. Skip lines that are pure markdown
-  // scaffolding (heading, horizontal rule, bare list bullet).
   let lineStart = 0;
   for (const line of stripped.split("\n")) {
     const lineEnd = lineStart + line.length;
@@ -263,27 +335,92 @@ function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
     }
     // Strip leading list-bullet / numbered-list markers, but DO keep
     // the rest of the line — the substantive content lives there.
-    const bulletStripped = lineText.replace(/^(\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s+)/, "");
-    if (bulletStripped.length === 0) {
+    const text = lineText.replace(/^(\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s+)/, "");
+    if (text.length === 0) {
       lineStart = lineEnd + 1;
       continue;
     }
-    // Sentence-split on terminal punctuation followed by whitespace
-    // or end-of-line. We keep the citation tags intact (no period
-    // inside a tag triggers a split).
-    const sentenceRe = /[^.!?]+[.!?]+|[^.!?]+$/g;
-    let sm: RegExpExecArray | null;
-    while ((sm = sentenceRe.exec(bulletStripped)) !== null) {
-      const sentenceText = sm[0].trim();
-      if (sentenceText.length === 0) continue;
-      // Approximate offset back into the original markdown. Good
-      // enough for citation-tag scoping; we don't depend on exact
-      // line ranges for anything downstream.
-      const offsetIntoLine = sm.index;
-      const absStart = lineStart + offsetIntoLine;
-      const absEnd = absStart + sm[0].length;
-      chunks.push({ text: sentenceText, startIdx: absStart, endIdx: absEnd });
+
+    // Imperative sentence-scan with decimal + abbreviation guards.
+    let prev = 0;
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch !== "." && ch !== "!" && ch !== "?") {
+        i++;
+        continue;
+      }
+
+      // Consume any additional terminators ("...", "?!").
+      let j = i + 1;
+      while (j < text.length && /[.!?]/.test(text[j])) j++;
+
+      // Look-behind guard: period inside a decimal number?
+      // Pattern is digit-period-digit. Only triggers on a single
+      // period, not "..." (which has no digit context).
+      if (ch === "." && j - i === 1 && i > 0 && /\d/.test(text[i - 1])) {
+        const afterChar = i + 1 < text.length ? text[i + 1] : "";
+        if (/\d/.test(afterChar)) {
+          // Decimal. NOT a boundary.
+          i = i + 1;
+          continue;
+        }
+      }
+
+      // Look-behind guard: closing period of a common abbreviation?
+      if (ch === "." && j - i === 1 && isAbbreviationEnd(text, i)) {
+        // Skip past this period; continue scanning for a real
+        // boundary later in the line.
+        i = j;
+        continue;
+      }
+
+      // Look-ahead: end-of-line, or whitespace + likely-next-sentence-start?
+      let isBoundary = false;
+      if (j >= text.length) {
+        isBoundary = true;
+      } else {
+        let k = j;
+        let sawWhitespace = false;
+        while (k < text.length && /\s/.test(text[k])) {
+          sawWhitespace = true;
+          k++;
+        }
+        if (sawWhitespace && k < text.length && /[A-Z\[("']/.test(text[k])) {
+          isBoundary = true;
+        }
+      }
+
+      if (isBoundary) {
+        const sentenceText = text.slice(prev, j).trim();
+        if (sentenceText.length > 0) {
+          chunks.push({
+            text: sentenceText,
+            startIdx: lineStart + prev,
+            endIdx: lineStart + j,
+          });
+        }
+        // Advance past the terminator and any following whitespace.
+        prev = j;
+        while (prev < text.length && /\s/.test(text[prev])) prev++;
+        i = prev;
+      } else {
+        i = j;
+      }
     }
+
+    // Final partial sentence at end-of-line.
+    if (prev < text.length) {
+      const sentenceText = text.slice(prev).trim();
+      if (sentenceText.length > 0) {
+        chunks.push({
+          text: sentenceText,
+          startIdx: lineStart + prev,
+          endIdx: lineStart + text.length,
+        });
+      }
+    }
+
     lineStart = lineEnd + 1;
   }
   return chunks;
