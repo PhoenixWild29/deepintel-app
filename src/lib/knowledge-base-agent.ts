@@ -228,36 +228,53 @@ interface ValidationError {
 }
 type ValidationResult = ValidationOk | ValidationError;
 
-// Split markdown into rough sentence units while preserving an offset
-// range into the original string so the citation-tag overlap check can
-// scope per-sentence. Strips markdown headers + horizontal rules and
-// pure-list-scaffold lines because those carry no factual content of
-// their own.
-interface SentenceChunk {
-  text: string;
-  startIdx: number;
-  endIdx: number;
-}
+// Split markdown into rough sentence units. Strips markdown headers
+// + horizontal rules and pure-list-scaffold lines because those carry
+// no factual content of their own. We previously tracked offset
+// ranges into the original string for per-sentence citation overlap
+// scoping; the validator now checks the sentence text directly via
+// sentenceHasCitation(), so offsets are unused and removed (Codex
+// round-3 important #4).
 
-// Common English abbreviations whose trailing period is NOT a sentence
-// terminator. Cowork round-3 smoke caught the prior naive splitter
-// mis-splitting on decimal numbers — e.g. the model wrote
-// "brands spend $1.50 to $3.00 [corpus_id:ff741292]." and the
-// splitter cut at the period inside $1.50, treating "spend $1." as
-// its own (uncited) sentence and rejecting the entire answer.
-// The same class of bug would hit "Mr. Smith", "Inc.", "e.g.", etc.
-// Stored as lowercase tokens; the lookup lowercases the matched word.
-const COMMON_ABBREVIATIONS: ReadonlySet<string> = new Set([
+// Abbreviation handling has two tiers. Codex round-3 blocker
+// review caught my prior implementation suppressing ALL abbrevs
+// unconditionally — that lets "X Inc. It also does Y [corpus_id:id]"
+// merge into one chunk where the "X Inc." claim is uncited but the
+// merged chunk gets a citation. The fix splits abbreviations into:
+//
+//   TITLE_PREFIX_ABBREVIATIONS — titles + degrees that almost
+//     always precede a proper noun within the SAME sentence
+//     ("Mr. Smith", "Dr. Jones", "Prof. Brown", "Ph.D."). Their
+//     period is never a sentence boundary even when followed by
+//     uppercase, because the uppercase IS the start of the proper
+//     noun, not the start of a new sentence.
+//
+//   NEUTRAL_ABBREVIATIONS — Latin phrases, list connectors, company
+//     suffixes ("e.g.", "etc.", "Inc.", "Corp.", "LLC"). Their
+//     period may or may not end a sentence depending on context.
+//     We suppress the boundary ONLY when the next non-whitespace
+//     character is lowercase (continuation). When followed by
+//     uppercase or other sentence-start markers, we let the
+//     standard look-ahead rule fire and split.
+const TITLE_PREFIX_ABBREVIATIONS: ReadonlySet<string> = new Set([
   "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st",
+  "hon", "rev", "gov", "sgt", "lt", "col", "pres", "sec",
+]);
+
+const NEUTRAL_ABBREVIATIONS: ReadonlySet<string> = new Set([
   "inc", "corp", "ltd", "co", "llc", "plc",
   "etc", "vs", "cf", "ca", "ie", "eg", "viz",
   "no", "vol", "ed", "ch", "pp", "fig",
   "am", "pm",
 ]);
 
-// Compound abbreviations whose form is letter-period-letter (no word
-// boundary between). The trailing period is checked against these
-// patterns by looking back ~4 characters.
+// Compound abbreviations whose form is letter-period-letter (e.g.
+// "U.S.", "e.g.", "a.m."). The PRIOR period (inside the compound)
+// is suppressed by the look-ahead rule — there's no whitespace
+// between "." and the following letter, so the standard rule
+// already declines to split. The TRAILING period of a compound
+// is treated as a neutral abbreviation: suppress on lowercase
+// continuation, allow boundary on uppercase.
 const COMPOUND_ABBREVIATIONS: ReadonlyArray<RegExp> = [
   /\b[uU]\.[sS]$/,
   /\b[uU]\.[kK]$/,
@@ -267,19 +284,25 @@ const COMPOUND_ABBREVIATIONS: ReadonlyArray<RegExp> = [
   /\b[iI]\.[eE]$/,
   /\b[aA]\.[mM]$/,
   /\b[pP]\.[mM]$/,
+  /\b[pP][hH]\.[dD]$/,  // Ph.D.
 ];
 
-function isAbbreviationEnd(text: string, periodIdx: number): boolean {
-  // The period is at periodIdx. First check compound patterns
-  // (which include their own preceding period).
+type AbbreviationKind = "title" | "neutral" | null;
+
+function abbreviationKind(text: string, periodIdx: number): AbbreviationKind {
   const beforePeriod = text.slice(0, periodIdx);
+  // Compound patterns get neutral treatment (suppress on lowercase
+  // continuation, allow boundary on uppercase).
   for (const pat of COMPOUND_ABBREVIATIONS) {
-    if (pat.test(beforePeriod)) return true;
+    if (pat.test(beforePeriod)) return "neutral";
   }
-  // Then check single-word abbreviations — grab the last word.
+  // Single-word lookups.
   const m = beforePeriod.match(/([A-Za-z]+)$/);
-  if (!m) return false;
-  return COMMON_ABBREVIATIONS.has(m[1].toLowerCase());
+  if (!m) return null;
+  const word = m[1].toLowerCase();
+  if (TITLE_PREFIX_ABBREVIATIONS.has(word)) return "title";
+  if (NEUTRAL_ABBREVIATIONS.has(word)) return "neutral";
+  return null;
 }
 
 /**
@@ -314,32 +337,20 @@ function isAbbreviationEnd(text: string, periodIdx: number): boolean {
  *   "Why? Because [corpus_id:a]."       -> 2 sentences (? + space + uppercase)
  *   "The fee is $5. Five dollars [corpus_id:a]."  -> 2 sentences (period + space + uppercase, NOT a decimal)
  */
-function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
-  const chunks: SentenceChunk[] = [];
+function chunkIntoFactualSentences(markdown: string): string[] {
+  const chunks: string[] = [];
   // Strip code fences first — content inside fenced blocks isn't a
-  // synthesis claim that needs grounding. We replace fenced content
-  // with whitespace of equal length so offsets stay aligned.
-  const stripped = markdown.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length));
-  let lineStart = 0;
+  // synthesis claim that needs grounding.
+  const stripped = markdown.replace(/```[\s\S]*?```/g, "");
   for (const line of stripped.split("\n")) {
-    const lineEnd = lineStart + line.length;
     const lineText = line.trim();
-    if (lineText.length === 0) {
-      lineStart = lineEnd + 1;
-      continue;
-    }
+    if (lineText.length === 0) continue;
     // Markdown header / horizontal rule — no factual content of its own.
-    if (/^#{1,6}\s/.test(lineText) || /^[-_*]{3,}$/.test(lineText)) {
-      lineStart = lineEnd + 1;
-      continue;
-    }
+    if (/^#{1,6}\s/.test(lineText) || /^[-_*]{3,}$/.test(lineText)) continue;
     // Strip leading list-bullet / numbered-list markers, but DO keep
     // the rest of the line — the substantive content lives there.
     const text = lineText.replace(/^(\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s+)/, "");
-    if (text.length === 0) {
-      lineStart = lineEnd + 1;
-      continue;
-    }
+    if (text.length === 0) continue;
 
     // Imperative sentence-scan with decimal + abbreviation guards.
     let prev = 0;
@@ -368,14 +379,44 @@ function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
       }
 
       // Look-behind guard: closing period of a common abbreviation?
-      if (ch === "." && j - i === 1 && isAbbreviationEnd(text, i)) {
-        // Skip past this period; continue scanning for a real
-        // boundary later in the line.
-        i = j;
-        continue;
+      // Two-tier handling per Codex round-3 blocker #2:
+      //   - "title" prefixes (Mr., Dr., Prof., Ph.D., ...) almost
+      //     always precede a proper noun in the SAME sentence, so
+      //     we suppress the boundary unconditionally.
+      //   - "neutral" abbreviations (Inc., Corp., etc., U.S., e.g.,
+      //     ...) may or may not end a sentence depending on what
+      //     follows. We suppress ONLY when the next non-whitespace
+      //     character is lowercase (continuation). When followed by
+      //     uppercase or other sentence-start markers, we fall
+      //     through and let the standard look-ahead rule decide.
+      if (ch === "." && j - i === 1) {
+        const kind = abbreviationKind(text, i);
+        if (kind === "title") {
+          // Always suppress for title prefixes.
+          i = j;
+          continue;
+        }
+        if (kind === "neutral") {
+          let look = j;
+          while (look < text.length && /\s/.test(text[look])) look++;
+          if (look < text.length && /[a-z]/.test(text[look])) {
+            // Lowercase continuation — same sentence.
+            i = j;
+            continue;
+          }
+          // Otherwise fall through to normal look-ahead.
+        }
       }
 
-      // Look-ahead: end-of-line, or whitespace + likely-next-sentence-start?
+      // Look-ahead: end-of-line, or whitespace + any character?
+      // Codex round-3 blocker #1: the prior look-ahead required the
+      // next char to be uppercase / `[` / `(` / quote, which merged
+      // lowercase- and digit-start sentences ("ok. yes it does") into
+      // the prior chunk and hid their (often uncited) claims behind
+      // one trailing citation. The broadened rule treats any
+      // post-whitespace character as a boundary trigger; the
+      // abbreviation guards above already cover the legitimate
+      // suppression cases.
       let isBoundary = false;
       if (j >= text.length) {
         isBoundary = true;
@@ -386,7 +427,7 @@ function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
           sawWhitespace = true;
           k++;
         }
-        if (sawWhitespace && k < text.length && /[A-Z\[("']/.test(text[k])) {
+        if (sawWhitespace && k < text.length) {
           isBoundary = true;
         }
       }
@@ -394,11 +435,7 @@ function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
       if (isBoundary) {
         const sentenceText = text.slice(prev, j).trim();
         if (sentenceText.length > 0) {
-          chunks.push({
-            text: sentenceText,
-            startIdx: lineStart + prev,
-            endIdx: lineStart + j,
-          });
+          chunks.push(sentenceText);
         }
         // Advance past the terminator and any following whitespace.
         prev = j;
@@ -413,15 +450,9 @@ function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
     if (prev < text.length) {
       const sentenceText = text.slice(prev).trim();
       if (sentenceText.length > 0) {
-        chunks.push({
-          text: sentenceText,
-          startIdx: lineStart + prev,
-          endIdx: lineStart + text.length,
-        });
+        chunks.push(sentenceText);
       }
     }
-
-    lineStart = lineEnd + 1;
   }
   return chunks;
 }
@@ -574,13 +605,13 @@ function validate(
   const sentences = chunkIntoFactualSentences(trimmed);
   for (const s of sentences) {
     // Skip pure-scaffolding (citation-tag-only, punctuation-only).
-    if (!sentenceHasLetters(s.text)) continue;
+    if (!sentenceHasLetters(s)) continue;
     // Skip lead-ins; the items they introduce are validated separately.
-    if (isListLeadIn(s.text)) continue;
-    if (!sentenceHasCitation(s.text)) {
+    if (isListLeadIn(s)) continue;
+    if (!sentenceHasCitation(s)) {
       // Truncate the sentence in the reason so audit_log args stay
       // sensible; the validation_reason is what the route stamps.
-      const snippet = s.text.slice(0, 120) + (s.text.length > 120 ? "…" : "");
+      const snippet = s.slice(0, 120) + (s.length > 120 ? "…" : "");
       return {
         ok: false,
         reason: `uncited factual sentence: ${snippet}`,
