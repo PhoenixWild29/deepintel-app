@@ -236,36 +236,86 @@ type ValidationResult = ValidationOk | ValidationError;
 // sentenceHasCitation(), so offsets are unused and removed (Codex
 // round-3 important #4).
 
-// Abbreviation handling has two tiers. Codex round-3 blocker
-// review caught my prior implementation suppressing ALL abbrevs
-// unconditionally — that lets "X Inc. It also does Y [corpus_id:id]"
-// merge into one chunk where the "X Inc." claim is uncited but the
-// merged chunk gets a citation. The fix splits abbreviations into:
+// Abbreviation handling has two tiers, with conditional suppression
+// in each tier driven by what character follows the period.
 //
-//   TITLE_PREFIX_ABBREVIATIONS — titles + degrees that almost
-//     always precede a proper noun within the SAME sentence
-//     ("Mr. Smith", "Dr. Jones", "Prof. Brown", "Ph.D."). Their
-//     period is never a sentence boundary even when followed by
-//     uppercase, because the uppercase IS the start of the proper
-//     noun, not the start of a new sentence.
+// Codex round-3 caught that unconditional suppression of EITHER tier
+// hides leaks:
+//   - Unconditional title: "...by Dr. it shows Y [corpus_id:id]"
+//     merges, the "...by Dr" claim slips uncited.
+//   - Unconditional neutral: "X Inc. It also does Y [corpus_id:id]"
+//     merges, the "X Inc." claim slips uncited.
+//
+// The round-4 calibration: each tier suppresses only when the next
+// non-whitespace character looks like a continuation of the SAME
+// sentence, not the start of a NEW sentence.
+//
+//   TITLE_PREFIX_ABBREVIATIONS — titles + degrees that typically
+//     precede a proper noun in the SAME sentence ("Mr. Smith",
+//     "Dr. Jones", "Prof. Brown"). Suppress only on uppercase
+//     letter (proper noun continuation). Fall through on lowercase
+//     / digit / other so "...by Dr. it shows X" splits into
+//     "...by Dr" + "it shows X".
+//     Residual limitation: "Dr. Smith oversees revenue" (where the
+//     model wrote a run-on with "Smith" as both the doctor's name
+//     AND the subject of the next clause) still merges — there's no
+//     splitter heuristic that catches this without breaking every
+//     legitimate "Title + ProperNoun" sentence. An LLM-verification
+//     pass parallel to the Strategy Oversight Agent would close this
+//     gap; that's a v0.2 deferral, same posture as the per-paragraph
+//     relaxation rejected in round-3.
 //
 //   NEUTRAL_ABBREVIATIONS — Latin phrases, list connectors, company
-//     suffixes ("e.g.", "etc.", "Inc.", "Corp.", "LLC"). Their
-//     period may or may not end a sentence depending on context.
-//     We suppress the boundary ONLY when the next non-whitespace
-//     character is lowercase (continuation). When followed by
-//     uppercase or other sentence-start markers, we let the
-//     standard look-ahead rule fire and split.
+//     suffixes, calendar / numbered-reference abbrevs ("e.g.",
+//     "etc.", "Inc.", "Corp.", "LLC", "Jan.", "No.", "Sept."). The
+//     common business-writing form is "Inc. is", "No. 1", "Jan. 15"
+//     — lowercase continuation or digit continuation. Suppress on
+//     lowercase letter OR digit; fall through on uppercase so
+//     "Inc. It also..." or "U.S. Treasury" gets a chance to split.
+//     The "U.S. Treasury" false-split is the cost of catching the
+//     "Inc. It also..." leak — accepted as known limitation for
+//     proper-noun compound continuations.
+//
+// Codex round-3 nit #5: "St." (Saint / Street) is genuinely
+// ambiguous between title-prefix usage ("St. Louis Cardinals") and
+// neutral usage in business writing. Moved to NEUTRAL — lowercase /
+// digit continuation still suppresses, so "St. Louis Cardinals"
+// (lowercase L? no, uppercase) ... actually that splits under the
+// neutral rule. The sports-biz corpus does write "St. Louis" with
+// uppercase L, which would false-split. Accepted as part of the
+// same proper-noun-compound limitation: rare enough that the cost
+// of catching real "St." sentence-enders is worth it. If smoke
+// surfaces it, we promote a narrower compound regex for "St."
+// specifically.
 const TITLE_PREFIX_ABBREVIATIONS: ReadonlySet<string> = new Set([
-  "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st",
-  "hon", "rev", "gov", "sgt", "lt", "col", "pres", "sec",
+  "mr", "mrs", "ms", "dr", "prof", "sr", "jr",
+  "hon", "rev", "gov", "sgt", "lt", "col", "pres",
+  "ph",  // Ph.D. — added round-3 per Codex item 2 to cover the
+         // (rare) "Ph. D." form with internal space; the no-space
+         // "Ph.D." form was already safe via the no-whitespace
+         // look-ahead path.
 ]);
 
 const NEUTRAL_ABBREVIATIONS: ReadonlySet<string> = new Set([
+  // Company suffixes.
   "inc", "corp", "ltd", "co", "llc", "plc",
+  // Latin / connector.
   "etc", "vs", "cf", "ca", "ie", "eg", "viz",
+  // Reference / numbered.
   "no", "vol", "ed", "ch", "pp", "fig",
+  "art", "para", "sec",  // article, paragraph, section (round-3 item 3)
+  // Time.
   "am", "pm",
+  // Calendar month abbreviations (round-3 item 3). Skip "may" —
+  // ambiguous with the modal verb and almost always written in
+  // full anyway.
+  "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+  "oct", "nov", "dec",
+  // St. (Saint / Street) — round-3 nit #5. Moved from title to
+  // neutral because business writing uses it both as title-like and
+  // as standalone, and the conditional suppression is the right
+  // default.
+  "st",
 ]);
 
 // Compound abbreviations whose form is letter-period-letter (e.g.
@@ -340,8 +390,10 @@ function abbreviationKind(text: string, periodIdx: number): AbbreviationKind {
 function chunkIntoFactualSentences(markdown: string): string[] {
   const chunks: string[] = [];
   // Strip code fences first — content inside fenced blocks isn't a
-  // synthesis claim that needs grounding.
-  const stripped = markdown.replace(/```[\s\S]*?```/g, "");
+  // synthesis claim that needs grounding. Replace with "\n\n" rather
+  // than "" (round-3 item 4) so an inline fence between two clauses
+  // doesn't concatenate them into a single artificial line.
+  const stripped = markdown.replace(/```[\s\S]*?```/g, "\n\n");
   for (const line of stripped.split("\n")) {
     const lineText = line.trim();
     if (lineText.length === 0) continue;
@@ -379,32 +431,41 @@ function chunkIntoFactualSentences(markdown: string): string[] {
       }
 
       // Look-behind guard: closing period of a common abbreviation?
-      // Two-tier handling per Codex round-3 blocker #2:
-      //   - "title" prefixes (Mr., Dr., Prof., Ph.D., ...) almost
-      //     always precede a proper noun in the SAME sentence, so
-      //     we suppress the boundary unconditionally.
-      //   - "neutral" abbreviations (Inc., Corp., etc., U.S., e.g.,
-      //     ...) may or may not end a sentence depending on what
-      //     follows. We suppress ONLY when the next non-whitespace
-      //     character is lowercase (continuation). When followed by
-      //     uppercase or other sentence-start markers, we fall
-      //     through and let the standard look-ahead rule decide.
+      // Round-4 conditional suppression in both tiers (per Codex
+      // round-3 blocker + items 2/3/5):
+      //   - "title" prefix (Mr., Dr., Prof., Ph., St. moved out):
+      //     suppress only on uppercase letter continuation (proper
+      //     noun pattern). Fall through on lowercase / digit / other
+      //     so "...by Dr. it shows X" splits and the uncited "...by
+      //     Dr" chunk is caught by the validator.
+      //   - "neutral" (Inc., Corp., etc., U.S., e.g., Jan., No., St.):
+      //     suppress on lowercase letter OR digit continuation —
+      //     this catches the common business-writing forms
+      //     "Inc. is widely used", "No. 1", "Jan. 15", "Sept. 3".
+      //     Fall through on uppercase so "Inc. It also..." splits.
       if (ch === "." && j - i === 1) {
         const kind = abbreviationKind(text, i);
-        if (kind === "title") {
-          // Always suppress for title prefixes.
-          i = j;
-          continue;
-        }
-        if (kind === "neutral") {
+        if (kind === "title" || kind === "neutral") {
           let look = j;
           while (look < text.length && /\s/.test(text[look])) look++;
-          if (look < text.length && /[a-z]/.test(text[look])) {
-            // Lowercase continuation — same sentence.
-            i = j;
-            continue;
+          const nextChar = look < text.length ? text[look] : "";
+          if (kind === "title") {
+            // Suppress only when next char is an uppercase letter
+            // (proper noun continuation, the dominant pattern).
+            if (/[A-Z]/.test(nextChar)) {
+              i = j;
+              continue;
+            }
+          } else {
+            // Neutral: suppress on lowercase letter OR digit
+            // (continuation prose OR numbered reference like
+            // "No. 1", "Jan. 15", "Sept. 3").
+            if (/[a-z0-9]/.test(nextChar)) {
+              i = j;
+              continue;
+            }
           }
-          // Otherwise fall through to normal look-ahead.
+          // Otherwise fall through to the standard look-ahead.
         }
       }
 
