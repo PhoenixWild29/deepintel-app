@@ -516,8 +516,11 @@ export interface StrategyVersionSummary {
 // payloads.
 // ============================================================================
 
-// Locked enums from Spec_Order_5 §2.3. Keep these unions in lockstep with the
-// CHECK constraints in supabase/migrations/0018_brand_property_entities.sql;
+// Locked enums from Spec_Order_5 §2.1 (BrandVertical), §2.2 (PropertyKind,
+// PropertySportCategory), and §2.3 (SponsorshipDesignation,
+// SponsorshipCategory, SponsorshipStatus, ActivationAssetKind,
+// ResolverReviewStatus). Keep these unions in lockstep with the CHECK
+// constraints in supabase/migrations/0018_brand_property_entities.sql;
 // any change here requires a matching migration change in the same commit.
 export type BrandVertical =
   | "financial_services"
@@ -696,7 +699,11 @@ export interface SponsorshipActivation {
 
 export interface ResolverReviewQueueEntry {
   id: string;
-  source_item_id: string;
+  // source_item_id is nullable + on delete set null so forensic content
+  // (candidate IDs, confidence floats, LLM rationale, correlation id)
+  // survives if the source item is later cleaned up. The queue is an
+  // audit surface; see Codex round-1 BP-1 review.
+  source_item_id: string | null;
   // Match against existing canonical rows. Null when the resolver did not
   // find a confident match; the *_new_*_name fields carry the parsed text
   // the resolver wants admin to consider for a new canonical row.

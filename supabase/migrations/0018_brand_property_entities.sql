@@ -61,8 +61,17 @@
 --     populated when annual_value is non-null.
 --   - Activation assets are real or absent. CHECK constraint requires at
 --     least one of asset_url or asset_file_ref.
---   - sponsorships.source_item_ids is append-only — DB trigger prevents
---     removal of existing ids on UPDATE.
+--   - sponsorships.source_item_ids is append-only AND duplicate-free —
+--     DB trigger prevents removal of existing ids on UPDATE and rejects
+--     duplicate ids on any operation.
+--   - Empty / whitespace / duplicate aliases on brands and properties are
+--     normalized away by a BEFORE INSERT OR UPDATE trigger. Callers can
+--     ship messy alias arrays; the canonical form on disk is always
+--     trimmed, non-empty, exact-case-deduplicated.
+--   - Rights fees are non-negative when present; currency is ISO 4217
+--     (three uppercase letters) when present; currency is required when
+--     annual_value is set.
+--   - Activation asset references are present AND non-empty.
 
 create extension if not exists "uuid-ossp";
 
@@ -266,6 +275,31 @@ alter table sponsorships
     or value_source_corpus_id is not null
   );
 
+-- Rights fees are non-negative when present (Codex round-1 important #2).
+-- A 0 value is allowed because in-kind / barter sponsorships legitimately
+-- have $0 disclosed cash value; negative values never make sense.
+alter table sponsorships
+  drop constraint if exists sponsorships_annual_value_nonneg_check;
+alter table sponsorships
+  add constraint sponsorships_annual_value_nonneg_check
+  check (annual_value is null or annual_value >= 0);
+
+-- Currency is ISO 4217 (three uppercase letters) when present, and is
+-- required when annual_value is non-null. The 'USD' default kicks in
+-- on INSERT only — explicit nulls are allowed when annual_value is also
+-- null. Codex round-1 important #3.
+alter table sponsorships
+  drop constraint if exists sponsorships_currency_format_check;
+alter table sponsorships
+  add constraint sponsorships_currency_format_check
+  check (currency is null or currency ~ '^[A-Z]{3}$');
+
+alter table sponsorships
+  drop constraint if exists sponsorships_currency_required_when_value_check;
+alter table sponsorships
+  add constraint sponsorships_currency_required_when_value_check
+  check (annual_value is null or currency is not null);
+
 create index if not exists sponsorships_brand_idx
   on sponsorships(brand_id)
   where is_deleted = false;
@@ -285,43 +319,68 @@ create index if not exists sponsorships_deal_idx
 create index if not exists sponsorships_source_items_gin_idx
   on sponsorships using gin(source_item_ids);
 
--- A given Brand × Property pair can have multiple Sponsorship rows over time
--- (renewals, new designations under the same parties), but at most ONE
--- active row at any moment. Partial unique index enforces this.
-create unique index if not exists sponsorships_one_active_per_pair
-  on sponsorships(brand_id, property_id)
+-- At most ONE active sponsorship per Brand × Property × Designation triple
+-- (Codex round-1 important #4). The prior version unique'd on (brand_id,
+-- property_id) only, which would have forbidden legitimate concurrent
+-- relationships like "Wells Fargo = title_sponsor + official_supplier of
+-- PGA TOUR". Including designation in the key permits distinct rights to
+-- coexist while still blocking duplicate active rows of the same designation.
+-- The marketing string `designation_text` is intentionally NOT in the key;
+-- two designation_text variants for the same enum should still collide.
+create unique index if not exists sponsorships_one_active_per_designation
+  on sponsorships(brand_id, property_id, designation)
   where status = 'active' and is_deleted = false;
 
--- Spec §2.3 + §3 append-only contract on source_item_ids. New items can be
--- added when a renewal / extension / termination signal lands; existing ids
--- can never be removed. The DB enforces it so an admin mistake or a buggy
--- backfill path can't silently lose provenance.
-create or replace function sponsorships_source_items_append_only()
+-- Spec §2.3 + §3 invariants on source_item_ids:
+--   (a) duplicate-free — same id may not appear twice in the array (any op)
+--   (b) append-only on UPDATE — existing ids cannot be removed
+-- The DB enforces both so an admin mistake or a buggy backfill path can't
+-- silently lose provenance or distort provenance counts. Codex round-1
+-- important #5: duplicate-uuid case was previously unguarded.
+create or replace function sponsorships_source_items_invariants()
 returns trigger
 language plpgsql
 as $$
 declare
   old_id uuid;
+  unique_count int;
+  total_count int;
 begin
-  if old.source_item_ids is null then
-    return new;
-  end if;
-  foreach old_id in array old.source_item_ids loop
-    if not (old_id = any(coalesce(new.source_item_ids, '{}'::uuid[]))) then
+  -- (a) Reject duplicate ids within source_item_ids on any operation.
+  total_count := coalesce(cardinality(new.source_item_ids), 0);
+  if total_count > 0 then
+    select count(distinct id) into unique_count
+    from unnest(new.source_item_ids) as id;
+    if unique_count <> total_count then
       raise exception
-        'sponsorships.source_item_ids is append-only: id % was removed (row=%)',
-        old_id, old.id;
+        'sponsorships.source_item_ids contains duplicate ids (row=%)',
+        new.id;
     end if;
-  end loop;
+  end if;
+
+  -- (b) Append-only on UPDATE: existing ids cannot be removed.
+  if TG_OP = 'UPDATE' and old.source_item_ids is not null then
+    foreach old_id in array old.source_item_ids loop
+      if not (old_id = any(coalesce(new.source_item_ids, '{}'::uuid[]))) then
+        raise exception
+          'sponsorships.source_item_ids is append-only: id % was removed (row=%)',
+          old_id, old.id;
+      end if;
+    end loop;
+  end if;
+
   return new;
 end;
 $$;
 
+-- Drop the legacy trigger name from the round-1 implementation, then create
+-- the merged invariants trigger covering both INSERT and UPDATE.
 drop trigger if exists sponsorships_source_items_append_only_trg on sponsorships;
-create trigger sponsorships_source_items_append_only_trg
-  before update on sponsorships
+drop trigger if exists sponsorships_source_items_invariants_trg on sponsorships;
+create trigger sponsorships_source_items_invariants_trg
+  before insert or update on sponsorships
   for each row
-  execute function sponsorships_source_items_append_only();
+  execute function sponsorships_source_items_invariants();
 
 -- ============================================================================
 -- sponsorship_activations — per-asset rows under a Sponsorship
@@ -351,12 +410,17 @@ alter table sponsorship_activations
   );
 
 -- Spec §3 content rule: an activation asset is real or absent. At least one
--- of asset_url or asset_file_ref must be populated.
+-- of asset_url or asset_file_ref must be populated AND non-empty.
+-- Codex round-1 important #1: prior version allowed asset_url = '' to satisfy
+-- the constraint while carrying no usable reference.
 alter table sponsorship_activations
   drop constraint if exists sponsorship_activations_asset_reference_check;
 alter table sponsorship_activations
   add constraint sponsorship_activations_asset_reference_check
-  check (asset_url is not null or asset_file_ref is not null);
+  check (
+    (asset_url is not null and length(trim(asset_url)) > 0)
+    or (asset_file_ref is not null and length(trim(asset_file_ref)) > 0)
+  );
 
 create index if not exists sponsorship_activations_sponsorship_idx
   on sponsorship_activations(sponsorship_id, published_at desc);
@@ -369,9 +433,15 @@ create index if not exists sponsorship_activations_kind_idx
 -- admin approval before they promote to canonical brand/property/sponsorship
 -- rows
 -- ============================================================================
+-- Note on FK posture: source_item_id is nullable + on delete set null so
+-- forensic content (candidate IDs, confidence floats, LLM rationale,
+-- correlation id) survives if the source item is later cleaned up. The
+-- queue is an audit surface; Codex round-1 important #6 flagged the prior
+-- on-delete-cascade as inconsistent with the spec's "source rows survive /
+-- no cascade into entity tables" posture.
 create table if not exists resolver_review_queue (
   id uuid primary key default uuid_generate_v4(),
-  source_item_id uuid not null references items(id) on delete cascade,
+  source_item_id uuid references items(id) on delete set null,
   candidate_brand_id uuid references brands(id) on delete set null,
   candidate_property_id uuid references properties(id) on delete set null,
   candidate_sponsorship_id uuid references sponsorships(id) on delete set null,
@@ -443,9 +513,65 @@ create index if not exists resolver_review_queue_correlation_idx
   on resolver_review_queue(resolver_correlation_id);
 
 -- ============================================================================
--- updated_at autoset trigger for brands / properties / sponsorships
+-- Alias normalization for brands + properties (Codex round-1 important #7).
+-- Strips whitespace, drops empty entries, deduplicates exact-case. Case-
+-- insensitive matching is BP-2's responsibility — at this layer we preserve
+-- case (so "Wells" and "WELLS" survive as distinct aliases if both ingested)
+-- and just guarantee no '', '   ', or repeated-exact-case noise.
 -- ============================================================================
-create or replace function set_updated_at_now()
+create or replace function order5_normalize_aliases(p_aliases text[])
+returns text[]
+language sql
+immutable
+as $$
+  select coalesce(
+    array(
+      select distinct trim(a)
+      from unnest(coalesce(p_aliases, '{}'::text[])) as a
+      where length(trim(a)) > 0
+    ),
+    '{}'::text[]
+  )
+$$;
+
+create or replace function brands_normalize_aliases()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.aliases = order5_normalize_aliases(new.aliases);
+  return new;
+end;
+$$;
+
+drop trigger if exists brands_normalize_aliases_trg on brands;
+create trigger brands_normalize_aliases_trg
+  before insert or update on brands
+  for each row
+  execute function brands_normalize_aliases();
+
+create or replace function properties_normalize_aliases()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.aliases = order5_normalize_aliases(new.aliases);
+  return new;
+end;
+$$;
+
+drop trigger if exists properties_normalize_aliases_trg on properties;
+create trigger properties_normalize_aliases_trg
+  before insert or update on properties
+  for each row
+  execute function properties_normalize_aliases();
+
+-- ============================================================================
+-- updated_at autoset trigger for brands / properties / sponsorships.
+-- Codex round-1 nit #2: function name namespaced to order5_ so future
+-- migrations defining their own touch-updated-at helpers don't collide.
+-- ============================================================================
+create or replace function order5_set_updated_at()
 returns trigger
 language plpgsql
 as $$
@@ -459,19 +585,19 @@ drop trigger if exists brands_set_updated_at_trg on brands;
 create trigger brands_set_updated_at_trg
   before update on brands
   for each row
-  execute function set_updated_at_now();
+  execute function order5_set_updated_at();
 
 drop trigger if exists properties_set_updated_at_trg on properties;
 create trigger properties_set_updated_at_trg
   before update on properties
   for each row
-  execute function set_updated_at_now();
+  execute function order5_set_updated_at();
 
 drop trigger if exists sponsorships_set_updated_at_trg on sponsorships;
 create trigger sponsorships_set_updated_at_trg
   before update on sponsorships
   for each row
-  execute function set_updated_at_now();
+  execute function order5_set_updated_at();
 
 -- ============================================================================
 -- B4a RLS posture: service-role-only. Read + write goes through server
