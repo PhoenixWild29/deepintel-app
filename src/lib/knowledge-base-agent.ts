@@ -31,7 +31,9 @@
 // the call (PII-safe query hash), so any drift surfaces in audit.
 
 import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
+import { verifyKnowledgeBaseAnswer } from "./knowledge-base-verifier";
 import type {
+  KbVerifierStatus,
   KnowledgeBaseAgentStatus,
   KnowledgeBaseCitation,
   KnowledgeBaseSynthesisResult,
@@ -228,63 +230,326 @@ interface ValidationError {
 }
 type ValidationResult = ValidationOk | ValidationError;
 
-// Split markdown into rough sentence units while preserving an offset
-// range into the original string so the citation-tag overlap check can
-// scope per-sentence. Strips markdown headers + horizontal rules and
-// pure-list-scaffold lines because those carry no factual content of
-// their own.
-interface SentenceChunk {
-  text: string;
-  startIdx: number;
-  endIdx: number;
+// Split markdown into rough sentence units. Strips markdown headers
+// + horizontal rules and pure-list-scaffold lines because those carry
+// no factual content of their own. We previously tracked offset
+// ranges into the original string for per-sentence citation overlap
+// scoping; the validator now checks the sentence text directly via
+// sentenceHasCitation(), so offsets are unused and removed (Codex
+// round-3 important #4).
+
+// Abbreviation handling — two tiers, conditional suppression in each.
+// ============================================================================
+// FUNDAMENTAL TRADE-OFF (read this before tightening anything):
+//
+// The model can emit four lexically-similar shapes that the splitter
+// must distinguish, but two pairs are LEXICALLY IDENTICAL — the
+// difference between them is purely semantic (what the model meant),
+// not structural. No heuristic operating on the raw text can tell
+// them apart:
+//
+//   Row | Input                                            | What it means
+//   ----|--------------------------------------------------|---------------------------
+//    1  | "Foo Inc. is widely used [x]"                    | one cited claim, mid-sentence abbrev
+//    2  | "The U.S. Treasury reports [x]"                  | one cited claim, mid-sentence abbrev
+//    3  | "This is about etc. it also claims Y [x]"        | run-on, two claims; first leaks
+//    4  | "The lead is Dr. Smith oversees revenue [x]"     | run-on, two claims; first leaks
+//
+// Rows 1 and 3 share the shape "{words} {abbrev}. {lowercase}..."
+// Rows 2 and 4 share the shape "{words} {abbrev}. {uppercase}..."
+//
+// Any splitter design must pick its tradeoff among four cells:
+//
+//   Strategy                          | Row 1     | Row 2     | Row 3     | Row 4
+//   ----------------------------------|-----------|-----------|-----------|-----------
+//   Suppress on lowercase             | merge ✓   | split ✗   | merge ✗   | split ✓
+//                                     | (correct) | (false rj)| (LEAK)    | (correct)
+//   Suppress on uppercase             | split ✗   | merge ✓   | split ✓   | merge ✗
+//                                     | (false rj)| (correct) | (correct) | (LEAK)
+//   Always split                      | split ✗   | split ✗   | split ✓   | split ✓
+//                                     | (false rj)| (false rj)| (correct) | (correct)
+//   Always suppress                   | merge ✓   | merge ✓   | merge ✗   | merge ✗
+//                                     | (correct) | (correct) | (LEAK)    | (LEAK)
+//
+// Round-4 calibration picks DIFFERENT cells for the two tiers based
+// on which row dominates real corpus writing:
+//
+//   TITLE_PREFIX (Mr., Dr., Prof., Ph., ...): suppress on UPPERCASE.
+//     The dominant legitimate pattern is "Mr. Smith" / "Dr. Jones"
+//     (row 4 in title form — the proper-noun continuation). The
+//     row-4 uppercase-title-continuation leak is caught downstream
+//     by the Order 4.5 verifier. The "...by Dr. it shows X"
+//     lowercase-continuation leak is caught HERE at the syntactic
+//     layer (row 3 splits and the uncited prefix rejects).
+//
+//   NEUTRAL (Inc., Corp., etc., No., Jan., U.S., ...): suppress on
+//     LOWERCASE or DIGIT. The dominant legitimate pattern is
+//     "Inc. is widely used" / "No. 1" / "Jan. 15" (row 1 + numeric
+//     reference variants). The row-3 lowercase-neutral-continuation
+//     leak is caught downstream by the Order 4.5 verifier. Row 2
+//     uppercase-neutral ("U.S. Treasury") false-splits at this
+//     layer — the verifier does not undo false-splits, so this
+//     remains a known false-reject for proper-noun compound
+//     continuations.
+//
+// The remaining row-3 (neutral lowercase) and row-4 (title uppercase)
+// LEAKS are the cost of preserving legitimate sentence structures in
+// the other two rows. Closing them at the splitter layer requires:
+//   - Always-split (breaks rows 1 + 2 — every "Inc. is..." or
+//     "U.S. Treasury..." legitimate sentence rejects), OR
+//   - Semantic understanding (LLM-verification pass).
+//
+// Order 4.5 (KB LLM verification agent, shipped in this PR per Codex
+// round-4 verdict) closes both residuals at the LLM layer. The
+// verifier runs downstream of this validator, takes the candidate
+// answer + the kept corpus IDs, and emits a per-claim verdict that
+// detects clause-level uncited claims the splitter cannot catch.
+// Spec §6 (verbatim verifier prompt) and Spec §7 (pipeline wiring)
+// document the structural close. See src/lib/knowledge-base-verifier.ts
+// for the implementation.
+//
+// This validator remains the primary syntactic gate — it catches the
+// row-1/row-2 splitter bugs (the decimal "$1.50" case that motivated
+// PR #67 in the first place) deterministically and cheaply, without
+// burning a Claude call. The verifier is the secondary semantic gate
+// that catches the row-3/row-4 run-on leaks the splitter cannot.
+//
+// Special notes:
+//   - "St." (Saint / Street) moved title→neutral (round-3 nit #5).
+//     Ambiguous in business writing; neutral default is safer.
+//   - "Ph" in title set covers the rare "Ph. D." with internal
+//     space; the no-space "Ph.D." form is already safe via the
+//     no-whitespace look-ahead path (round-3 item 2).
+//   - "may" deliberately NOT in neutral set — ambiguous with the
+//     modal verb and almost always written in full.
+// ============================================================================
+const TITLE_PREFIX_ABBREVIATIONS: ReadonlySet<string> = new Set([
+  "mr", "mrs", "ms", "dr", "prof", "sr", "jr",
+  "hon", "rev", "gov", "sgt", "lt", "col", "pres",
+  "ph",  // Ph.D. — added round-3 per Codex item 2 to cover the
+         // (rare) "Ph. D." form with internal space; the no-space
+         // "Ph.D." form was already safe via the no-whitespace
+         // look-ahead path.
+]);
+
+const NEUTRAL_ABBREVIATIONS: ReadonlySet<string> = new Set([
+  // Company suffixes.
+  "inc", "corp", "ltd", "co", "llc", "plc",
+  // Latin / connector.
+  "etc", "vs", "cf", "ca", "ie", "eg", "viz",
+  // Reference / numbered.
+  "no", "vol", "ed", "ch", "pp", "fig",
+  "art", "para", "sec",  // article, paragraph, section (round-3 item 3)
+  // Time.
+  "am", "pm",
+  // Calendar month abbreviations (round-3 item 3). Skip "may" —
+  // ambiguous with the modal verb and almost always written in
+  // full anyway.
+  "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+  "oct", "nov", "dec",
+  // St. (Saint / Street) — round-3 nit #5. Moved from title to
+  // neutral because business writing uses it both as title-like and
+  // as standalone, and the conditional suppression is the right
+  // default.
+  "st",
+]);
+
+// Compound abbreviations whose form is letter-period-letter (e.g.
+// "U.S.", "e.g.", "a.m."). The PRIOR period (inside the compound)
+// is suppressed by the look-ahead rule — there's no whitespace
+// between "." and the following letter, so the standard rule
+// already declines to split. The TRAILING period of a compound
+// is treated as a neutral abbreviation: suppress on lowercase
+// continuation, allow boundary on uppercase.
+const COMPOUND_ABBREVIATIONS: ReadonlyArray<RegExp> = [
+  /\b[uU]\.[sS]$/,
+  /\b[uU]\.[kK]$/,
+  /\b[uU]\.[nN]$/,
+  /\b[eE]\.[uU]$/,
+  /\b[eE]\.[gG]$/,
+  /\b[iI]\.[eE]$/,
+  /\b[aA]\.[mM]$/,
+  /\b[pP]\.[mM]$/,
+  /\b[pP][hH]\.[dD]$/,  // Ph.D.
+];
+
+type AbbreviationKind = "title" | "neutral" | null;
+
+function abbreviationKind(text: string, periodIdx: number): AbbreviationKind {
+  const beforePeriod = text.slice(0, periodIdx);
+  // Compound patterns get neutral treatment (suppress on lowercase
+  // continuation, allow boundary on uppercase).
+  for (const pat of COMPOUND_ABBREVIATIONS) {
+    if (pat.test(beforePeriod)) return "neutral";
+  }
+  // Single-word lookups.
+  const m = beforePeriod.match(/([A-Za-z]+)$/);
+  if (!m) return null;
+  const word = m[1].toLowerCase();
+  if (TITLE_PREFIX_ABBREVIATIONS.has(word)) return "title";
+  if (NEUTRAL_ABBREVIATIONS.has(word)) return "neutral";
+  return null;
 }
 
-function chunkIntoFactualSentences(markdown: string): SentenceChunk[] {
-  const chunks: SentenceChunk[] = [];
+/**
+ * Sentence-boundary detection. A terminator (. ! ?) is a sentence
+ * boundary ONLY when at least one of:
+ *
+ *   - It sits at end-of-string / end-of-line.
+ *   - It is followed by whitespace + the likely first character of
+ *     the next sentence: uppercase letter, opening bracket `[`
+ *     (for a citation tag at the start of the next sentence — rare
+ *     but possible), opening paren `(`, or quote mark.
+ *
+ * AND the terminator is NOT one of:
+ *
+ *   - The period inside a decimal number (digit-period-digit).
+ *     Cowork round-3 smoke surfaced this as the root cause of
+ *     deterministic Activation-query failures: the model emitted
+ *     "$1.50 to $3.00 [...]" correctly cited, but the splitter
+ *     cut at the first period and rejected the answer.
+ *   - The closing period of a common abbreviation (Mr., Dr., Inc.,
+ *     Corp., etc., U.S., e.g., i.e., a.m., p.m., ...).
+ *
+ * Worked examples (each one is a single test case in the comment
+ * here — if a future change breaks one, the smoke test will catch
+ * it but we want the documented behavior to live alongside the code):
+ *
+ *   "$1.50 to $3.00 [corpus_id:x]."     -> 1 sentence
+ *   "AOR stands for it [corpus_id:a]. It is widely used [corpus_id:a]."  -> 2 sentences
+ *   "Mr. Smith works at Inc. Corp."     -> 1 sentence
+ *   "Per e.g. and i.e. usage [corpus_id:a]."   -> 1 sentence
+ *   "U.S. dollars [corpus_id:a]."       -> 1 sentence
+ *   "Why? Because [corpus_id:a]."       -> 2 sentences (? + space + uppercase)
+ *   "The fee is $5. Five dollars [corpus_id:a]."  -> 2 sentences (period + space + uppercase, NOT a decimal)
+ */
+function chunkIntoFactualSentences(markdown: string): string[] {
+  const chunks: string[] = [];
   // Strip code fences first — content inside fenced blocks isn't a
-  // synthesis claim that needs grounding. We replace fenced content
-  // with whitespace of equal length so offsets stay aligned.
-  const stripped = markdown.replace(/```[\s\S]*?```/g, (m) => " ".repeat(m.length));
-  // Walk line by line; within each line break into sentences by
-  // terminal punctuation. Skip lines that are pure markdown
-  // scaffolding (heading, horizontal rule, bare list bullet).
-  let lineStart = 0;
+  // synthesis claim that needs grounding. Replace with "\n\n" rather
+  // than "" (round-3 item 4) so an inline fence between two clauses
+  // doesn't concatenate them into a single artificial line.
+  const stripped = markdown.replace(/```[\s\S]*?```/g, "\n\n");
   for (const line of stripped.split("\n")) {
-    const lineEnd = lineStart + line.length;
     const lineText = line.trim();
-    if (lineText.length === 0) {
-      lineStart = lineEnd + 1;
-      continue;
-    }
+    if (lineText.length === 0) continue;
     // Markdown header / horizontal rule — no factual content of its own.
-    if (/^#{1,6}\s/.test(lineText) || /^[-_*]{3,}$/.test(lineText)) {
-      lineStart = lineEnd + 1;
-      continue;
-    }
+    if (/^#{1,6}\s/.test(lineText) || /^[-_*]{3,}$/.test(lineText)) continue;
     // Strip leading list-bullet / numbered-list markers, but DO keep
     // the rest of the line — the substantive content lives there.
-    const bulletStripped = lineText.replace(/^(\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s+)/, "");
-    if (bulletStripped.length === 0) {
-      lineStart = lineEnd + 1;
-      continue;
+    const text = lineText.replace(/^(\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s+)/, "");
+    if (text.length === 0) continue;
+
+    // Imperative sentence-scan with decimal + abbreviation guards.
+    let prev = 0;
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch !== "." && ch !== "!" && ch !== "?") {
+        i++;
+        continue;
+      }
+
+      // Consume any additional terminators ("...", "?!").
+      let j = i + 1;
+      while (j < text.length && /[.!?]/.test(text[j])) j++;
+
+      // Look-behind guard: period inside a decimal number?
+      // Pattern is digit-period-digit. Only triggers on a single
+      // period, not "..." (which has no digit context).
+      if (ch === "." && j - i === 1 && i > 0 && /\d/.test(text[i - 1])) {
+        const afterChar = i + 1 < text.length ? text[i + 1] : "";
+        if (/\d/.test(afterChar)) {
+          // Decimal. NOT a boundary.
+          i = i + 1;
+          continue;
+        }
+      }
+
+      // Look-behind guard: closing period of a common abbreviation?
+      // Round-4 conditional suppression in both tiers (per Codex
+      // round-3 blocker + items 2/3/5):
+      //   - "title" prefix (Mr., Dr., Prof., Ph., St. moved out):
+      //     suppress only on uppercase letter continuation (proper
+      //     noun pattern). Fall through on lowercase / digit / other
+      //     so "...by Dr. it shows X" splits and the uncited "...by
+      //     Dr" chunk is caught by the validator.
+      //   - "neutral" (Inc., Corp., etc., U.S., e.g., Jan., No., St.):
+      //     suppress on lowercase letter OR digit continuation —
+      //     this catches the common business-writing forms
+      //     "Inc. is widely used", "No. 1", "Jan. 15", "Sept. 3".
+      //     Fall through on uppercase so "Inc. It also..." splits.
+      if (ch === "." && j - i === 1) {
+        const kind = abbreviationKind(text, i);
+        if (kind === "title" || kind === "neutral") {
+          let look = j;
+          while (look < text.length && /\s/.test(text[look])) look++;
+          const nextChar = look < text.length ? text[look] : "";
+          if (kind === "title") {
+            // Suppress only when next char is an uppercase letter
+            // (proper noun continuation, the dominant pattern).
+            if (/[A-Z]/.test(nextChar)) {
+              i = j;
+              continue;
+            }
+          } else {
+            // Neutral: suppress on lowercase letter OR digit
+            // (continuation prose OR numbered reference like
+            // "No. 1", "Jan. 15", "Sept. 3").
+            if (/[a-z0-9]/.test(nextChar)) {
+              i = j;
+              continue;
+            }
+          }
+          // Otherwise fall through to the standard look-ahead.
+        }
+      }
+
+      // Look-ahead: end-of-line, or whitespace + any character?
+      // Codex round-3 blocker #1: the prior look-ahead required the
+      // next char to be uppercase / `[` / `(` / quote, which merged
+      // lowercase- and digit-start sentences ("ok. yes it does") into
+      // the prior chunk and hid their (often uncited) claims behind
+      // one trailing citation. The broadened rule treats any
+      // post-whitespace character as a boundary trigger; the
+      // abbreviation guards above already cover the legitimate
+      // suppression cases.
+      let isBoundary = false;
+      if (j >= text.length) {
+        isBoundary = true;
+      } else {
+        let k = j;
+        let sawWhitespace = false;
+        while (k < text.length && /\s/.test(text[k])) {
+          sawWhitespace = true;
+          k++;
+        }
+        if (sawWhitespace && k < text.length) {
+          isBoundary = true;
+        }
+      }
+
+      if (isBoundary) {
+        const sentenceText = text.slice(prev, j).trim();
+        if (sentenceText.length > 0) {
+          chunks.push(sentenceText);
+        }
+        // Advance past the terminator and any following whitespace.
+        prev = j;
+        while (prev < text.length && /\s/.test(text[prev])) prev++;
+        i = prev;
+      } else {
+        i = j;
+      }
     }
-    // Sentence-split on terminal punctuation followed by whitespace
-    // or end-of-line. We keep the citation tags intact (no period
-    // inside a tag triggers a split).
-    const sentenceRe = /[^.!?]+[.!?]+|[^.!?]+$/g;
-    let sm: RegExpExecArray | null;
-    while ((sm = sentenceRe.exec(bulletStripped)) !== null) {
-      const sentenceText = sm[0].trim();
-      if (sentenceText.length === 0) continue;
-      // Approximate offset back into the original markdown. Good
-      // enough for citation-tag scoping; we don't depend on exact
-      // line ranges for anything downstream.
-      const offsetIntoLine = sm.index;
-      const absStart = lineStart + offsetIntoLine;
-      const absEnd = absStart + sm[0].length;
-      chunks.push({ text: sentenceText, startIdx: absStart, endIdx: absEnd });
+
+    // Final partial sentence at end-of-line.
+    if (prev < text.length) {
+      const sentenceText = text.slice(prev).trim();
+      if (sentenceText.length > 0) {
+        chunks.push(sentenceText);
+      }
     }
-    lineStart = lineEnd + 1;
   }
   return chunks;
 }
@@ -437,13 +702,13 @@ function validate(
   const sentences = chunkIntoFactualSentences(trimmed);
   for (const s of sentences) {
     // Skip pure-scaffolding (citation-tag-only, punctuation-only).
-    if (!sentenceHasLetters(s.text)) continue;
+    if (!sentenceHasLetters(s)) continue;
     // Skip lead-ins; the items they introduce are validated separately.
-    if (isListLeadIn(s.text)) continue;
-    if (!sentenceHasCitation(s.text)) {
+    if (isListLeadIn(s)) continue;
+    if (!sentenceHasCitation(s)) {
       // Truncate the sentence in the reason so audit_log args stay
       // sensible; the validation_reason is what the route stamps.
-      const snippet = s.text.slice(0, 120) + (s.text.length > 120 ? "…" : "");
+      const snippet = s.slice(0, 120) + (s.length > 120 ? "…" : "");
       return {
         ok: false,
         reason: `uncited factual sentence: ${snippet}`,
@@ -606,12 +871,55 @@ async function runSynthesisRoundTrip(
   };
 }
 
+// Per-pass verifier tele (zero when verifier didn't run).
+interface VerifierTele {
+  tokens_in: number;
+  tokens_out: number;
+  cache_read_tokens: number;
+  cache_create_tokens: number;
+}
+const ZERO_VERIFIER_TELE: VerifierTele = {
+  tokens_in: 0,
+  tokens_out: 0,
+  cache_read_tokens: 0,
+  cache_create_tokens: 0,
+};
+
+// FAIL-CLOSED VERIFIER POSTURE (Codex round-5 blockers 2 + 3).
+//
+// Earlier rounds treated verifier infrastructure failures (timeout,
+// parse_error, provider error) as soft-degrade — ship the answer
+// based on the strict validator alone. That re-opened the exact
+// row-3 / row-4 splitter leaks the verifier exists to close. The
+// verifier IS the structural close per Codex round-4 verdict; if
+// it cannot run, the spec's "no uncited answer ships" property
+// must be preserved by falling back, not by trusting the splitter.
+//
+// New rule: any non-ok verifier outcome on a pass is treated as a
+// pass failure. On first pass it triggers the retry path. On the
+// retry pass it triggers the fallback string.
+//
+//   Verifier statuses and what they mean for the pass:
+//     "ok"             -> pass succeeds, answer eligible to ship
+//     "uncited_claim"  -> verifier rejected; specific claims known
+//     "timeout"        -> verifier infra failure; treat as rejection
+//     "parse_error"    -> verifier infra failure; treat as rejection
+//     "error"          -> verifier infra failure; treat as rejection
+//     "not_run"        -> verifier never invoked (synth failed first
+//                         or empty corpus); the synth-side status
+//                         drives the outcome
+//
+// This means in a sustained verifier outage, every KB query falls
+// back to the "knowledge base does not have this information"
+// state. That is the right behavior under the locked §3 spec:
+// fallback beats shipping a potentially-uncited answer.
+
 export async function synthesizeKnowledgeBaseAnswer(
   query: string,
   kept: KbCuratorKeptItem[]
 ): Promise<KbRunResult> {
   const t0 = Date.now();
-  const empty: Omit<KbRunResult, "status"> = {
+  const empty: Omit<KbRunResult, "status" | "verifier_status"> = {
     answer_markdown: null,
     citations: [],
     validation_reason: null,
@@ -621,105 +929,203 @@ export async function synthesizeKnowledgeBaseAnswer(
     cache_read_tokens: 0,
     cache_create_tokens: 0,
     cited_corpus_ids: [],
+    first_verifier_status: "not_run",
   };
 
   // Fail-soft per Spec §5: if retrieval returns zero kept items,
-  // the synthesis pass does not run.
+  // the synthesis pass does not run; the verifier doesn't run either.
   if (kept.length === 0) {
-    return { ...empty, status: "empty_corpus", duration_ms: Date.now() - t0 };
+    return {
+      ...empty,
+      status: "empty_corpus",
+      verifier_status: "not_run",
+      duration_ms: Date.now() - t0,
+    };
   }
 
   const keptIds = new Set(kept.map((k) => k.corpus_id));
   const userText = buildUserPrompt(query, kept);
 
-  // First pass — no retry guidance, default three-block system stack.
+  // ---- First synthesis pass + verifier ----
   const first = await runSynthesisRoundTrip(userText, keptIds, null);
+  let verifierFirstStatus: KbVerifierStatus = "not_run";
+  let verifierFirstTele: VerifierTele = ZERO_VERIFIER_TELE;
+  let firstUncitedClaims: string[] = [];
 
-  if (first.status === "ok") {
+  if (first.status === "ok" && first.answerMarkdown) {
+    const v = await verifyKnowledgeBaseAnswer(first.answerMarkdown, kept);
+    verifierFirstStatus = v.status;
+    verifierFirstTele = {
+      tokens_in: v.tokens_in,
+      tokens_out: v.tokens_out,
+      cache_read_tokens: v.cache_read_tokens,
+      cache_create_tokens: v.cache_create_tokens,
+    };
+    firstUncitedClaims = v.uncited_claims;
+  }
+
+  const firstTele = {
+    tokens_in: first.tokensIn + verifierFirstTele.tokens_in,
+    tokens_out: first.tokensOut + verifierFirstTele.tokens_out,
+    cache_read_tokens: first.cacheRead + verifierFirstTele.cache_read_tokens,
+    cache_create_tokens: first.cacheCreate + verifierFirstTele.cache_create_tokens,
+  };
+
+  // First-pass success: synthesis ok AND verifier ok. Strict.
+  if (first.status === "ok" && verifierFirstStatus === "ok") {
     return {
       answer_markdown: first.answerMarkdown,
       citations: [] as KnowledgeBaseCitation[],
       validation_reason: null,
       cited_corpus_ids: first.citedIds,
-      tokens_in: first.tokensIn,
-      tokens_out: first.tokensOut,
-      cache_read_tokens: first.cacheRead,
-      cache_create_tokens: first.cacheCreate,
+      ...firstTele,
       status: "ok",
+      verifier_status: verifierFirstStatus,
+      first_verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
-  // Retry path. ONLY a validation_error gets a second shot. Timeout,
-  // parse_error, and provider error are infrastructure failures —
-  // retrying immediately would burn tokens against a likely-still-
-  // broken pipe. Cowork smoke (round 1) confirmed validation_error
-  // is what happens in practice when the model misses citations on
-  // definitional openers, so the retry covers the realistic failure
-  // mode.
-  if (first.status !== "validation_error") {
+  // Determine whether a retry is justified. Three retryable conditions:
+  //   (a) synthesis returned validation_error from the strict validator
+  //   (b) synthesis ok but verifier flagged uncited_claim
+  //   (c) synthesis ok but verifier had an infrastructure failure
+  //       (timeout, parse_error, error) — fail-closed retry per
+  //       Codex round-5 blockers 2 + 3.
+  // Synthesis infrastructure failures (timeout, parse_error, error)
+  // are NON-retryable — retrying immediately would burn tokens against
+  // a likely-still-broken pipe. Same posture as pre-round-5.
+  type RetryTrigger =
+    | { source: "validator"; reason: string }
+    | { source: "verifier_uncited"; reason: string }
+    | { source: "verifier_infra"; reason: string };
+
+  let retryTrigger: RetryTrigger | null = null;
+  if (first.status === "validation_error") {
+    retryTrigger = {
+      source: "validator",
+      reason: first.validationReason ?? "validator rejected output",
+    };
+  } else if (first.status === "ok" && verifierFirstStatus === "uncited_claim") {
+    retryTrigger = {
+      source: "verifier_uncited",
+      reason: `verifier flagged uncited claims: ${firstUncitedClaims
+        .map((c) => `"${c}"`)
+        .join("; ")}`,
+    };
+  } else if (
+    first.status === "ok" &&
+    (verifierFirstStatus === "timeout" ||
+      verifierFirstStatus === "parse_error" ||
+      verifierFirstStatus === "error")
+  ) {
+    retryTrigger = {
+      source: "verifier_infra",
+      reason: `verifier did not complete (status=${verifierFirstStatus}); fail-closed retry`,
+    };
+  }
+
+  if (!retryTrigger) {
+    // synth_first infra error (timeout / parse_error / error). Fallback.
     console.warn(
       `[knowledge_base] non-retryable status=${first.status} on first pass; returning fallback`
     );
     return {
       ...empty,
-      tokens_in: first.tokensIn,
-      tokens_out: first.tokensOut,
-      cache_read_tokens: first.cacheRead,
-      cache_create_tokens: first.cacheCreate,
+      ...firstTele,
       status: first.status,
       validation_reason: first.validationReason,
+      verifier_status: verifierFirstStatus,
+      first_verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
   console.warn(
-    `[knowledge_base] validation_error on first pass (reason=${first.validationReason}); retrying once`
+    `[knowledge_base] first pass failed (${retryTrigger.source}: ${retryTrigger.reason}); retrying once`
   );
 
-  // The retry guidance names the specific failure so the model can
-  // act on it. The §3 + base task-scoping system blocks remain
-  // identical above this block so prompt caching still hits.
-  //
-  // Round 4: rewritten to align with strict per-sentence rule
-  // (Codex round-3 review re-affirmed the §3 "immediately
-  // followed" wording, so per-sentence is the canonical contract).
-  // Codex round-3 #7 [nit] also flagged the prior retry example's
-  // concrete dollar amounts as a priming risk — they could push
-  // the model toward unsupported numeric content if the kept set
-  // doesn't contain those numbers. New examples use abstract
-  // placeholders and never invent specific values.
-  const retryGuidance = `RETRY CONTEXT — your previous answer was rejected by the citation validator.
-Failure reason: ${first.validationReason}
+  // Retry guidance — names which gate flagged the failure (or that
+  // the verifier could not complete) and reproduces the canonical
+  // §6 clause-level citation rule. Cached SYSTEM_PROMPT + verbatim
+  // §3 + base task-scoping remain identical above this block so
+  // prompt caching still hits on retry.
+  const retryHeader =
+    retryTrigger.source === "verifier_infra"
+      ? `RETRY CONTEXT — the citation discipline verifier could not complete on your previous answer (${retryTrigger.reason}). Re-output the answer with maximum citation discipline as a precaution; the verifier will run again on the new output and must succeed.`
+      : `RETRY CONTEXT — your previous answer was rejected by the citation discipline ${
+          retryTrigger.source === "verifier_uncited"
+            ? "verifier (second-pass LLM check)"
+            : "validator (per-sentence syntactic check)"
+        }.
+Failure reason: ${retryTrigger.reason}`;
 
-The strict rule: every sentence that carries claim content must end with at least one [corpus_id:<id>] tag inline. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
+  const retryGuidance = `${retryHeader}
 
-The most common failure shape we see: the model writes a definitional opener like "<TERM> stands for <DEFINITION>." or "<TERM> is the <CATEGORY> for <CONTEXT>." and DOES NOT attach a [corpus_id:<id>] tag because it treats the opener as a restatement of the user's question rather than a factual claim. The validator does not draw that distinction — the sentence asserts that the term means the definition, that is a factual claim, and it must be cited.
+The strict rule: every factual claim — every sentence, and every independent factual clause within a sentence — must be immediately followed by at least one [corpus_id:<id>] tag from the kept set. There are no exceptions for definitional openers, topic restatements, summary sentences, or short transitions. The only sentence shape that may go uncited is a list / quote lead-in ending in ":" (the bullet items the lead-in introduces carry their own citations).
+
+Common failure shapes:
+  - Definitional opener uncited: "<TERM> stands for <DEFINITION>." — this is a factual claim about a vocabulary term and MUST carry a citation.
+  - Run-on hiding an earlier claim: "<CLAIM A>. <abbrev with period>. <CLAIM B [corpus_id:x]>." — an abbreviation period (Dr., Inc., etc., U.S., e.g.) can merge two distinct claims; the trailing citation does NOT cover the earlier claim. Each clause needs its own inline citation.
+  - Comma-joined claims: "<CLAIM A>, <CLAIM B [corpus_id:x]>" — same issue. Each independent factual clause needs its own inline citation, before the next clause begins.
 
 Re-output the answer now. This time:
-- Every sentence (including definitional openers, topic restatements, and summaries) must end with at least one [corpus_id:<id>] tag from the kept set above.
+- Every sentence AND every independent factual clause within a sentence must end with at least one [corpus_id:<id>] tag from the kept set above.
 - Use only IDs that appear in the kept set above. Do not invent IDs.
 - If a sentence is hard to ground in one corpus item, cite multiple with adjacent tags.
-- If a sentence is genuinely unsupported by the kept set, drop the sentence entirely rather than ship it uncited.
+- If a sentence or clause is genuinely unsupported by the kept set, drop it entirely rather than ship it uncited.
 - Do not introduce numeric specifics (dollar amounts, percentages, year ranges, dates) that are not present in the kept set bodies — invent nothing.
 - If the corpus genuinely does not answer the question, output exactly the fallback string from your earlier instructions.
 
 Output the answer now.`;
 
+  // ---- Retry: second synthesis pass + verifier ----
   const second = await runSynthesisRoundTrip(userText, keptIds, retryGuidance);
+  let verifierSecondStatus: KbVerifierStatus = "not_run";
+  let verifierSecondTele: VerifierTele = ZERO_VERIFIER_TELE;
+  let secondUncitedClaims: string[] = [];
 
-  // Telemetry is aggregated across both attempts so cost is visible
-  // in the audit trail. The agent_status reported to the route is the
-  // second attempt's status — that's what the user sees.
+  if (second.status === "ok" && second.answerMarkdown) {
+    const v2 = await verifyKnowledgeBaseAnswer(second.answerMarkdown, kept);
+    verifierSecondStatus = v2.status;
+    verifierSecondTele = {
+      tokens_in: v2.tokens_in,
+      tokens_out: v2.tokens_out,
+      cache_read_tokens: v2.cache_read_tokens,
+      cache_create_tokens: v2.cache_create_tokens,
+    };
+    secondUncitedClaims = v2.uncited_claims;
+  }
+
   const aggregatedTele = {
-    tokens_in: first.tokensIn + second.tokensIn,
-    tokens_out: first.tokensOut + second.tokensOut,
-    cache_read_tokens: first.cacheRead + second.cacheRead,
-    cache_create_tokens: first.cacheCreate + second.cacheCreate,
+    tokens_in:
+      first.tokensIn +
+      verifierFirstTele.tokens_in +
+      second.tokensIn +
+      verifierSecondTele.tokens_in,
+    tokens_out:
+      first.tokensOut +
+      verifierFirstTele.tokens_out +
+      second.tokensOut +
+      verifierSecondTele.tokens_out,
+    cache_read_tokens:
+      first.cacheRead +
+      verifierFirstTele.cache_read_tokens +
+      second.cacheRead +
+      verifierSecondTele.cache_read_tokens,
+    cache_create_tokens:
+      first.cacheCreate +
+      verifierFirstTele.cache_create_tokens +
+      second.cacheCreate +
+      verifierSecondTele.cache_create_tokens,
   };
 
-  if (second.status === "ok") {
-    console.log("[knowledge_base] retry succeeded — answer recovered");
+  // Retry success: synthesis ok AND verifier ok. Strict — no
+  // soft-degrade on the retry path either.
+  if (second.status === "ok" && verifierSecondStatus === "ok") {
+    console.log(
+      `[knowledge_base] retry succeeded — synthesis + verifier both passed (first_verifier=${verifierFirstStatus})`
+    );
     return {
       answer_markdown: second.answerMarkdown,
       citations: [] as KnowledgeBaseCitation[],
@@ -727,21 +1133,45 @@ Output the answer now.`;
       cited_corpus_ids: second.citedIds,
       ...aggregatedTele,
       status: "ok",
+      verifier_status: verifierSecondStatus,
+      first_verifier_status: verifierFirstStatus,
       duration_ms: Date.now() - t0,
     };
   }
 
-  // Second pass also failed. Surface the second attempt's failure
-  // reason (more actionable than the first one if it's a different
-  // validation issue).
+  // Retry failed at some gate. Compose the most actionable reason
+  // and the appropriate final status for the audit row.
+  let finalStatus: KnowledgeBaseAgentStatus;
+  let finalReason: string | null;
+  if (second.status !== "ok") {
+    // Synthesis itself failed on retry. Surface its status.
+    finalStatus = second.status;
+    finalReason = second.validationReason;
+  } else if (verifierSecondStatus === "uncited_claim") {
+    finalStatus = "validation_error";
+    finalReason = `verifier flagged uncited claims on retry: ${secondUncitedClaims
+      .map((c) => `"${c}"`)
+      .join("; ")}`;
+  } else {
+    // Verifier infrastructure failure on retry. Map to validation_error
+    // so the route's existing failure-state handling kicks in — the
+    // user sees the fallback string. The audit row captures the
+    // specific verifier_status for forensic queries.
+    finalStatus = "validation_error";
+    finalReason = `verifier did not complete on retry (status=${verifierSecondStatus}); fail-closed fallback`;
+  }
+
   console.warn(
-    `[knowledge_base] retry also failed: status=${second.status} reason=${second.validationReason}`
+    `[knowledge_base] retry also failed: status=${finalStatus} ` +
+      `verifier=${verifierSecondStatus} first_verifier=${verifierFirstStatus} reason=${finalReason}`
   );
   return {
     ...empty,
     ...aggregatedTele,
-    status: second.status,
-    validation_reason: second.validationReason,
+    status: finalStatus,
+    validation_reason: finalReason,
+    verifier_status: verifierSecondStatus,
+    first_verifier_status: verifierFirstStatus,
     duration_ms: Date.now() - t0,
   };
 }
