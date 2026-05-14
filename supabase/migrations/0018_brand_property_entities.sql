@@ -72,6 +72,14 @@
 --     (three uppercase letters) when present; currency is required when
 --     annual_value is set.
 --   - Activation asset references are present AND non-empty.
+--   - Brand and Property canonical_name are UNIQUE (case-insensitive) for
+--     non-deleted rows — duplicate canonical entries are rejected.
+--   - Sponsorship survives source-row deletion: when items / knowledge_items
+--     are deleted, ON DELETE SET NULL nulls value_source_*; a BEFORE UPDATE
+--     trigger then nulls annual_value + currency too, so the value-source-
+--     required CHECK still holds without blocking the source DELETE.
+--   - created_at / updated_at on all five new tables are NOT NULL (defaults
+--     to now() on insert; protected by NOT NULL against explicit-null writes).
 
 create extension if not exists "uuid-ossp";
 
@@ -94,9 +102,14 @@ create table if not exists brands (
   account_id uuid references accounts(id) on delete set null,
   is_deleted boolean not null default false,
   created_by_persona_id text references profiles(user_id) on delete set null,
-  created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
+
+-- Codex round-2 nit #2: enforce NOT NULL on timestamp columns to match
+-- the TypeScript types (which model them as always-present strings).
+alter table brands alter column created_at set not null;
+alter table brands alter column updated_at set not null;
 
 alter table brands
   drop constraint if exists brands_canonical_name_nonempty;
@@ -117,7 +130,11 @@ alter table brands
     )
   );
 
-create index if not exists brands_canonical_name_idx
+-- Canonical name is unique (case-insensitive) for non-deleted brands.
+-- Codex round-2 important #3: canonical implies uniqueness. The unique
+-- index also doubles as the lookup index BP-2 / BP-3 will use.
+drop index if exists brands_canonical_name_idx;
+create unique index if not exists brands_canonical_name_unique_idx
   on brands(lower(canonical_name))
   where is_deleted = false;
 
@@ -147,9 +164,12 @@ create table if not exists properties (
   notes text,
   is_deleted boolean not null default false,
   created_by_persona_id text references profiles(user_id) on delete set null,
-  created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
+
+alter table properties alter column created_at set not null;
+alter table properties alter column updated_at set not null;
 
 alter table properties
   drop constraint if exists properties_canonical_name_nonempty;
@@ -180,7 +200,10 @@ alter table properties
     )
   );
 
-create index if not exists properties_canonical_name_idx
+-- Canonical name is unique (case-insensitive) for non-deleted properties.
+-- Codex round-2 important #4: same canonical-entity contract as brands.
+drop index if exists properties_canonical_name_idx;
+create unique index if not exists properties_canonical_name_unique_idx
   on properties(lower(canonical_name))
   where is_deleted = false;
 
@@ -217,9 +240,12 @@ create table if not exists sponsorships (
   deal_id uuid references deals(id) on delete set null,
   is_deleted boolean not null default false,
   created_by_persona_id text references profiles(user_id) on delete set null,
-  created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
+
+alter table sponsorships alter column created_at set not null;
+alter table sponsorships alter column updated_at set not null;
 
 alter table sponsorships
   drop constraint if exists sponsorships_designation_check;
@@ -265,6 +291,10 @@ alter table sponsorships
   check (end_date is null or start_date is null or end_date >= start_date);
 
 -- Spec §3 content rule: annual_value non-null requires a value source.
+-- See also sponsorships_value_source_cascade trigger below — when the
+-- backing item or corpus row is deleted (FK ON DELETE SET NULL), the
+-- trigger nulls annual_value too, so this CHECK still holds without
+-- blocking the cascade. Codex round-2 important #1.
 alter table sponsorships
   drop constraint if exists sponsorships_value_source_required_check;
 alter table sponsorships
@@ -327,6 +357,12 @@ create index if not exists sponsorships_source_items_gin_idx
 -- coexist while still blocking duplicate active rows of the same designation.
 -- The marketing string `designation_text` is intentionally NOT in the key;
 -- two designation_text variants for the same enum should still collide.
+--
+-- Codex round-2 important #2: the round-1 index name was
+-- sponsorships_one_active_per_pair. Drop it explicitly so installs that
+-- applied the earlier iteration of this migration don't keep the over-
+-- strict pair-level unique index alongside the new per-designation one.
+drop index if exists sponsorships_one_active_per_pair;
 create unique index if not exists sponsorships_one_active_per_designation
   on sponsorships(brand_id, property_id, designation)
   where status = 'active' and is_deleted = false;
@@ -382,6 +418,44 @@ create trigger sponsorships_source_items_invariants_trg
   for each row
   execute function sponsorships_source_items_invariants();
 
+-- Codex round-2 important #1: value_source FK + CHECK constraint cascade
+-- conflict. When the backing item or corpus row is deleted, PG's FK
+-- ON DELETE SET NULL nulls value_source_item_id / value_source_corpus_id
+-- on the sponsorship row. If annual_value was non-null and only one
+-- source was set, that UPDATE would then violate the value-source-
+-- required CHECK and block the original DELETE.
+--
+-- This BEFORE UPDATE trigger fires ahead of the CHECK: when both value
+-- sources become null but annual_value is non-null, it nulls annual_value
+-- (and the currency-required CHECK then also passes). The sponsorship
+-- survives source deletion with no rights-fee claim — matching the
+-- "source rows survive / no cascade into entity tables" posture by way
+-- of degrading the claim rather than blocking the source operation.
+--
+-- Trigger runs on UPDATE only. On INSERT the round-1 CHECK is the right
+-- enforcement — admin shouldn't be able to create a row with annual_value
+-- but no source; let the CHECK reject directly.
+create or replace function sponsorships_value_source_cascade()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.annual_value is not null
+     and new.value_source_item_id is null
+     and new.value_source_corpus_id is null then
+    new.annual_value := null;
+    new.currency := null;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists sponsorships_value_source_cascade_trg on sponsorships;
+create trigger sponsorships_value_source_cascade_trg
+  before update on sponsorships
+  for each row
+  execute function sponsorships_value_source_cascade();
+
 -- ============================================================================
 -- sponsorship_activations — per-asset rows under a Sponsorship
 -- ============================================================================
@@ -394,8 +468,10 @@ create table if not exists sponsorship_activations (
   published_at timestamptz,
   notes text,
   created_by_persona_id text references profiles(user_id) on delete set null,
-  created_at timestamptz default now()
+  created_at timestamptz not null default now()
 );
+
+alter table sponsorship_activations alter column created_at set not null;
 
 alter table sponsorship_activations
   drop constraint if exists sponsorship_activations_kind_check;
@@ -457,8 +533,10 @@ create table if not exists resolver_review_queue (
   reviewed_by_persona_id text references profiles(user_id) on delete set null,
   reviewed_at timestamptz,
   resolver_correlation_id text not null,
-  created_at timestamptz default now()
+  created_at timestamptz not null default now()
 );
+
+alter table resolver_review_queue alter column created_at set not null;
 
 alter table resolver_review_queue
   drop constraint if exists resolver_review_queue_status_check;
@@ -513,11 +591,19 @@ create index if not exists resolver_review_queue_correlation_idx
   on resolver_review_queue(resolver_correlation_id);
 
 -- ============================================================================
--- Alias normalization for brands + properties (Codex round-1 important #7).
--- Strips whitespace, drops empty entries, deduplicates exact-case. Case-
--- insensitive matching is BP-2's responsibility — at this layer we preserve
--- case (so "Wells" and "WELLS" survive as distinct aliases if both ingested)
--- and just guarantee no '', '   ', or repeated-exact-case noise.
+-- Alias normalization for brands + properties.
+--   Codex round-1 important #7: trim whitespace, drop empty entries,
+--     deduplicate (was exact-case only).
+--   Codex round-2 important #5: dedupe is now case-INSENSITIVE — "Wells
+--     Fargo", "wells fargo", "WELLS FARGO" collapse to a single canonical
+--     entry. Per-case-group winner is the lexicographically-first value
+--     (which under ASCII puts uppercase variants first; deterministic).
+--   Codex round-2 nit #1: output array ordering is now deterministic via
+--     a trailing ORDER BY so audit diffs don't churn on benign reorders.
+-- Case preservation note: the first lex-sorted variant per case-insensitive
+-- group survives, so an ingestion of {"Wells Fargo", "WELLS FARGO"} stores
+-- {"WELLS FARGO"}. Admin curation can edit aliases directly if a preferred
+-- case is wanted.
 -- ============================================================================
 create or replace function order5_normalize_aliases(p_aliases text[])
 returns text[]
@@ -525,10 +611,17 @@ language sql
 immutable
 as $$
   select coalesce(
-    array(
-      select distinct trim(a)
-      from unnest(coalesce(p_aliases, '{}'::text[])) as a
-      where length(trim(a)) > 0
+    (
+      select array_agg(a order by a)
+      from (
+        select distinct on (lower(a)) a
+        from (
+          select trim(t) as a
+          from unnest(coalesce(p_aliases, '{}'::text[])) as t
+        ) as trimmed
+        where length(a) > 0
+        order by lower(a), a
+      ) as deduped
     ),
     '{}'::text[]
   )
