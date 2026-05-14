@@ -236,57 +236,85 @@ type ValidationResult = ValidationOk | ValidationError;
 // sentenceHasCitation(), so offsets are unused and removed (Codex
 // round-3 important #4).
 
-// Abbreviation handling has two tiers, with conditional suppression
-// in each tier driven by what character follows the period.
+// Abbreviation handling — two tiers, conditional suppression in each.
+// ============================================================================
+// FUNDAMENTAL TRADE-OFF (read this before tightening anything):
 //
-// Codex round-3 caught that unconditional suppression of EITHER tier
-// hides leaks:
-//   - Unconditional title: "...by Dr. it shows Y [corpus_id:id]"
-//     merges, the "...by Dr" claim slips uncited.
-//   - Unconditional neutral: "X Inc. It also does Y [corpus_id:id]"
-//     merges, the "X Inc." claim slips uncited.
+// The model can emit four lexically-similar shapes that the splitter
+// must distinguish, but two pairs are LEXICALLY IDENTICAL — the
+// difference between them is purely semantic (what the model meant),
+// not structural. No heuristic operating on the raw text can tell
+// them apart:
 //
-// The round-4 calibration: each tier suppresses only when the next
-// non-whitespace character looks like a continuation of the SAME
-// sentence, not the start of a NEW sentence.
+//   Row | Input                                            | What it means
+//   ----|--------------------------------------------------|---------------------------
+//    1  | "Foo Inc. is widely used [x]"                    | one cited claim, mid-sentence abbrev
+//    2  | "The U.S. Treasury reports [x]"                  | one cited claim, mid-sentence abbrev
+//    3  | "This is about etc. it also claims Y [x]"        | run-on, two claims; first leaks
+//    4  | "The lead is Dr. Smith oversees revenue [x]"     | run-on, two claims; first leaks
 //
-//   TITLE_PREFIX_ABBREVIATIONS — titles + degrees that typically
-//     precede a proper noun in the SAME sentence ("Mr. Smith",
-//     "Dr. Jones", "Prof. Brown"). Suppress only on uppercase
-//     letter (proper noun continuation). Fall through on lowercase
-//     / digit / other so "...by Dr. it shows X" splits into
-//     "...by Dr" + "it shows X".
-//     Residual limitation: "Dr. Smith oversees revenue" (where the
-//     model wrote a run-on with "Smith" as both the doctor's name
-//     AND the subject of the next clause) still merges — there's no
-//     splitter heuristic that catches this without breaking every
-//     legitimate "Title + ProperNoun" sentence. An LLM-verification
-//     pass parallel to the Strategy Oversight Agent would close this
-//     gap; that's a v0.2 deferral, same posture as the per-paragraph
-//     relaxation rejected in round-3.
+// Rows 1 and 3 share the shape "{words} {abbrev}. {lowercase}..."
+// Rows 2 and 4 share the shape "{words} {abbrev}. {uppercase}..."
 //
-//   NEUTRAL_ABBREVIATIONS — Latin phrases, list connectors, company
-//     suffixes, calendar / numbered-reference abbrevs ("e.g.",
-//     "etc.", "Inc.", "Corp.", "LLC", "Jan.", "No.", "Sept."). The
-//     common business-writing form is "Inc. is", "No. 1", "Jan. 15"
-//     — lowercase continuation or digit continuation. Suppress on
-//     lowercase letter OR digit; fall through on uppercase so
-//     "Inc. It also..." or "U.S. Treasury" gets a chance to split.
-//     The "U.S. Treasury" false-split is the cost of catching the
-//     "Inc. It also..." leak — accepted as known limitation for
-//     proper-noun compound continuations.
+// Any splitter design must pick its tradeoff among four cells:
 //
-// Codex round-3 nit #5: "St." (Saint / Street) is genuinely
-// ambiguous between title-prefix usage ("St. Louis Cardinals") and
-// neutral usage in business writing. Moved to NEUTRAL — lowercase /
-// digit continuation still suppresses, so "St. Louis Cardinals"
-// (lowercase L? no, uppercase) ... actually that splits under the
-// neutral rule. The sports-biz corpus does write "St. Louis" with
-// uppercase L, which would false-split. Accepted as part of the
-// same proper-noun-compound limitation: rare enough that the cost
-// of catching real "St." sentence-enders is worth it. If smoke
-// surfaces it, we promote a narrower compound regex for "St."
-// specifically.
+//   Strategy                          | Row 1     | Row 2     | Row 3     | Row 4
+//   ----------------------------------|-----------|-----------|-----------|-----------
+//   Suppress on lowercase             | merge ✓   | split ✗   | merge ✗   | split ✓
+//                                     | (correct) | (false rj)| (LEAK)    | (correct)
+//   Suppress on uppercase             | split ✗   | merge ✓   | split ✓   | merge ✗
+//                                     | (false rj)| (correct) | (correct) | (LEAK)
+//   Always split                      | split ✗   | split ✗   | split ✓   | split ✓
+//                                     | (false rj)| (false rj)| (correct) | (correct)
+//   Always suppress                   | merge ✓   | merge ✓   | merge ✗   | merge ✗
+//                                     | (correct) | (correct) | (LEAK)    | (LEAK)
+//
+// Round-4 calibration picks DIFFERENT cells for the two tiers based
+// on which row dominates real corpus writing:
+//
+//   TITLE_PREFIX (Mr., Dr., Prof., Ph., ...): suppress on UPPERCASE.
+//     The dominant legitimate pattern is "Mr. Smith" / "Dr. Jones"
+//     (row 4 in title form — the proper-noun continuation). Row 4
+//     leaks; row 3 (lowercase title) is rare enough in practice that
+//     we accept the split. The "...by Dr. it shows X" lowercase-
+//     continuation leak documented at Codex round-3 IS caught.
+//
+//   NEUTRAL (Inc., Corp., etc., No., Jan., U.S., ...): suppress on
+//     LOWERCASE or DIGIT. The dominant legitimate pattern is
+//     "Inc. is widely used" / "No. 1" / "Jan. 15" (row 1 + numeric
+//     reference variants). Row 1 merges; row 3 (lowercase neutral)
+//     leaks; row 2 (uppercase neutral, e.g. "U.S. Treasury")
+//     false-splits.
+//
+// The remaining row-3 (neutral lowercase) and row-4 (title uppercase)
+// LEAKS are the cost of preserving legitimate sentence structures in
+// the other two rows. Closing them at the splitter layer requires:
+//   - Always-split (breaks rows 1 + 2 — every "Inc. is..." or
+//     "U.S. Treasury..." legitimate sentence rejects), OR
+//   - Semantic understanding (LLM-verification pass).
+//
+// v0.1 ships with the residuals documented and prompt-side discipline
+// pushing the model to avoid run-on patterns. Order 4.5 (LLM
+// verification agent parallel to the Strategy Oversight Agent) is
+// the structural close — same posture as the per-paragraph
+// relaxation rejected in round-3: when heuristics hit their limit,
+// add an LLM pass. See Build_Roadmap.md.
+//
+// Empirical note: across Cowork smoke runs to date, the observed
+// failure modes have all been on row-1/row-2 splitter bugs (the
+// decimal "$1.50" case that motivated PR #67 in the first place).
+// Row-3 and row-4 run-on leaks are theoretical — no smoke output
+// has matched the run-on shape Codex constructed.
+//
+// Special notes:
+//   - "St." (Saint / Street) moved title→neutral (round-3 nit #5).
+//     Ambiguous in business writing; neutral default is safer.
+//   - "Ph" in title set covers the rare "Ph. D." with internal
+//     space; the no-space "Ph.D." form is already safe via the
+//     no-whitespace look-ahead path (round-3 item 2).
+//   - "may" deliberately NOT in neutral set — ambiguous with the
+//     modal verb and almost always written in full.
+// ============================================================================
 const TITLE_PREFIX_ABBREVIATIONS: ReadonlySet<string> = new Set([
   "mr", "mrs", "ms", "dr", "prof", "sr", "jr",
   "hon", "rev", "gov", "sgt", "lt", "col", "pres",
