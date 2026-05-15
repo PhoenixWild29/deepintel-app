@@ -57,20 +57,26 @@ const LLM_TEMPERATURE = 0;
 const MAX_CANDIDATES_TO_LLM = 5;
 const ITEM_FETCH_BATCH = 50;
 
-// Source categories that imply a sponsorship event per Spec §2.4.
+// Source categories that imply a possible sponsorship event per Spec §2.4.
+// Codex round-1 important #5: narrowed from the round-1 set (which
+// included capital + investment). Capital and investment are about
+// public-company M&A, debt, equity rounds — they can mention brands and
+// properties without the item being a sponsorship event, and the LLM
+// pre-filter then floods the admin queue with non-sponsorship pending
+// rows. BP-6 backfill can still catch any legitimate sponsorship signal
+// filed under capital/investment when it walks the historical items;
+// admin BP-3 can promote one-offs manually.
 const SPONSORSHIP_CATEGORIES: ReadonlySet<SourceCategory> = new Set<SourceCategory>([
   "deals",
   "property",
   "athlete",
   "client",
-  "capital",
-  "investment",
 ]);
 
 // Categories where a high-confidence heuristic match alone (without LLM)
 // is enough to auto-link. 'deals' is the only inherently sponsorship-
 // shaped category — others can name a brand and property without the
-// item being a sponsorship event (industry news, M&A, leadership move),
+// item being a sponsorship event (industry news, leadership move),
 // so the LLM's is_sponsorship_event verdict is required.
 const HEURISTIC_AUTOLINK_CATEGORIES: ReadonlySet<SourceCategory> = new Set<SourceCategory>([
   "deals",
@@ -250,14 +256,53 @@ function parseResolverResponse(
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return emptyLlmResult("parse_error");
   }
+  // Codex round-1 important #6: strict structural validation. Missing or
+  // wrong-typed top-level fields are parse_error, not silent "ok" with
+  // defaults. The §2.5 prompt specifies the exact shape; anything else is
+  // malformed.
   const obj = parsed as Record<string, unknown>;
-  const brandMatch = (obj.brand_match ?? {}) as Record<string, unknown>;
-  const propertyMatch = (obj.property_match ?? {}) as Record<string, unknown>;
-
+  if (
+    typeof obj.brand_match !== "object" ||
+    obj.brand_match === null ||
+    Array.isArray(obj.brand_match)
+  ) {
+    return emptyLlmResult("parse_error");
+  }
+  if (
+    typeof obj.property_match !== "object" ||
+    obj.property_match === null ||
+    Array.isArray(obj.property_match)
+  ) {
+    return emptyLlmResult("parse_error");
+  }
+  if (typeof obj.is_sponsorship_event !== "boolean") {
+    return emptyLlmResult("parse_error");
+  }
+  const brandMatch = obj.brand_match as Record<string, unknown>;
+  const propertyMatch = obj.property_match as Record<string, unknown>;
+  // brand_id and property_id can be null per §2.5 ("Return brand_id: null
+  // when none of the candidates is a confident match"). Confidence must
+  // be a number. Rationale is optional text.
   const rawBrandId = brandMatch.brand_id;
+  if (rawBrandId !== null && typeof rawBrandId !== "string") {
+    return emptyLlmResult("parse_error");
+  }
+  if (typeof brandMatch.confidence !== "number") {
+    return emptyLlmResult("parse_error");
+  }
+  const rawPropertyId = propertyMatch.property_id;
+  if (rawPropertyId !== null && typeof rawPropertyId !== "string") {
+    return emptyLlmResult("parse_error");
+  }
+  if (typeof propertyMatch.confidence !== "number") {
+    return emptyLlmResult("parse_error");
+  }
+
+  // Invented IDs (LLM returns an ID not in the candidate set) get
+  // filtered to null. The model is told "Do not invent IDs" but defense
+  // in depth: only IDs we sent in the candidate set count.
   const brandId =
     typeof rawBrandId === "string" && brandIds.has(rawBrandId) ? rawBrandId : null;
-  const rawPropertyId = propertyMatch.property_id;
   const propertyId =
     typeof rawPropertyId === "string" && propertyIds.has(rawPropertyId)
       ? rawPropertyId
@@ -275,7 +320,7 @@ function parseResolverResponse(
       typeof propertyMatch.rationale === "string"
         ? propertyMatch.rationale.slice(0, 600)
         : "",
-    is_sponsorship_event: obj.is_sponsorship_event === true,
+    is_sponsorship_event: obj.is_sponsorship_event,
   };
 }
 
@@ -333,104 +378,104 @@ async function callResolverLlm(
 }
 
 /**
- * Find an existing sponsorship for the (brand_id, property_id) pair or
- * create a new 'rumored' one. Then append source_item_id to the
- * sponsorship's source_item_ids array (duplicate-free trigger on the
- * column handles re-runs).
+ * Atomic find-or-create-sponsorship + append source item + write
+ * auto_linked audit row. Backed by the resolver_auto_link RPC defined
+ * in supabase/migrations/0019_brand_property_resolver_invariants.sql.
+ * Codex round-1 blocker #1: the prior two-step (auto-link, then queue
+ * row) could leave a canonical sponsorship change with no audit row if
+ * the queue write failed. The RPC closes this in one transaction.
+ * Also closes important #1 (lexical status ordering replaced by an
+ * explicit CASE in the RPC) and important #2 (concurrent rumored-row
+ * duplicates blocked by the new unique partial index).
  *
- * Returns the resolved sponsorship_id, or null on error.
+ * Returns true when the RPC succeeded AND produced a sponsorship_id,
+ * false otherwise. The caller increments stats accordingly.
  */
 async function autoLinkSponsorship(
   brandId: string,
   propertyId: string,
   itemId: string,
+  correlationId: string,
+  brandConfidence: number,
+  propertyConfidence: number,
+  usedLlm: boolean,
+  brandRationale: string,
+  propertyRationale: string,
   supa: ServiceClient
-): Promise<string | null> {
-  // Prefer active, then most-recent non-deleted row for this Brand × Property.
-  const { data: existing, error: findErr } = await supa
-    .from("sponsorships")
-    .select("id, source_item_ids, status")
-    .eq("brand_id", brandId)
-    .eq("property_id", propertyId)
-    .eq("is_deleted", false)
-    .order("status", { ascending: true }) // 'active' < 'rumored' alphabetically
-    .order("created_at", { ascending: false })
-    .limit(1);
-  if (findErr) {
-    console.warn("[sponsorship_resolver] find sponsorship error:", findErr.message);
-    return null;
+): Promise<boolean> {
+  const { data, error } = await supa.rpc("resolver_auto_link", {
+    p_brand_id: brandId,
+    p_property_id: propertyId,
+    p_item_id: itemId,
+    p_correlation_id: correlationId,
+    p_brand_confidence: brandConfidence,
+    p_property_confidence: propertyConfidence,
+    p_used_llm: usedLlm,
+    p_brand_rationale: brandRationale,
+    p_property_rationale: propertyRationale,
+  });
+  if (error) {
+    console.warn("[sponsorship_resolver] auto-link RPC error:", error.message);
+    return false;
   }
-
-  const row = (existing as { id: string; source_item_ids: string[] | null }[] | null)?.[0];
-  if (row) {
-    const current = row.source_item_ids ?? [];
-    if (current.includes(itemId)) return row.id;
-    const { error: updErr } = await supa
-      .from("sponsorships")
-      .update({ source_item_ids: [...current, itemId] })
-      .eq("id", row.id);
-    if (updErr) {
-      console.warn("[sponsorship_resolver] append source_item_id error:", updErr.message);
-      return null;
-    }
-    return row.id;
-  }
-
-  // No existing sponsorship — create one as 'rumored' with the item as
-  // its first source. designation defaults to 'unspecified' per the
-  // BP-1 enum; admin curation can refine it.
-  const { data: inserted, error: insErr } = await supa
-    .from("sponsorships")
-    .insert({
-      brand_id: brandId,
-      property_id: propertyId,
-      designation: "unspecified",
-      status: "rumored",
-      source_item_ids: [itemId],
-    })
-    .select("id")
-    .single();
-  if (insErr || !inserted) {
-    console.warn(
-      "[sponsorship_resolver] create sponsorship error:",
-      insErr?.message ?? "no row returned"
-    );
-    return null;
-  }
-  return (inserted as { id: string }).id;
+  // RPC returns the sponsorship_id (uuid) or null on internal failure.
+  return typeof data === "string" && data.length > 0;
 }
 
-/** Write a row into resolver_review_queue. Fail-soft. */
-async function writeQueueRow(
+/**
+ * Write a 'pending' row into resolver_review_queue. Used for all non-
+ * auto-link paths (auto-link is atomic via the RPC above). Returns true
+ * on success, false on DB error. Codex round-1 blocker #1: caller must
+ * check the return value and increment errors on failure rather than
+ * silently moving on.
+ *
+ * The new unique partial index (0019) blocks duplicate pending rows for
+ * the same source_item_id; concurrent inserts that lose the race get a
+ * unique-violation error, which surfaces as a returned false here.
+ */
+async function writePendingQueueRow(
   supa: ServiceClient,
   row: {
     source_item_id: string;
     candidate_brand_id: string | null;
     candidate_property_id: string | null;
-    candidate_sponsorship_id: string | null;
     brand_match_confidence: number | null;
     property_match_confidence: number | null;
     resolver_used_llm: boolean;
     llm_rationale_brand: string | null;
     llm_rationale_property: string | null;
     is_sponsorship_event: boolean | null;
-    review_status: "pending" | "auto_linked" | "rejected";
     resolver_correlation_id: string;
   }
-): Promise<void> {
-  // 'rejected' requires reviewer + reviewed_at per the lifecycle CHECK
-  // (it's a human verb, not a machine outcome). Resolver writes only
-  // 'pending' and 'auto_linked'. is_sponsorship_event=false from the LLM
-  // is recorded as 'pending' with the verdict captured in the column —
-  // admin reviews and applies the human 'rejected' verb.
-  const { error } = await supa.from("resolver_review_queue").insert(row);
+): Promise<boolean> {
+  const { error } = await supa
+    .from("resolver_review_queue")
+    .insert({ ...row, candidate_sponsorship_id: null, review_status: "pending" });
   if (error) {
+    // Unique-violation on (source_item_id, review_status='pending') is
+    // benign — a concurrent run got there first. Anything else is a real
+    // error. We can't easily detect the unique-violation by message
+    // alone in supabase-js, but Postgres surfaces it as code 23505. The
+    // caller treats false as an error increment; a duplicate-pending
+    // race is rare in practice (single-threaded cron) so over-counting
+    // is acceptable.
     console.warn("[sponsorship_resolver] queue write error:", error.message);
+    return false;
   }
+  return true;
 }
 
-/** Look up whether a pending row already exists for this item_id. */
-async function hasPendingForItem(
+/**
+ * Look up whether the resolver has already decided on this item — any
+ * 'pending' OR 'auto_linked' row blocks re-processing. Codex round-1
+ * blocker #2: prior check only looked at 'pending', so items already
+ * auto_linked could be re-processed and produce duplicate audit rows.
+ * Approved / rejected statuses do NOT block — those are human verbs
+ * the admin uses to dispose of a queue row, and a later resolver run
+ * over the same item is allowed to surface a new decision the admin
+ * reviews afresh.
+ */
+async function hasReviewRowForItem(
   itemId: string,
   supa: ServiceClient
 ): Promise<boolean> {
@@ -438,11 +483,12 @@ async function hasPendingForItem(
     .from("resolver_review_queue")
     .select("id")
     .eq("source_item_id", itemId)
-    .eq("review_status", "pending")
+    .in("review_status", ["pending", "auto_linked"])
     .limit(1);
   if (error) {
     console.warn("[sponsorship_resolver] dedup check error:", error.message);
-    return false; // fail-open on the dedup check; better to double-queue than skip
+    return false; // fail-open: better to risk a duplicate (blocked by the
+                  // unique index anyway) than miss a legitimate run.
   }
   return ((data as unknown[] | null) ?? []).length > 0;
 }
@@ -451,11 +497,21 @@ async function hasPendingForItem(
  * Resolve sponsorship entities for a batch of items. Called from
  * reasoner.ts after newly-inserted items have been scored + persisted.
  * Returns aggregate stats; never throws to the caller.
+ *
+ * Audit posture (Spec §3 "Resolver decisions are auditable"):
+ *   - Per-item: every resolver decision lands in resolver_review_queue
+ *     (status 'auto_linked' or 'pending'). Skip-by-category does NOT
+ *     write a queue row (the queue is the admin worklist for items that
+ *     need attention, not a generic per-item decision log).
+ *   - Per-batch: one audit_log row at the end with aggregate stats and
+ *     the correlation_id, parallel to the Ask Curator audit pattern.
+ *     Category-skip counts and other ephemeral decisions live there.
  */
 export async function resolveSponsorshipEntities(
   itemIds: string[],
   supa: ServiceClient = getServiceClient()
 ): Promise<ResolverStats> {
+  const t0 = Date.now();
   const stats: ResolverStats = {
     scanned: 0,
     skipped_category: 0,
@@ -488,9 +544,13 @@ export async function resolveSponsorshipEntities(
   const brands = (brandRows as BrandRow[] | null) ?? [];
   const properties = (propertyRows as PropertyRow[] | null) ?? [];
 
-  // Empty entity tables = nothing the resolver can do. Skip rather
-  // than burn LLM calls.
-  if (brands.length === 0 && properties.length === 0) return stats;
+  // Codex round-1 blocker #3: do NOT early-return when canonical tables
+  // are empty. The PR's stated decision tree promises a queue row for
+  // every sponsorship-relevant item, regardless of whether the heuristic
+  // had anything to match against. With empty entity tables we'll write
+  // a pending row with all-null candidates and skip the LLM (no point
+  // calling it with zero candidates). Admin reviews and either creates
+  // canonical Brand/Property rows or marks the item rejected.
 
   const correlationId = randomUUID();
 
@@ -514,7 +574,7 @@ export async function resolveSponsorshipEntities(
         stats.skipped_category++;
         continue;
       }
-      if (await hasPendingForItem(item.id, supa)) {
+      if (await hasReviewRowForItem(item.id, supa)) {
         stats.skipped_existing_pending++;
         continue;
       }
@@ -526,7 +586,8 @@ export async function resolveSponsorshipEntities(
       const topBrand = brandHits[0];
       const topProperty = propertyHits[0];
 
-      // High-confidence heuristic + deals category: skip LLM, auto-link.
+      // High-confidence heuristic + deals category: skip LLM, auto-link
+      // via the atomic RPC.
       if (
         HEURISTIC_AUTOLINK_CATEGORIES.has(item.source_category) &&
         topBrand &&
@@ -534,31 +595,20 @@ export async function resolveSponsorshipEntities(
         topBrand.confidence >= HEURISTIC_HIGH_CONFIDENCE &&
         topProperty.confidence >= HEURISTIC_HIGH_CONFIDENCE
       ) {
-        const sponsorshipId = await autoLinkSponsorship(
+        const ok = await autoLinkSponsorship(
           topBrand.row.id,
           topProperty.row.id,
           item.id,
+          correlationId,
+          topBrand.confidence,
+          topProperty.confidence,
+          /* usedLlm */ false,
+          /* brandRationale */ "",
+          /* propertyRationale */ "",
           supa
         );
-        if (sponsorshipId) {
-          await writeQueueRow(supa, {
-            source_item_id: item.id,
-            candidate_brand_id: topBrand.row.id,
-            candidate_property_id: topProperty.row.id,
-            candidate_sponsorship_id: sponsorshipId,
-            brand_match_confidence: topBrand.confidence,
-            property_match_confidence: topProperty.confidence,
-            resolver_used_llm: false,
-            llm_rationale_brand: null,
-            llm_rationale_property: null,
-            is_sponsorship_event: true,
-            review_status: "auto_linked",
-            resolver_correlation_id: correlationId,
-          });
-          stats.auto_linked++;
-        } else {
-          stats.errors++;
-        }
+        if (ok) stats.auto_linked++;
+        else stats.errors++;
         continue;
       }
 
@@ -569,21 +619,20 @@ export async function resolveSponsorshipEntities(
       // If both candidate lists are empty, no point invoking the LLM.
       // Queue as pending so admin sees the item and can curate.
       if (brandCandidates.length === 0 && propertyCandidates.length === 0) {
-        await writeQueueRow(supa, {
+        const wrote = await writePendingQueueRow(supa, {
           source_item_id: item.id,
           candidate_brand_id: null,
           candidate_property_id: null,
-          candidate_sponsorship_id: null,
           brand_match_confidence: null,
           property_match_confidence: null,
           resolver_used_llm: false,
           llm_rationale_brand: null,
           llm_rationale_property: null,
           is_sponsorship_event: null,
-          review_status: "pending",
           resolver_correlation_id: correlationId,
         });
-        stats.queued_pending++;
+        if (wrote) stats.queued_pending++;
+        else stats.errors++;
         continue;
       }
 
@@ -593,41 +642,38 @@ export async function resolveSponsorshipEntities(
       if (llm.status !== "ok") {
         // Infrastructure failure on LLM call: queue pending with heuristic
         // candidates so the item isn't lost. Admin reviews.
-        await writeQueueRow(supa, {
+        const wrote = await writePendingQueueRow(supa, {
           source_item_id: item.id,
           candidate_brand_id: topBrand?.row.id ?? null,
           candidate_property_id: topProperty?.row.id ?? null,
-          candidate_sponsorship_id: null,
           brand_match_confidence: topBrand?.confidence ?? null,
           property_match_confidence: topProperty?.confidence ?? null,
           resolver_used_llm: true,
           llm_rationale_brand: null,
           llm_rationale_property: null,
           is_sponsorship_event: null,
-          review_status: "pending",
           resolver_correlation_id: correlationId,
         });
-        stats.queued_pending++;
+        if (wrote) stats.queued_pending++;
         stats.errors++;
         continue;
       }
 
       if (!llm.is_sponsorship_event) {
-        await writeQueueRow(supa, {
+        const wrote = await writePendingQueueRow(supa, {
           source_item_id: item.id,
           candidate_brand_id: llm.brand_id,
           candidate_property_id: llm.property_id,
-          candidate_sponsorship_id: null,
           brand_match_confidence: llm.brand_confidence,
           property_match_confidence: llm.property_confidence,
           resolver_used_llm: true,
           llm_rationale_brand: llm.brand_rationale || null,
           llm_rationale_property: llm.property_rationale || null,
           is_sponsorship_event: false,
-          review_status: "pending",
           resolver_correlation_id: correlationId,
         });
-        stats.not_sponsorship_event++;
+        if (wrote) stats.not_sponsorship_event++;
+        else stats.errors++;
         continue;
       }
 
@@ -638,53 +684,76 @@ export async function resolveSponsorshipEntities(
         llm.property_confidence >= LLM_HIGH_CONFIDENCE;
 
       if (bothHighConfidence) {
-        const sponsorshipId = await autoLinkSponsorship(
+        const ok = await autoLinkSponsorship(
           llm.brand_id as string,
           llm.property_id as string,
           item.id,
+          correlationId,
+          llm.brand_confidence,
+          llm.property_confidence,
+          /* usedLlm */ true,
+          llm.brand_rationale,
+          llm.property_rationale,
           supa
         );
-        if (sponsorshipId) {
-          await writeQueueRow(supa, {
-            source_item_id: item.id,
-            candidate_brand_id: llm.brand_id,
-            candidate_property_id: llm.property_id,
-            candidate_sponsorship_id: sponsorshipId,
-            brand_match_confidence: llm.brand_confidence,
-            property_match_confidence: llm.property_confidence,
-            resolver_used_llm: true,
-            llm_rationale_brand: llm.brand_rationale || null,
-            llm_rationale_property: llm.property_rationale || null,
-            is_sponsorship_event: true,
-            review_status: "auto_linked",
-            resolver_correlation_id: correlationId,
-          });
+        if (ok) {
           stats.auto_linked++;
           continue;
         }
-        // Auto-link DB failed: fall through to pending queue with the
-        // LLM verdict captured for admin context.
+        // RPC failed (rare). Fall through to pending so admin sees the
+        // LLM verdict and can curate manually.
         stats.errors++;
       }
 
-      // Low-confidence on at least one side, or auto-link DB write failed.
+      // Low-confidence on at least one side, or auto-link RPC failed.
       // Queue as pending with whatever the LLM produced.
-      await writeQueueRow(supa, {
+      const wrote = await writePendingQueueRow(supa, {
         source_item_id: item.id,
         candidate_brand_id: llm.brand_id,
         candidate_property_id: llm.property_id,
-        candidate_sponsorship_id: null,
         brand_match_confidence: llm.brand_confidence,
         property_match_confidence: llm.property_confidence,
         resolver_used_llm: true,
         llm_rationale_brand: llm.brand_rationale || null,
         llm_rationale_property: llm.property_rationale || null,
         is_sponsorship_event: true,
-        review_status: "pending",
         resolver_correlation_id: correlationId,
       });
-      stats.queued_pending++;
+      if (wrote) stats.queued_pending++;
+      else stats.errors++;
     }
+  }
+
+  // Spec §3 "Resolver decisions are auditable. Same audit pattern as
+  // the curator from Ask DeepIntel." Write one audit_log row per
+  // batch invocation with the correlation_id and aggregate stats.
+  // resolver_review_queue carries per-item decisions; audit_log carries
+  // per-batch forensics including category skips.
+  try {
+    const { error: auditErr } = await supa.from("audit_log").insert({
+      agent_id: "sponsorship_resolver",
+      tool: "resolve_sponsorship_entities",
+      args: {
+        resolver_correlation_id: correlationId,
+        item_count: itemIds.length,
+        scanned: stats.scanned,
+        skipped_category: stats.skipped_category,
+        skipped_existing_pending: stats.skipped_existing_pending,
+        auto_linked: stats.auto_linked,
+        queued_pending: stats.queued_pending,
+        llm_invoked: stats.llm_invoked,
+        not_sponsorship_event: stats.not_sponsorship_event,
+        errors: stats.errors,
+        duration_ms: Date.now() - t0,
+      },
+      security_flags: [],
+    });
+    if (auditErr) {
+      console.warn("[sponsorship_resolver] audit_log insert error:", auditErr.message);
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn("[sponsorship_resolver] audit_log insert threw:", msg);
   }
 
   return stats;
