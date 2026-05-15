@@ -138,7 +138,10 @@ interface Candidate<T extends BrandRow | PropertyRow> {
 export interface ResolverStats {
   scanned: number;
   skipped_category: number;
-  skipped_existing_pending: number;
+  // Renamed from skipped_existing_pending in round-3: hasReviewRowForItem
+  // now skips when ANY machine-written row (pending OR auto_linked)
+  // exists for the item, so the prior name was stale.
+  skipped_existing_review: number;
   auto_linked: number;
   queued_pending: number;
   llm_invoked: number;
@@ -256,11 +259,19 @@ function parseResolverResponse(
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return emptyLlmResult("parse_error");
   }
-  // Codex round-1 important #6: strict structural validation. Missing or
-  // wrong-typed top-level fields are parse_error, not silent "ok" with
-  // defaults. The §2.5 prompt specifies the exact shape; anything else is
-  // malformed.
+  // Strict structural validation. Codex round-1 important #6 + round-2
+  // important #4: §2.5 specifies the EXACT JSON shape. Missing, wrong-
+  // typed, OR extra fields all return parse_error. The model is told
+  // to emit exactly the documented shape — drift is malformed.
   const obj = parsed as Record<string, unknown>;
+  const EXPECTED_TOP_KEYS: ReadonlySet<string> = new Set([
+    "brand_match",
+    "property_match",
+    "is_sponsorship_event",
+  ]);
+  for (const k of Object.keys(obj)) {
+    if (!EXPECTED_TOP_KEYS.has(k)) return emptyLlmResult("parse_error");
+  }
   if (
     typeof obj.brand_match !== "object" ||
     obj.brand_match === null ||
@@ -280,6 +291,22 @@ function parseResolverResponse(
   }
   const brandMatch = obj.brand_match as Record<string, unknown>;
   const propertyMatch = obj.property_match as Record<string, unknown>;
+  const EXPECTED_BRAND_KEYS: ReadonlySet<string> = new Set([
+    "brand_id",
+    "confidence",
+    "rationale",
+  ]);
+  for (const k of Object.keys(brandMatch)) {
+    if (!EXPECTED_BRAND_KEYS.has(k)) return emptyLlmResult("parse_error");
+  }
+  const EXPECTED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
+    "property_id",
+    "confidence",
+    "rationale",
+  ]);
+  for (const k of Object.keys(propertyMatch)) {
+    if (!EXPECTED_PROPERTY_KEYS.has(k)) return emptyLlmResult("parse_error");
+  }
   // brand_id and property_id can be null per §2.5 ("Return brand_id: null
   // when none of the candidates is a confident match"). Confidence must
   // be a number. Rationale is optional text.
@@ -515,13 +542,20 @@ export async function resolveSponsorshipEntities(
   const stats: ResolverStats = {
     scanned: 0,
     skipped_category: 0,
-    skipped_existing_pending: 0,
+    skipped_existing_review: 0,
     auto_linked: 0,
     queued_pending: 0,
     llm_invoked: 0,
     not_sponsorship_event: 0,
     errors: 0,
   };
+  // Codex round-2 important #3: capture per-item provenance for the
+  // decisions that DON'T produce a resolver_review_queue row, so the
+  // batch audit_log entry below can reconstruct per-item forensics.
+  // Items that DO get queue rows are auditable via the
+  // resolver_correlation_id + resolver_review_queue rows directly.
+  const skippedCategoryItemIds: string[] = [];
+  const skippedExistingReviewItemIds: string[] = [];
   if (itemIds.length === 0) return stats;
 
   // Fetch brands + properties once for the batch.
@@ -572,10 +606,12 @@ export async function resolveSponsorshipEntities(
       stats.scanned++;
       if (!SPONSORSHIP_CATEGORIES.has(item.source_category)) {
         stats.skipped_category++;
+        skippedCategoryItemIds.push(item.id);
         continue;
       }
       if (await hasReviewRowForItem(item.id, supa)) {
-        stats.skipped_existing_pending++;
+        stats.skipped_existing_review++;
+        skippedExistingReviewItemIds.push(item.id);
         continue;
       }
 
@@ -738,13 +774,19 @@ export async function resolveSponsorshipEntities(
         item_count: itemIds.length,
         scanned: stats.scanned,
         skipped_category: stats.skipped_category,
-        skipped_existing_pending: stats.skipped_existing_pending,
+        skipped_existing_review: stats.skipped_existing_review,
         auto_linked: stats.auto_linked,
         queued_pending: stats.queued_pending,
         llm_invoked: stats.llm_invoked,
         not_sponsorship_event: stats.not_sponsorship_event,
         errors: stats.errors,
         duration_ms: Date.now() - t0,
+        // Codex round-2 important #3: per-item provenance for the
+        // decisions that DON'T produce a queue row. Processed items
+        // are joinable via resolver_review_queue.resolver_correlation_id
+        // = this batch's correlation_id, so they're not duplicated here.
+        skipped_category_item_ids: skippedCategoryItemIds,
+        skipped_existing_review_item_ids: skippedExistingReviewItemIds,
       },
       security_flags: [],
     });

@@ -205,7 +205,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
               `llm_invoked=${resolved.llm_invoked} ` +
               `not_sponsorship_event=${resolved.not_sponsorship_event} ` +
               `skipped_category=${resolved.skipped_category} ` +
-              `skipped_existing_pending=${resolved.skipped_existing_pending} ` +
+              `skipped_existing_review=${resolved.skipped_existing_review} ` +
               `errors=${resolved.errors}`
             );
           }
