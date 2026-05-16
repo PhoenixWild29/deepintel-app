@@ -131,6 +131,18 @@ export default async function PropertyDetailPage({
           )}
         </section>
 
+        <section className="mb-8">
+          <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
+            Activation assets
+          </h2>
+          <div className="text-xs text-stadium-text/50 py-4 text-center rounded-lg border border-dashed border-stadium-border bg-stadium-panel/20">
+            Per Spec §2.6, activation assets (TV spots, in-venue signage,
+            digital campaigns, merchandise) render in a thumbnail grid
+            here. Admin curation UI for the sponsorship_activations
+            table ships in a follow-up; BP-4 v0.1 reserves the surface.
+          </div>
+        </section>
+
         <section>
           <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
             Recent signals ({recent_signals.length})

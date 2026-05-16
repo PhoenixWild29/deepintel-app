@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import RevenueEngine from "./RevenueEngine";
 
 const PERSONAS = [
@@ -283,8 +284,8 @@ function ItemCard({
       {entityBadges && entityBadges.length > 0 && (
         <div className="flex flex-wrap gap-1 mb-2">
           {entityBadges.map((b) => (
-            <a
-              key={`${b.type}:${b.entity_id}`}
+            <Link
+              key={`${b.type}:${b.entity_id}:${b.designation}`}
               href={`/${b.type}/${b.entity_id}`}
               className={`inline-flex items-center text-[10px] uppercase tracking-wider font-display px-2 py-0.5 rounded border transition-colors ${
                 b.type === "brand"
@@ -294,7 +295,7 @@ function ItemCard({
               title={`${b.type === "brand" ? "Brand" : "Property"}: ${b.canonical_name} (${b.designation.replace(/_/g, " ")})`}
             >
               {b.type === "brand" ? "B" : "P"}&nbsp;·&nbsp;{b.canonical_name}
-            </a>
+            </Link>
           ))}
         </div>
       )}

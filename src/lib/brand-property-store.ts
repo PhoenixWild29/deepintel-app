@@ -583,17 +583,27 @@ export async function getBrandDetail(
   };
   // supabase-js infers embedded FK joins as arrays even when the FK
   // is many-to-one. We know each sponsorship has at most one property
-  // (FK to single row), so we cast via unknown.
+  // (FK to single row); pickEmbedded handles either shape defensively
+  // (Codex round-1 important #4).
   const rawSpons = (spons as unknown as RawBrandSponsorship[] | null) ?? [];
-  // Drop sponsorships whose property is soft-deleted (the relationship
-  // doesn't make sense without a live counterparty).
-  const sponsorships: BrandSponsorshipRow[] = rawSpons
-    .filter((s) => s.property && !s.property.is_deleted)
-    .map((s) => ({
+
+  // Pre-filter to sponsorships with a live counterparty BEFORE both
+  // the sponsorships panel AND the recent signals derive from them.
+  // Codex round-1 important #2: prior version filtered for the panel
+  // but used the unfiltered list to gather source_item_ids — soft-
+  // deleted counterparty's signals leaked into recent_signals.
+  const liveSpons = rawSpons.filter((s) => {
+    const prop = pickEmbedded(s.property);
+    return prop !== null && !prop.is_deleted;
+  });
+
+  const sponsorships: BrandSponsorshipRow[] = liveSpons.map((s) => {
+    const prop = pickEmbedded(s.property)!; // checked in liveSpons filter
+    return {
       id: s.id,
       property_id: s.property_id,
-      property_canonical_name: s.property!.canonical_name,
-      property_kind: s.property!.property_kind,
+      property_canonical_name: prop.canonical_name,
+      property_kind: prop.property_kind,
       designation: s.designation,
       designation_text: s.designation_text,
       sponsorship_category: s.sponsorship_category,
@@ -603,16 +613,17 @@ export async function getBrandDetail(
       currency: s.currency,
       status: s.status,
       source_item_count: (s.source_item_ids ?? []).length,
-    }));
+    };
+  });
 
-  // Union of source_item_ids across all sponsorships, capped.
+  // Union of source_item_ids across LIVE sponsorships only.
   const itemIds = new Set<string>();
-  for (const s of rawSpons) {
+  for (const s of liveSpons) {
     for (const iid of s.source_item_ids ?? []) itemIds.add(iid);
   }
   const recent_signals = await hydrateRecentSignals(
     Array.from(itemIds),
-    rawSpons.map((s) => ({ id: s.id, source_item_ids: s.source_item_ids ?? [] })),
+    liveSpons.map((s) => ({ id: s.id, source_item_ids: s.source_item_ids ?? [] })),
     supa
   );
 
@@ -659,13 +670,22 @@ export async function getPropertyDetail(
     } | null;
   };
   const rawSpons = (spons as unknown as RawPropertySponsorship[] | null) ?? [];
-  const sponsorships: PropertySponsorshipRow[] = rawSpons
-    .filter((s) => s.brand && !s.brand.is_deleted)
-    .map((s) => ({
+
+  // Pre-filter to sponsorships with a live counterparty Brand before
+  // panel + recent_signals derivation. Codex round-1 important #3
+  // (mirror of important #2 on the brand side).
+  const liveSpons = rawSpons.filter((s) => {
+    const brand = pickEmbedded(s.brand);
+    return brand !== null && !brand.is_deleted;
+  });
+
+  const sponsorships: PropertySponsorshipRow[] = liveSpons.map((s) => {
+    const brand = pickEmbedded(s.brand)!;
+    return {
       id: s.id,
       brand_id: s.brand_id,
-      brand_canonical_name: s.brand!.canonical_name,
-      brand_vertical: s.brand!.vertical,
+      brand_canonical_name: brand.canonical_name,
+      brand_vertical: brand.vertical,
       designation: s.designation,
       designation_text: s.designation_text,
       sponsorship_category: s.sponsorship_category,
@@ -675,31 +695,53 @@ export async function getPropertyDetail(
       currency: s.currency,
       status: s.status,
       source_item_count: (s.source_item_ids ?? []).length,
-    }));
+    };
+  });
 
   const itemIds = new Set<string>();
-  for (const s of rawSpons) {
+  for (const s of liveSpons) {
     for (const iid of s.source_item_ids ?? []) itemIds.add(iid);
   }
   const recent_signals = await hydrateRecentSignals(
     Array.from(itemIds),
-    rawSpons.map((s) => ({ id: s.id, source_item_ids: s.source_item_ids ?? [] })),
+    liveSpons.map((s) => ({ id: s.id, source_item_ids: s.source_item_ids ?? [] })),
     supa
   );
 
   return { property, sponsorships, recent_signals };
 }
 
-/** Helper: fetch item rows for the recent-signals panel and stamp the
- *  sponsorship_id each item came from. Capped at RECENT_SIGNALS_CAP. */
+/**
+ * Defensive accessor for PostgREST embedded FK resources. supabase-js
+ * sometimes returns the embed as a single object and sometimes as an
+ * array-of-one depending on version + relationship inference. Callers
+ * use this to read either shape safely. Codex round-1 important #4.
+ */
+function pickEmbedded<T>(value: T | T[] | null | undefined): T | null {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return (value[0] as T | undefined) ?? null;
+  return value;
+}
+
+/**
+ * Hydrate item rows for the recent-signals panel and stamp the
+ * sponsorship_id each item came from. Capped at RECENT_SIGNALS_CAP.
+ *
+ * Codex round-1 important #5: chunks the `.in("id", ...)` query to
+ * avoid the PostgREST URL-length cap (~8KB) when a brand or property
+ * has many source items. Same DEDUP_BATCH posture used elsewhere in
+ * the codebase. UUIDs are 36 chars + URL encoding (~50 chars each);
+ * a chunk of 50 keeps the URL well under the cap.
+ */
 async function hydrateRecentSignals(
   itemIds: string[],
   sponsorships: Array<{ id: string; source_item_ids: string[] }>,
   supa: ServiceClient
 ): Promise<EntitySignalRow[]> {
   if (itemIds.length === 0) return [];
-  // Build a reverse map: item_id -> sponsorship_id (first match wins; an
-  // item should belong to one sponsorship under BP-3 cross-attribution
+
+  // Reverse map: item_id -> sponsorship_id (first match wins; an item
+  // should belong to one sponsorship under BP-3 cross-attribution
   // guard, but legacy data could violate).
   const itemToSponsorship = new Map<string, string>();
   for (const s of sponsorships) {
@@ -707,14 +749,6 @@ async function hydrateRecentSignals(
       if (!itemToSponsorship.has(iid)) itemToSponsorship.set(iid, s.id);
     }
   }
-
-  const { data, error } = await supa
-    .from("items")
-    .select("id, headline, ai_summary, source_name, source_category, severity, published_at")
-    .in("id", itemIds)
-    .order("published_at", { ascending: false })
-    .limit(RECENT_SIGNALS_CAP);
-  if (error) throw new Error(`hydrateRecentSignals: ${error.message}`);
 
   type ItemRow = {
     id: string;
@@ -725,8 +759,29 @@ async function hydrateRecentSignals(
     severity: string;
     published_at: string | null;
   };
-  const rows = (data as ItemRow[] | null) ?? [];
-  return rows.map((r) => ({
+
+  // Chunk the IN to stay under the PostgREST URL cap.
+  const ITEM_FETCH_CHUNK = 50;
+  const all: ItemRow[] = [];
+  for (let i = 0; i < itemIds.length; i += ITEM_FETCH_CHUNK) {
+    const chunk = itemIds.slice(i, i + ITEM_FETCH_CHUNK);
+    const { data, error } = await supa
+      .from("items")
+      .select("id, headline, ai_summary, source_name, source_category, severity, published_at")
+      .in("id", chunk);
+    if (error) throw new Error(`hydrateRecentSignals chunk ${i}: ${error.message}`);
+    for (const row of (data as ItemRow[] | null) ?? []) all.push(row);
+  }
+
+  // Sort all results across chunks by published_at desc, then cap.
+  all.sort((a, b) => {
+    const ta = a.published_at ? new Date(a.published_at).getTime() : 0;
+    const tb = b.published_at ? new Date(b.published_at).getTime() : 0;
+    return tb - ta;
+  });
+  const capped = all.slice(0, RECENT_SIGNALS_CAP);
+
+  return capped.map((r) => ({
     item_id: r.id,
     headline: r.headline,
     ai_summary: r.ai_summary,
@@ -793,20 +848,22 @@ export async function getEntityBadgesBulk(
   const itemIdSet = new Set(itemIds);
 
   for (const s of rows) {
-    if (!s.brand || s.brand.is_deleted) continue;
-    if (!s.property || s.property.is_deleted) continue;
+    const brand = pickEmbedded(s.brand);
+    const property = pickEmbedded(s.property);
+    if (!brand || brand.is_deleted) continue;
+    if (!property || property.is_deleted) continue;
     const badges: EntityBadge[] = [
       {
         type: "brand",
         entity_id: s.brand_id,
-        canonical_name: s.brand.canonical_name,
+        canonical_name: brand.canonical_name,
         sponsorship_id: s.id,
         designation: s.designation,
       },
       {
         type: "property",
         entity_id: s.property_id,
-        canonical_name: s.property.canonical_name,
+        canonical_name: property.canonical_name,
         sponsorship_id: s.id,
         designation: s.designation,
       },
@@ -814,12 +871,18 @@ export async function getEntityBadgesBulk(
     for (const iid of s.source_item_ids ?? []) {
       if (!itemIdSet.has(iid)) continue;
       const existing = map.get(iid) ?? [];
-      // Avoid duplicate entries if the same item is somehow in
-      // multiple sponsorships with the same entity (defensive).
+      // Dedupe by type + entity_id + designation so multi-designation
+      // sponsorships under the same Brand × Property pair show as
+      // distinct badges. Codex round-1 important #7: prior dedupe was
+      // type + entity_id only and collapsed materially different
+      // relationships.
       for (const b of badges) {
         if (
           !existing.some(
-            (e) => e.type === b.type && e.entity_id === b.entity_id
+            (e) =>
+              e.type === b.type &&
+              e.entity_id === b.entity_id &&
+              e.designation === b.designation
           )
         ) {
           existing.push(b);
