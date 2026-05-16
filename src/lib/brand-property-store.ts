@@ -378,40 +378,56 @@ export async function listReviewQueue(
 
 /**
  * Approve a pending review queue row WITH canonical curation. Calls
- * the admin_approve_review_row RPC (migration 0020) which:
- *   1. Locks the review row and validates it's pending.
- *   2. Finds-or-creates a Sponsorship for (brand_id, property_id).
- *      Same logic as the BP-2 resolver_auto_link RPC.
- *   3. Appends the row's source_item_id to the sponsorship.
- *   4. Updates the review row with the final brand/property/
- *      sponsorship IDs + review_status='approved' + reviewer
- *      stamps.
+ * the admin_approve_review_row RPC (migration 0020) which atomically:
+ *   1. Locks the review row WHERE review_status='pending' (so a
+ *      concurrent approve race-loses cleanly).
+ *   2. Computes final brand/property by COALESCEing override against
+ *      the locked row's candidate fields. Both must end non-null.
+ *   3. Finds-or-creates a Sponsorship for the final pair.
+ *   4. Refuses if the source item is already attributed to a
+ *      different sponsorship (cross-attribution guard).
+ *   5. Updates the review row + writes audit_log — all inside the
+ *      same transaction, so an audit failure rolls back the
+ *      canonical change.
  *
- * brandId and propertyId are the FINAL chosen values — the API route
- * is responsible for falling back to the row's existing candidates
- * when the body doesn't override.
+ * overrideBrandId / overridePropertyId are nullable. Null means
+ * "fall back to the row's candidate field". The RPC handles the
+ * fallback under lock so the audit's overrode_* flags stay accurate
+ * even under racing admin edits. Codex BP-3 round-2 important #1.
  *
- * Returns the sponsorship_id the row now references. Caller writes
- * an audit_log row separately so per-action provenance is preserved.
+ * Returns the sponsorship_id the row now references. The RPC also
+ * writes the audit_log row internally; no separate audit call is
+ * needed here.
  *
- * Codex BP-3 round-1 blockers #1 + #2: the prior setReviewStatus
- * helper only flipped the status flag without performing canonical
- * curation, so approving a pending row produced no entity mutation.
+ * Errors propagate as supabase-js error objects with .code (Postgres
+ * SQLSTATE) and .message. The API route maps them to HTTP statuses:
+ *   - "not pending or does not exist"           -> 409
+ *   - "no source_item_id (orphaned)"            -> 404
+ *   - "already attributed to sponsorship"       -> 409
+ *   - error.code === '23503' (FK violation)     -> 400
+ *   - else                                       -> 500
  */
 export async function approveReviewRow(
   reviewId: string,
-  brandId: string,
-  propertyId: string,
+  overrideBrandId: string | null,
+  overridePropertyId: string | null,
   reviewerPersonaId: PersonaId,
   supa: ServiceClient = getServiceClient()
 ): Promise<{ sponsorshipId: string }> {
   const { data, error } = await supa.rpc("admin_approve_review_row", {
     p_review_id: reviewId,
-    p_brand_id: brandId,
-    p_property_id: propertyId,
+    p_override_brand_id: overrideBrandId,
+    p_override_property_id: overridePropertyId,
     p_reviewer_persona_id: reviewerPersonaId,
   });
-  if (error) throw new Error(`approveReviewRow: ${error.message}`);
+  if (error) {
+    // Preserve the Postgres error code on the thrown error so the
+    // route can map by code (.code === '23503' etc.) instead of
+    // brittle message regex. Codex BP-3 round-2 important #4.
+    const wrapped = new Error(`approveReviewRow: ${error.message}`);
+    (wrapped as Error & { code?: string }).code = error.code;
+    throw wrapped;
+  }
   if (typeof data !== "string" || data.length === 0) {
     throw new Error("approveReviewRow: RPC returned no sponsorship_id");
   }
