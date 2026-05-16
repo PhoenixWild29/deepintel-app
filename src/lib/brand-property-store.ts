@@ -23,7 +23,6 @@ import type {
   PropertyKind,
   PropertySportCategory,
   ResolverReviewQueueEntry,
-  ResolverReviewStatus,
 } from "@/types";
 
 type ServiceClient = ReturnType<typeof getServiceClient>;
@@ -303,17 +302,21 @@ export async function listReviewQueue(
   supa: ServiceClient = getServiceClient()
 ): Promise<HydratedReviewQueueEntry[]> {
   const cap = Math.max(1, Math.min(limit, LIST_MAX_LIMIT));
+  // PostgREST embedded resource syntax uses the FK COLUMN name (not the
+  // constraint name) to disambiguate which FK to follow. Column-based
+  // hints are more robust against migration iterations that might rename
+  // the underlying constraint. Codex round-1 BP-3 important #4.
   let query = supa
     .from("resolver_review_queue")
     .select(
       `
       *,
-      item:items!resolver_review_queue_source_item_id_fkey(
+      item:items!source_item_id(
         headline, ai_summary, source_name, source_category, published_at
       ),
-      brand:brands!resolver_review_queue_candidate_brand_id_fkey(canonical_name),
-      property:properties!resolver_review_queue_candidate_property_id_fkey(canonical_name),
-      sponsorship:sponsorships!resolver_review_queue_candidate_sponsorship_id_fkey(
+      brand:brands!candidate_brand_id(canonical_name),
+      property:properties!candidate_property_id(canonical_name),
+      sponsorship:sponsorships!candidate_sponsorship_id(
         status, designation
       )
     `
@@ -374,33 +377,136 @@ export async function listReviewQueue(
 }
 
 /**
- * Transition a pending review queue row to approved or rejected (the
- * human verbs). Stamps reviewed_by_persona_id + reviewed_at per the
- * lifecycle CHECK constraint in migration 0018.
+ * Approve a pending review queue row WITH canonical curation. Calls
+ * the admin_approve_review_row RPC (migration 0020) which:
+ *   1. Locks the review row and validates it's pending.
+ *   2. Finds-or-creates a Sponsorship for (brand_id, property_id).
+ *      Same logic as the BP-2 resolver_auto_link RPC.
+ *   3. Appends the row's source_item_id to the sponsorship.
+ *   4. Updates the review row with the final brand/property/
+ *      sponsorship IDs + review_status='approved' + reviewer
+ *      stamps.
  *
- * Approve is purely an audit transition — the canonical sponsorship
- * link (if any) was already made by the resolver_auto_link RPC at
- * resolver time. Reject is also audit-only — the resolver's decision
- * is preserved in the row's fields; the human's verb just changes
- * status to 'rejected'.
+ * brandId and propertyId are the FINAL chosen values — the API route
+ * is responsible for falling back to the row's existing candidates
+ * when the body doesn't override.
+ *
+ * Returns the sponsorship_id the row now references. Caller writes
+ * an audit_log row separately so per-action provenance is preserved.
+ *
+ * Codex BP-3 round-1 blockers #1 + #2: the prior setReviewStatus
+ * helper only flipped the status flag without performing canonical
+ * curation, so approving a pending row produced no entity mutation.
  */
-export async function setReviewStatus(
-  id: string,
-  newStatus: Extract<ResolverReviewStatus, "approved" | "rejected">,
+export async function approveReviewRow(
+  reviewId: string,
+  brandId: string,
+  propertyId: string,
   reviewerPersonaId: PersonaId,
   supa: ServiceClient = getServiceClient()
-): Promise<ResolverReviewQueueEntry> {
+): Promise<{ sponsorshipId: string }> {
+  const { data, error } = await supa.rpc("admin_approve_review_row", {
+    p_review_id: reviewId,
+    p_brand_id: brandId,
+    p_property_id: propertyId,
+    p_reviewer_persona_id: reviewerPersonaId,
+  });
+  if (error) throw new Error(`approveReviewRow: ${error.message}`);
+  if (typeof data !== "string" || data.length === 0) {
+    throw new Error("approveReviewRow: RPC returned no sponsorship_id");
+  }
+  return { sponsorshipId: data };
+}
+
+/**
+ * Reject a pending review queue row. Audit-only — no canonical state
+ * changes. The row's resolver-decision fields are preserved so the
+ * rejection rationale is forensically queryable.
+ *
+ * Returns null when the row is no longer pending (caller surfaces
+ * 409 to the UI for double-click guards / stale UI). Caller writes
+ * the audit_log row.
+ */
+export async function rejectReviewRow(
+  reviewId: string,
+  reviewerPersonaId: PersonaId,
+  supa: ServiceClient = getServiceClient()
+): Promise<ResolverReviewQueueEntry | null> {
   const { data, error } = await supa
     .from("resolver_review_queue")
     .update({
-      review_status: newStatus,
+      review_status: "rejected",
       reviewed_by_persona_id: reviewerPersonaId,
       reviewed_at: new Date().toISOString(),
     })
-    .eq("id", id)
+    .eq("id", reviewId)
     .eq("review_status", "pending")
     .select("*")
-    .single();
-  if (error) throw new Error(`setReviewStatus: ${error.message}`);
-  return data as ResolverReviewQueueEntry;
+    .maybeSingle();
+  if (error) throw new Error(`rejectReviewRow: ${error.message}`);
+  return (data as ResolverReviewQueueEntry | null) ?? null;
+}
+
+/**
+ * Fetch a single review queue row by id (for the approval API route
+ * to know the resolver's original candidates before applying admin
+ * overrides).
+ */
+export async function getReviewRow(
+  reviewId: string,
+  supa: ServiceClient = getServiceClient()
+): Promise<ResolverReviewQueueEntry | null> {
+  const { data, error } = await supa
+    .from("resolver_review_queue")
+    .select("*")
+    .eq("id", reviewId)
+    .maybeSingle();
+  if (error) throw new Error(`getReviewRow: ${error.message}`);
+  return (data as ResolverReviewQueueEntry | null) ?? null;
+}
+
+/**
+ * Write an admin curation action to audit_log. Same pattern as
+ * Strategy Admin SD-3 approval audits and Knowledge Admin acknowledge
+ * audits. Codex BP-3 round-1 important #2: the prior setReviewStatus
+ * helper wrote no audit_log row; admin curation actions are now
+ * captured alongside the lifecycle CHECK reviewer + timestamp.
+ *
+ * Fail-soft: a failed audit insert logs a warning but doesn't break
+ * the calling endpoint. The canonical state change is the load-
+ * bearing transition; the audit row is forensic.
+ */
+export async function writeReviewActionAudit(
+  reviewId: string,
+  action: "approve" | "reject",
+  reviewerPersonaId: PersonaId,
+  details: {
+    sponsorship_id?: string | null;
+    final_brand_id?: string | null;
+    final_property_id?: string | null;
+    overrode_brand?: boolean;
+    overrode_property?: boolean;
+    source_item_id?: string | null;
+  },
+  supa: ServiceClient = getServiceClient()
+): Promise<void> {
+  try {
+    const { error } = await supa.from("audit_log").insert({
+      agent_id: "entity_admin",
+      tool: "review_queue_action",
+      args: {
+        review_id: reviewId,
+        action,
+        reviewer_persona_id: reviewerPersonaId,
+        ...details,
+      },
+      security_flags: [],
+    });
+    if (error) {
+      console.warn("[entity_admin] audit_log insert error:", error.message);
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn("[entity_admin] audit_log insert threw:", msg);
+  }
 }

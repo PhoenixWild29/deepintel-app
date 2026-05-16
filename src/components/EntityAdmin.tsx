@@ -93,33 +93,92 @@ function parseAliases(raw: string): string[] {
 // Review Queue tab
 // ============================================================================
 
+// Per-row approval state. When a row is being approved, the admin
+// expands an inline panel with brand+property dropdowns (defaults to
+// the resolver's candidates). Confirm calls the API with the chosen
+// IDs; cancel collapses the panel.
+interface ApprovalDraft {
+  rowId: string;
+  brandId: string; // "" when admin hasn't selected one
+  propertyId: string;
+}
+
 function ReviewQueueTab({
   rows,
   setRows,
+  brands,
+  properties,
 }: {
   rows: HydratedReviewRow[];
   setRows: (rows: HydratedReviewRow[]) => void;
+  brands: Brand[];
+  properties: Property[];
 }) {
   const [working, setWorking] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [approval, setApproval] = useState<ApprovalDraft | null>(null);
+  const [lastApproveResult, setLastApproveResult] = useState<{
+    rowId: string;
+    sponsorshipId: string;
+  } | null>(null);
 
-  const act = async (id: string, action: "approve" | "reject") => {
+  const onReject = async (id: string) => {
     setWorking(id);
     setErr(null);
     try {
       const res = await fetch(`/api/entity-admin/review-queue/${id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: "reject" }),
       });
       const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
         setErr(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
         return;
       }
-      // Optimistic remove — the row is no longer pending so it drops
-      // off the pending-only list.
       setRows(rows.filter((r) => r.id !== id));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const openApproval = (r: HydratedReviewRow) => {
+    setErr(null);
+    setApproval({
+      rowId: r.id,
+      brandId: r.candidate_brand_id ?? "",
+      propertyId: r.candidate_property_id ?? "",
+    });
+  };
+
+  const submitApproval = async () => {
+    if (!approval) return;
+    setWorking(approval.rowId);
+    setErr(null);
+    try {
+      const res = await fetch(
+        `/api/entity-admin/review-queue/${approval.rowId}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "approve",
+            brand_id: approval.brandId || undefined,
+            property_id: approval.propertyId || undefined,
+          }),
+        }
+      );
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setErr(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+        return;
+      }
+      const sponsorshipId = typeof j.sponsorship_id === "string" ? j.sponsorship_id : "";
+      setLastApproveResult({ rowId: approval.rowId, sponsorshipId });
+      setRows(rows.filter((r) => r.id !== approval.rowId));
+      setApproval(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -129,9 +188,19 @@ function ReviewQueueTab({
 
   if (rows.length === 0) {
     return (
-      <div className="text-sm text-stadium-text/60 py-8 text-center">
-        No pending resolver decisions. New items get queued here as the
-        cron runs through ingested items.
+      <div className="space-y-3">
+        {lastApproveResult && (
+          <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-200 text-xs px-3 py-2">
+            Approved. Sponsorship linked:{" "}
+            <span className="font-mono">
+              {lastApproveResult.sponsorshipId.slice(0, 8)}…
+            </span>
+          </div>
+        )}
+        <div className="text-sm text-stadium-text/60 py-8 text-center">
+          No pending resolver decisions. New items get queued here as the
+          cron runs through ingested items.
+        </div>
       </div>
     );
   }
@@ -143,96 +212,182 @@ function ReviewQueueTab({
           {err}
         </div>
       )}
-      {rows.map((r) => (
-        <div
-          key={r.id}
-          className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-4 space-y-2"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex-1 min-w-0">
-              <div className="text-xs uppercase tracking-widest text-stadium-text/40 mb-1">
-                {r.item_source_category ?? "?"} · {fmtTimestamp(r.item_published_at)}
-              </div>
-              <div className="text-sm text-white font-medium leading-snug">
-                {r.item_headline ?? "(missing headline)"}
-              </div>
-              {r.item_ai_summary && (
-                <div className="text-xs text-stadium-text/70 mt-1 leading-relaxed">
-                  {r.item_ai_summary.slice(0, 240)}
-                  {r.item_ai_summary.length > 240 ? "…" : ""}
-                </div>
-              )}
-            </div>
-            <div className="flex flex-col gap-1 shrink-0">
-              <button
-                onClick={() => act(r.id, "approve")}
-                disabled={working === r.id}
-                className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
-              >
-                Approve
-              </button>
-              <button
-                onClick={() => act(r.id, "reject")}
-                disabled={working === r.id}
-                className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 hover:text-white disabled:opacity-50"
-              >
-                Reject
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div>
-              <div className="text-stadium-text/40 uppercase tracking-widest mb-0.5">
-                Brand candidate
-              </div>
-              <div className="text-stadium-text">
-                {r.candidate_brand_canonical_name ??
-                  r.candidate_new_brand_name ??
-                  "—"}
-              </div>
-              <div className="text-stadium-text/50">
-                {fmtConfidence(r.brand_match_confidence)}{" "}
-                {r.resolver_used_llm ? "· LLM" : "· heuristic"}
-              </div>
-              {r.llm_rationale_brand && (
-                <div className="text-stadium-text/60 italic mt-1">
-                  {r.llm_rationale_brand}
-                </div>
-              )}
-            </div>
-            <div>
-              <div className="text-stadium-text/40 uppercase tracking-widest mb-0.5">
-                Property candidate
-              </div>
-              <div className="text-stadium-text">
-                {r.candidate_property_canonical_name ??
-                  r.candidate_new_property_name ??
-                  "—"}
-              </div>
-              <div className="text-stadium-text/50">
-                {fmtConfidence(r.property_match_confidence)}
-              </div>
-              {r.llm_rationale_property && (
-                <div className="text-stadium-text/60 italic mt-1">
-                  {r.llm_rationale_property}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {r.candidate_sponsorship_id && (
-            <div className="text-xs text-stadium-text/60">
-              Auto-linked to sponsorship{" "}
-              <span className="font-mono">
-                {r.candidate_sponsorship_id.slice(0, 8)}…
-              </span>{" "}
-              ({r.candidate_sponsorship_status ?? "?"} ·{" "}
-              {r.candidate_sponsorship_designation ?? "?"})
-            </div>
-          )}
+      {lastApproveResult && (
+        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 text-emerald-200 text-xs px-3 py-2">
+          Approved. Sponsorship linked:{" "}
+          <span className="font-mono">
+            {lastApproveResult.sponsorshipId.slice(0, 8)}…
+          </span>
         </div>
-      ))}
+      )}
+      {rows.map((r) => {
+        const isApproving = approval?.rowId === r.id;
+        const candidateBrandLabel =
+          r.candidate_brand_canonical_name ??
+          r.candidate_new_brand_name ??
+          "—";
+        const candidatePropertyLabel =
+          r.candidate_property_canonical_name ??
+          r.candidate_new_property_name ??
+          "—";
+        return (
+          <div
+            key={r.id}
+            className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-4 space-y-2"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="text-xs uppercase tracking-widest text-stadium-text/40 mb-1">
+                  {r.item_source_category ?? "?"} ·{" "}
+                  {fmtTimestamp(r.item_published_at)}
+                </div>
+                <div className="text-sm text-white font-medium leading-snug">
+                  {r.item_headline ?? "(missing headline)"}
+                </div>
+                {r.item_ai_summary && (
+                  <div className="text-xs text-stadium-text/70 mt-1 leading-relaxed">
+                    {r.item_ai_summary.slice(0, 240)}
+                    {r.item_ai_summary.length > 240 ? "…" : ""}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-col gap-1 shrink-0">
+                <button
+                  onClick={() => openApproval(r)}
+                  disabled={working === r.id}
+                  className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  Approve…
+                </button>
+                <button
+                  onClick={() => onReject(r.id)}
+                  disabled={working === r.id}
+                  className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 hover:text-white disabled:opacity-50"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-stadium-text/40 uppercase tracking-widest mb-0.5">
+                  Brand candidate
+                </div>
+                <div className="text-stadium-text">{candidateBrandLabel}</div>
+                <div className="text-stadium-text/50">
+                  {fmtConfidence(r.brand_match_confidence)}{" "}
+                  {r.resolver_used_llm ? "· LLM" : "· heuristic"}
+                </div>
+                {r.llm_rationale_brand && (
+                  <div className="text-stadium-text/60 italic mt-1">
+                    {r.llm_rationale_brand}
+                  </div>
+                )}
+              </div>
+              <div>
+                <div className="text-stadium-text/40 uppercase tracking-widest mb-0.5">
+                  Property candidate
+                </div>
+                <div className="text-stadium-text">{candidatePropertyLabel}</div>
+                <div className="text-stadium-text/50">
+                  {fmtConfidence(r.property_match_confidence)}
+                </div>
+                {r.llm_rationale_property && (
+                  <div className="text-stadium-text/60 italic mt-1">
+                    {r.llm_rationale_property}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {isApproving && approval && (
+              <div className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
+                <div className="text-[11px] uppercase tracking-widest font-display text-emerald-200/80">
+                  Confirm Brand × Property for canonical link
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] uppercase tracking-widest text-stadium-text/50">
+                      Brand
+                    </label>
+                    <select
+                      value={approval.brandId}
+                      onChange={(e) =>
+                        setApproval({ ...approval, brandId: e.target.value })
+                      }
+                      className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-2 py-1.5 text-xs text-white"
+                    >
+                      <option value="">— select brand —</option>
+                      {brands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.canonical_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-widest text-stadium-text/50">
+                      Property
+                    </label>
+                    <select
+                      value={approval.propertyId}
+                      onChange={(e) =>
+                        setApproval({ ...approval, propertyId: e.target.value })
+                      }
+                      className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-2 py-1.5 text-xs text-white"
+                    >
+                      <option value="">— select property —</option>
+                      {properties.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.canonical_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="text-[10px] text-stadium-text/60">
+                  Approving will find-or-create a Sponsorship for the
+                  selected Brand × Property and append this item as a
+                  source. If a brand or property is missing, create it
+                  in the Brands / Properties tab first.
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={submitApproval}
+                    disabled={
+                      working === r.id ||
+                      approval.brandId === "" ||
+                      approval.propertyId === ""
+                    }
+                    className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+                  >
+                    Confirm Approve
+                  </button>
+                  <button
+                    onClick={() => setApproval(null)}
+                    disabled={working === r.id}
+                    className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 hover:text-white disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {r.candidate_sponsorship_id && (
+              <div className="text-xs text-stadium-text/60">
+                Resolver linked to sponsorship{" "}
+                <span className="font-mono">
+                  {r.candidate_sponsorship_id.slice(0, 8)}…
+                </span>{" "}
+                ({r.candidate_sponsorship_status ?? "?"} ·{" "}
+                {r.candidate_sponsorship_designation ?? "?"})
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -593,7 +748,12 @@ export default function EntityAdmin({
         </div>
 
         {tab === "queue" && (
-          <ReviewQueueTab rows={queue} setRows={setQueue} />
+          <ReviewQueueTab
+            rows={queue}
+            setRows={setQueue}
+            brands={brands}
+            properties={properties}
+          />
         )}
         {tab === "brands" && (
           <BrandsTab brands={brands} setBrands={setBrands} />
