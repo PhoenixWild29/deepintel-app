@@ -65,6 +65,7 @@ import {
 import { generateImplementation } from "@/lib/implementation-generator";
 import { generateOutreach } from "@/lib/outreach-generator";
 import { getCommsHistoryForProspect } from "@/lib/comms-history";
+import { getEntityContextForItem, type ItemEntityContext } from "@/lib/entity-context";
 import { runOversightAgent } from "@/lib/oversight-agent";
 import {
   archiveOriginalArtifact,
@@ -338,6 +339,25 @@ export async function POST(
     }
   }
 
+  // BP-5: fetch entity portfolio context for the prospect non-blocking.
+  // Applies to BOTH implementation and outreach regenerations (mirrors
+  // the original generation paths). Read failure is non-blocking; the
+  // generator falls through with entityContext=null.
+  let entityContext: ItemEntityContext | null = null;
+  let entityContextReadStatus: "ok" | "error" = "ok";
+  let entityContextError: string | null = null;
+  try {
+    entityContext = await getEntityContextForItem(flag.item_id);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    entityContextReadStatus = "error";
+    entityContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_oversight_regenerate] correlation_id=${regenerationCorrelationId} entity_context read failed:`,
+      msg
+    );
+  }
+
   // 5. Archive the original. Idempotency boundary: the unique partial
   //    index on regenerated_artifacts(triggering_flag_id) makes a
   //    concurrent second regenerate fail with a unique violation.
@@ -393,7 +413,7 @@ export async function POST(
 
   try {
     if (flag.source_artifact === "implementation") {
-      const implRun = await generateImplementation(strategyMd, signal);
+      const implRun = await generateImplementation({ strategyMd, signal, entityContext });
       generationStatus = implRun.status;
       generationDurationMs = implRun.duration_ms;
       generationTokensIn = implRun.tokens_in;
@@ -408,6 +428,7 @@ export async function POST(
         implementationMd: implementationMdForOutreach,
         signal,
         commsHistory,
+        entityContext,
       });
       generationStatus = outRun.status;
       generationDurationMs = outRun.duration_ms;
@@ -634,6 +655,16 @@ export async function POST(
           flag.source_artifact === "outreach" ? commsHistoryError : null,
         comms_history_count:
           flag.source_artifact === "outreach" ? commsHistory?.total_count ?? 0 : null,
+        // BP-5 entity-context provenance. Applies to both
+        // implementation and outreach regenerations.
+        entity_context_read_status: entityContextReadStatus,
+        entity_context_error: entityContextError,
+        entity_context_brand_count: entityContext?.linked_brands.length ?? 0,
+        entity_context_property_count: entityContext?.linked_properties.length ?? 0,
+        entity_context_brand_ids:
+          entityContext?.linked_brands.map((b) => b.brand_id) ?? [],
+        entity_context_property_ids:
+          entityContext?.linked_properties.map((p) => p.property_id) ?? [],
       },
       result_hash: newResultHash,
       security_flags: [],

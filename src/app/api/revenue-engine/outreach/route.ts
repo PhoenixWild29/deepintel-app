@@ -25,6 +25,7 @@ import {
 } from "@/lib/revenue-engine";
 import { generateOutreach } from "@/lib/outreach-generator";
 import { getCommsHistoryForProspect } from "@/lib/comms-history";
+import { getEntityContextForItem, type ItemEntityContext } from "@/lib/entity-context";
 import { runOversightAgent } from "@/lib/oversight-agent";
 import { writeOversightFlags } from "@/lib/oversight-flag-store";
 import type { CommsHistorySummary, OversightRunStatus } from "@/types";
@@ -112,18 +113,34 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Strategy.md unavailable: ${msg}` }, { status: 500 });
   }
 
-  // CH-3: fetch comms history for this prospect non-blocking. If the
-  // read errors out, log + audit the failure and proceed with
-  // commsHistory=null — the generator then behaves identically to
-  // RE-3 + RE-3a (no §2.3 rule, no COMMS_HISTORY block). A history
-  // read failure must not make Outreach generation unavailable.
+  // CH-3 + BP-5: fetch comms history AND entity portfolio context for
+  // this prospect non-blocking, in parallel. If either read errors out,
+  // log + audit the failure and proceed with the field set to null —
+  // the generator then behaves identically to the pre-feature path for
+  // that input. Neither read failure must make Outreach generation
+  // unavailable.
   let commsHistory: CommsHistorySummary | null = null;
   let commsHistoryReadStatus: "ok" | "error" = "ok";
   let commsHistoryError: string | null = null;
-  try {
-    commsHistory = await getCommsHistoryForProspect(itemId);
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+  let entityContext: ItemEntityContext | null = null;
+  let entityContextReadStatus: "ok" | "error" = "ok";
+  let entityContextError: string | null = null;
+
+  const [commsResult, entityResult] = await Promise.all([
+    getCommsHistoryForProspect(itemId).then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+    getEntityContextForItem(itemId).then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+  ]);
+
+  if (commsResult.ok) {
+    commsHistory = commsResult.value;
+  } else {
+    const msg = commsResult.err instanceof Error ? commsResult.err.message : String(commsResult.err);
     commsHistoryReadStatus = "error";
     commsHistoryError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
     console.warn(
@@ -132,7 +149,25 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const run = await generateOutreach({ strategyMd, implementationMd, signal, commsHistory });
+  if (entityResult.ok) {
+    entityContext = entityResult.value;
+  } else {
+    const msg = entityResult.err instanceof Error ? entityResult.err.message : String(entityResult.err);
+    entityContextReadStatus = "error";
+    entityContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_outreach] correlation_id=${correlationId} entity_context read failed:`,
+      msg
+    );
+  }
+
+  const run = await generateOutreach({
+    strategyMd,
+    implementationMd,
+    signal,
+    commsHistory,
+    entityContext,
+  });
 
   // RE-3a: build the final response payload first; hash exactly once
   // over `responseMarkdown`. Same value goes to the audit row and the
@@ -264,6 +299,10 @@ export async function POST(req: NextRequest) {
     `comms_history_count=${commsHistory?.total_count ?? 0} ` +
     `comms_history_entries_used=${run.comms_history_entries_used} ` +
     `comms_history_rule_applied=${run.comms_history_rule_applied} ` +
+    `entity_context_read=${entityContextReadStatus} ` +
+    `entity_context_brand_count=${run.entity_context_brand_count} ` +
+    `entity_context_property_count=${run.entity_context_property_count} ` +
+    `entity_context_rule_applied=${run.entity_context_rule_applied} ` +
     `oversight_status=${oversightStatus} ` +
     `oversight_correlation_id=${oversightCorrelationId} ` +
     `oversight_flag_count_total=${oversightFlagCountTotal} ` +
@@ -308,8 +347,24 @@ export async function POST(req: NextRequest) {
         comms_history_most_recent_id: run.comms_history_most_recent_id,
         comms_history_entry_ids: run.comms_history_entry_ids,
         comms_history_correlation_ids: run.comms_history_correlation_ids,
+        // BP-5 entity-context provenance. Mirror of the CH-3 fields:
+        // capture read status + counts + actual brand_ids /
+        // property_ids that influenced generation so a reviewer can
+        // reconstruct the portfolio context the model saw.
+        entity_context_read_status: entityContextReadStatus,
+        entity_context_error: entityContextError,
+        entity_context_rule_applied: run.entity_context_rule_applied,
+        entity_context_brand_count: run.entity_context_brand_count,
+        entity_context_property_count: run.entity_context_property_count,
+        entity_context_brand_ids: run.entity_context_brand_ids,
+        entity_context_property_ids: run.entity_context_property_ids,
+        entity_context_portfolio_entries_rendered:
+          run.entity_context_portfolio_entries_rendered,
+        entity_context_portfolio_cap_engaged:
+          run.entity_context_portfolio_cap_engaged,
         // SO-2 oversight Pass 2 metadata. Same audit row carries
-        // generation + comms-history (CH-3) + oversight (SO-2).
+        // generation + comms-history (CH-3) + entity-context (BP-5) +
+        // oversight (SO-2).
         oversight_source_artifact: "outreach",
         oversight_run_status: oversightStatus,
         oversight_correlation_id: oversightCorrelationId,
