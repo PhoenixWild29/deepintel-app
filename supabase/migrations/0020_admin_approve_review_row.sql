@@ -27,13 +27,23 @@
 --                 Stronger than the previous fail-soft external
 --                 audit insert.
 --
--- Known limitation (Codex BP-3 round-2 important #3): the RPC finds-
--- or-creates a sponsorship for (brand, property) without admin-choice
--- of a specific target sponsorship_id. If multiple active sponsorships
--- exist for the same Brand × Property pair (e.g., different designations),
--- the RPC attaches to the newest active row. Admin can use BP-3
--- inline edit (future) or direct DB edit to re-route. For BP-3 v0.1
--- this is accepted; v0.2 may add a target-sponsorship-id override.
+-- ACCEPTED LIMITATION (spec owner Sam Shamber, BP-3 v0.1, 2026-05-16):
+-- The RPC finds-or-creates a sponsorship for (brand, property) without
+-- admin-choice of a specific target sponsorship_id. If multiple active
+-- sponsorships exist for the same Brand × Property pair (e.g.,
+-- different designations), the RPC attaches the source item to the
+-- newest active row.
+--
+-- Practical impact for BP-3 v0.1: there are no curated multi-
+-- designation sponsorships yet — the resolver creates rumored rows
+-- with designation='unspecified', and admin curation that refines
+-- designations ships in a later BP. So the multi-active case is
+-- theoretical at this point. When designation editing lands, this
+-- limitation becomes actionable and a target-sponsorship-id override
+-- will be added (BP-3.x or a separate Order 5 tightening).
+--
+-- Codex BP-3 round-2 + round-3 review flagged this; accepted by
+-- spec owner.
 
 create or replace function admin_approve_review_row(
   p_review_id uuid,
@@ -95,6 +105,30 @@ begin
   v_overrode_property :=
     p_override_property_id is not null
     and p_override_property_id is distinct from v_candidate_property_id;
+
+  -- (2.5) Soft-delete guard. The FK constraints on
+  -- resolver_review_queue.candidate_brand_id / candidate_property_id
+  -- and on sponsorships.brand_id / property_id only require the row
+  -- to exist; they don't check is_deleted. Codex round-3 important
+  -- #1: an admin caller passing a UUID for a soft-deleted brand /
+  -- property would otherwise approve a row into a sponsorship
+  -- attached to deleted canonical entities.
+  if not exists (
+    select 1 from brands
+    where id = v_final_brand_id and is_deleted = false
+  ) then
+    raise exception
+      'admin_approve_review_row: brand % is missing or soft-deleted; cannot approve',
+      v_final_brand_id;
+  end if;
+  if not exists (
+    select 1 from properties
+    where id = v_final_property_id and is_deleted = false
+  ) then
+    raise exception
+      'admin_approve_review_row: property % is missing or soft-deleted; cannot approve',
+      v_final_property_id;
+  end if;
 
   -- (3) Find-or-create sponsorship — same logic as resolver_auto_link.
   --     Designation-agnostic SELECT (round-2 BP-2 important #1). Active
@@ -217,3 +251,63 @@ revoke all on function admin_approve_review_row(
 grant execute on function admin_approve_review_row(
   uuid, uuid, uuid, text
 ) to service_role, postgres;
+
+-- ============================================================================
+-- admin_reject_review_row — transactional audit-only reject.
+--
+-- Codex BP-3 round-3 important #2: the prior reject path flipped the
+-- review_status in supabase-js + then called writeReviewActionAudit
+-- separately. Two distinct round-trips with fail-soft audit; a
+-- successful UPDATE plus a failed audit INSERT left the row resolved
+-- without an audit_log entry. This RPC closes that gap by flipping
+-- the status AND writing the audit_log row inside one transaction.
+-- Symmetric with admin_approve_review_row's audit-in-transaction
+-- posture (round-2 important #2).
+--
+-- Returns: true if the row was pending and got flipped; false if the
+-- row is no longer pending (caller surfaces 409 to the UI). The
+-- WHERE review_status='pending' clause is the idempotency gate —
+-- concurrent double-reject is safe.
+-- ============================================================================
+create or replace function admin_reject_review_row(
+  p_review_id uuid,
+  p_reviewer_persona_id text
+)
+returns boolean
+language plpgsql
+as $$
+declare
+  v_source_item_id uuid;
+begin
+  update resolver_review_queue
+  set
+    review_status = 'rejected',
+    reviewed_by_persona_id = p_reviewer_persona_id,
+    reviewed_at = now()
+  where id = p_review_id
+    and review_status = 'pending'
+  returning source_item_id into v_source_item_id;
+
+  if not found then
+    return false;
+  end if;
+
+  insert into audit_log (agent_id, tool, args, security_flags)
+  values (
+    'entity_admin',
+    'reject_review_row',
+    jsonb_build_object(
+      'review_id', p_review_id,
+      'reviewer_persona_id', p_reviewer_persona_id,
+      'source_item_id', v_source_item_id
+    ),
+    '{}'::text[]
+  );
+
+  return true;
+end;
+$$;
+
+revoke all on function admin_reject_review_row(uuid, text) from public;
+grant execute on function admin_reject_review_row(uuid, text)
+  to service_role, postgres;

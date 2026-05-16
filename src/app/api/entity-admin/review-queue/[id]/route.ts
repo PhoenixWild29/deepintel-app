@@ -28,7 +28,6 @@ import { isStrategyAdmin } from "@/lib/strategy-roles";
 import {
   approveReviewRow,
   rejectReviewRow,
-  writeReviewActionAudit,
 } from "@/lib/brand-property-store";
 
 export const runtime = "nodejs";
@@ -58,21 +57,19 @@ export async function POST(
     );
   }
 
-  // Reject path — no canonical change. Audit insert is external
-  // and fail-soft (lifecycle CHECK columns are the canonical audit).
+  // Reject path — no canonical change. Calls admin_reject_review_row
+  // RPC which flips review_status to 'rejected' AND writes the audit_
+  // log row inside one transaction (Codex round-3 important #2).
   if (action === "reject") {
     try {
-      const row = await rejectReviewRow(id, persona);
-      if (!row) {
+      const flipped = await rejectReviewRow(id, persona);
+      if (!flipped) {
         return NextResponse.json(
           { error: "row is not pending; nothing to reject" },
           { status: 409 }
         );
       }
-      await writeReviewActionAudit(id, "reject", persona, {
-        source_item_id: row.source_item_id,
-      });
-      return NextResponse.json({ entry: row });
+      return NextResponse.json({ ok: true });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.warn("[entity-admin/review-queue/id] POST reject:", msg);

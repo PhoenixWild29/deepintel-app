@@ -436,93 +436,34 @@ export async function approveReviewRow(
 
 /**
  * Reject a pending review queue row. Audit-only — no canonical state
- * changes. The row's resolver-decision fields are preserved so the
- * rejection rationale is forensically queryable.
+ * changes. Calls the admin_reject_review_row RPC (migration 0020)
+ * which flips review_status to 'rejected' AND writes the audit_log
+ * row in a single transaction (Codex BP-3 round-3 important #2 —
+ * symmetric with admin_approve_review_row's audit-in-transaction
+ * posture).
  *
- * Returns null when the row is no longer pending (caller surfaces
- * 409 to the UI for double-click guards / stale UI). Caller writes
- * the audit_log row.
+ * Returns true if the row was pending and got flipped; false if the
+ * row is no longer pending (caller surfaces 409 to the UI).
  */
 export async function rejectReviewRow(
   reviewId: string,
   reviewerPersonaId: PersonaId,
   supa: ServiceClient = getServiceClient()
-): Promise<ResolverReviewQueueEntry | null> {
-  const { data, error } = await supa
-    .from("resolver_review_queue")
-    .update({
-      review_status: "rejected",
-      reviewed_by_persona_id: reviewerPersonaId,
-      reviewed_at: new Date().toISOString(),
-    })
-    .eq("id", reviewId)
-    .eq("review_status", "pending")
-    .select("*")
-    .maybeSingle();
-  if (error) throw new Error(`rejectReviewRow: ${error.message}`);
-  return (data as ResolverReviewQueueEntry | null) ?? null;
-}
-
-/**
- * Fetch a single review queue row by id (for the approval API route
- * to know the resolver's original candidates before applying admin
- * overrides).
- */
-export async function getReviewRow(
-  reviewId: string,
-  supa: ServiceClient = getServiceClient()
-): Promise<ResolverReviewQueueEntry | null> {
-  const { data, error } = await supa
-    .from("resolver_review_queue")
-    .select("*")
-    .eq("id", reviewId)
-    .maybeSingle();
-  if (error) throw new Error(`getReviewRow: ${error.message}`);
-  return (data as ResolverReviewQueueEntry | null) ?? null;
-}
-
-/**
- * Write an admin curation action to audit_log. Same pattern as
- * Strategy Admin SD-3 approval audits and Knowledge Admin acknowledge
- * audits. Codex BP-3 round-1 important #2: the prior setReviewStatus
- * helper wrote no audit_log row; admin curation actions are now
- * captured alongside the lifecycle CHECK reviewer + timestamp.
- *
- * Fail-soft: a failed audit insert logs a warning but doesn't break
- * the calling endpoint. The canonical state change is the load-
- * bearing transition; the audit row is forensic.
- */
-export async function writeReviewActionAudit(
-  reviewId: string,
-  action: "approve" | "reject",
-  reviewerPersonaId: PersonaId,
-  details: {
-    sponsorship_id?: string | null;
-    final_brand_id?: string | null;
-    final_property_id?: string | null;
-    overrode_brand?: boolean;
-    overrode_property?: boolean;
-    source_item_id?: string | null;
-  },
-  supa: ServiceClient = getServiceClient()
-): Promise<void> {
-  try {
-    const { error } = await supa.from("audit_log").insert({
-      agent_id: "entity_admin",
-      tool: "review_queue_action",
-      args: {
-        review_id: reviewId,
-        action,
-        reviewer_persona_id: reviewerPersonaId,
-        ...details,
-      },
-      security_flags: [],
-    });
-    if (error) {
-      console.warn("[entity_admin] audit_log insert error:", error.message);
-    }
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.warn("[entity_admin] audit_log insert threw:", msg);
+): Promise<boolean> {
+  const { data, error } = await supa.rpc("admin_reject_review_row", {
+    p_review_id: reviewId,
+    p_reviewer_persona_id: reviewerPersonaId,
+  });
+  if (error) {
+    const wrapped = new Error(`rejectReviewRow: ${error.message}`);
+    (wrapped as Error & { code?: string }).code = error.code;
+    throw wrapped;
   }
+  return data === true;
 }
+
+// getReviewRow + writeReviewActionAudit were removed in round-4 — both
+// approve and reject now use atomic RPCs (admin_approve_review_row,
+// admin_reject_review_row) that write audit_log inside their own
+// transactions. The store surface is now: list / get / mutate
+// canonical entities, list review queue, approve/reject via RPC.
