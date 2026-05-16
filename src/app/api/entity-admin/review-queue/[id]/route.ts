@@ -104,7 +104,7 @@ export async function POST(
     // exception message text for the cases the RPC raises explicitly.
     let status = 500;
     if (err.code === "23503") {
-      // FK violation — bad override IDs.
+      // FK violation — bad override IDs (referenced row doesn't exist).
       status = 400;
     } else if (/not pending or does not exist/i.test(msg)) {
       status = 409;
@@ -113,6 +113,12 @@ export async function POST(
     } else if (/no source_item_id|orphaned/i.test(msg)) {
       status = 404;
     } else if (/approve requires both brand_id and property_id/i.test(msg)) {
+      status = 400;
+    } else if (/is missing or soft-deleted/i.test(msg)) {
+      // Codex round-4 important #2: soft-delete guard error is
+      // user-actionable (admin picked a soft-deleted entity by id).
+      // Map to 400 so the UI surfaces a fixable validation message
+      // rather than a generic 500.
       status = 400;
     } else if (/violates|check constraint/i.test(msg)) {
       status = 400;

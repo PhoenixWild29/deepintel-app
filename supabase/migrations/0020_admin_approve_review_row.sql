@@ -106,29 +106,55 @@ begin
     p_override_property_id is not null
     and p_override_property_id is distinct from v_candidate_property_id;
 
-  -- (2.5) Soft-delete guard. The FK constraints on
-  -- resolver_review_queue.candidate_brand_id / candidate_property_id
-  -- and on sponsorships.brand_id / property_id only require the row
-  -- to exist; they don't check is_deleted. Codex round-3 important
-  -- #1: an admin caller passing a UUID for a soft-deleted brand /
-  -- property would otherwise approve a row into a sponsorship
-  -- attached to deleted canonical entities.
-  if not exists (
-    select 1 from brands
-    where id = v_final_brand_id and is_deleted = false
-  ) then
-    raise exception
-      'admin_approve_review_row: brand % is missing or soft-deleted; cannot approve',
-      v_final_brand_id;
-  end if;
-  if not exists (
-    select 1 from properties
-    where id = v_final_property_id and is_deleted = false
-  ) then
-    raise exception
-      'admin_approve_review_row: property % is missing or soft-deleted; cannot approve',
-      v_final_property_id;
-  end if;
+  -- (2.5) Soft-delete guard with row-level share lock. The FK
+  -- constraints on resolver_review_queue.candidate_brand_id /
+  -- candidate_property_id and on sponsorships.brand_id / property_id
+  -- only require the row to exist; they don't check is_deleted.
+  --
+  -- Codex round-3 important #1: bare existence check.
+  -- Codex round-4 important #1: bare check had a race window — a
+  -- concurrent admin soft-delete could land between the EXISTS read
+  -- and the subsequent sponsorship insert. Closed by holding a
+  -- `FOR SHARE` lock on the brand and property rows for the
+  -- remainder of the transaction. A concurrent soft-delete needs an
+  -- exclusive lock and will block until this RPC commits / rolls
+  -- back. The shared lock pair (brand, then property) cannot
+  -- deadlock against any concurrent approve (same order) or against
+  -- a soft-delete (which only takes the exclusive lock).
+  declare
+    v_brand_active boolean;
+    v_property_active boolean;
+  begin
+    select not is_deleted into v_brand_active
+    from brands
+    where id = v_final_brand_id
+    for share;
+    if v_brand_active is null then
+      raise exception
+        'admin_approve_review_row: brand % is missing or soft-deleted; cannot approve',
+        v_final_brand_id;
+    end if;
+    if not v_brand_active then
+      raise exception
+        'admin_approve_review_row: brand % is missing or soft-deleted; cannot approve',
+        v_final_brand_id;
+    end if;
+
+    select not is_deleted into v_property_active
+    from properties
+    where id = v_final_property_id
+    for share;
+    if v_property_active is null then
+      raise exception
+        'admin_approve_review_row: property % is missing or soft-deleted; cannot approve',
+        v_final_property_id;
+    end if;
+    if not v_property_active then
+      raise exception
+        'admin_approve_review_row: property % is missing or soft-deleted; cannot approve',
+        v_final_property_id;
+    end if;
+  end;
 
   -- (3) Find-or-create sponsorship — same logic as resolver_auto_link.
   --     Designation-agnostic SELECT (round-2 BP-2 important #1). Active
