@@ -9,6 +9,7 @@ import { generateMorningBrief, type BriefInputItem } from "./morning-brief";
 import { resolveAccountsForItems } from "./account-resolver";
 import { recommendOwnersForItems } from "./owner-recommender";
 import { mirrorPrNewswireToCorpus } from "./knowledge-pr-newswire-mirror";
+import { resolveSponsorshipEntities } from "./sponsorship-resolver";
 import type { RawItem, PersonaId } from "@/types";
 
 const PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
@@ -185,6 +186,32 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e);
           console.warn(`[knowledge_mirror] threw:`, msg);
+        }
+
+        // Order 5 BP-2: resolve sponsorship entities for newly-inserted
+        // items. Forward-only mode — only the items just scored go
+        // through the resolver here. Historical items get processed by
+        // the BP-6 backfill. Failures log a warning; the cron run still
+        // returns success. Spec §2.4 "if the LLM call fails, the item
+        // still lands in items normally; the entity link is just
+        // missing and can be added later."
+        try {
+          const resolved = await resolveSponsorshipEntities(newIds, supa);
+          if (resolved.scanned > 0) {
+            console.log(
+              `[sponsorship_resolver] scanned=${resolved.scanned} ` +
+              `auto_linked=${resolved.auto_linked} ` +
+              `queued_pending=${resolved.queued_pending} ` +
+              `llm_invoked=${resolved.llm_invoked} ` +
+              `not_sponsorship_event=${resolved.not_sponsorship_event} ` +
+              `skipped_category=${resolved.skipped_category} ` +
+              `skipped_existing_review=${resolved.skipped_existing_review} ` +
+              `errors=${resolved.errors}`
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[sponsorship_resolver] threw:`, msg);
         }
       }
     }
