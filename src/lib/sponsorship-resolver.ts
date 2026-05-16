@@ -493,6 +493,64 @@ async function writePendingQueueRow(
 }
 
 /**
+ * Write one batch-level audit_log row per resolver invocation. Spec §3
+ * "Resolver decisions are auditable. Same audit pattern as the curator
+ * from Ask DeepIntel."
+ *
+ * Called at the end of every successful run AND on early-failure paths
+ * (brands/properties fetch error) so a batch is never silently lost.
+ * Codex round-3 important #4: aggregate-only audit on early failures
+ * lost per-item forensics for the affected itemIds. Now includes the
+ * full itemIds list when an early failure aborts before the per-item
+ * loop runs.
+ */
+async function writeBatchAuditLog(
+  supa: ServiceClient,
+  correlationId: string,
+  itemIds: string[],
+  stats: ResolverStats,
+  skippedCategoryItemIds: string[],
+  skippedExistingReviewItemIds: string[],
+  durationMs: number,
+  failureReason: string | null
+): Promise<void> {
+  try {
+    const { error } = await supa.from("audit_log").insert({
+      agent_id: "sponsorship_resolver",
+      tool: "resolve_sponsorship_entities",
+      args: {
+        resolver_correlation_id: correlationId,
+        item_count: itemIds.length,
+        scanned: stats.scanned,
+        skipped_category: stats.skipped_category,
+        skipped_existing_review: stats.skipped_existing_review,
+        auto_linked: stats.auto_linked,
+        queued_pending: stats.queued_pending,
+        llm_invoked: stats.llm_invoked,
+        not_sponsorship_event: stats.not_sponsorship_event,
+        errors: stats.errors,
+        duration_ms: durationMs,
+        skipped_category_item_ids: skippedCategoryItemIds,
+        skipped_existing_review_item_ids: skippedExistingReviewItemIds,
+        // Codex round-3 important #4: on early-failure paths (fetch
+        // error before iteration), include the input itemIds so the
+        // audit row carries the per-item context even when no per-
+        // item review_queue rows were written.
+        early_failure_reason: failureReason,
+        input_item_ids: failureReason ? itemIds : null,
+      },
+      security_flags: [],
+    });
+    if (error) {
+      console.warn("[sponsorship_resolver] audit_log insert error:", error.message);
+    }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn("[sponsorship_resolver] audit_log insert threw:", msg);
+  }
+}
+
+/**
  * Look up whether the resolver has already decided on this item — any
  * 'pending' OR 'auto_linked' row blocks re-processing. Codex round-1
  * blocker #2: prior check only looked at 'pending', so items already
@@ -558,6 +616,8 @@ export async function resolveSponsorshipEntities(
   const skippedExistingReviewItemIds: string[] = [];
   if (itemIds.length === 0) return stats;
 
+  const correlationId = randomUUID();
+
   // Fetch brands + properties once for the batch.
   const { data: brandRows, error: brandsErr } = await supa
     .from("brands")
@@ -565,7 +625,18 @@ export async function resolveSponsorshipEntities(
     .eq("is_deleted", false);
   if (brandsErr) {
     console.warn("[sponsorship_resolver] brands fetch error:", brandsErr.message);
-    return { ...stats, errors: 1 };
+    stats.errors = 1;
+    await writeBatchAuditLog(
+      supa,
+      correlationId,
+      itemIds,
+      stats,
+      skippedCategoryItemIds,
+      skippedExistingReviewItemIds,
+      Date.now() - t0,
+      `brands_fetch_error: ${brandsErr.message}`
+    );
+    return stats;
   }
   const { data: propertyRows, error: propsErr } = await supa
     .from("properties")
@@ -573,7 +644,18 @@ export async function resolveSponsorshipEntities(
     .eq("is_deleted", false);
   if (propsErr) {
     console.warn("[sponsorship_resolver] properties fetch error:", propsErr.message);
-    return { ...stats, errors: 1 };
+    stats.errors = 1;
+    await writeBatchAuditLog(
+      supa,
+      correlationId,
+      itemIds,
+      stats,
+      skippedCategoryItemIds,
+      skippedExistingReviewItemIds,
+      Date.now() - t0,
+      `properties_fetch_error: ${propsErr.message}`
+    );
+    return stats;
   }
   const brands = (brandRows as BrandRow[] | null) ?? [];
   const properties = (propertyRows as PropertyRow[] | null) ?? [];
@@ -585,8 +667,6 @@ export async function resolveSponsorshipEntities(
   // a pending row with all-null candidates and skip the LLM (no point
   // calling it with zero candidates). Admin reviews and either creates
   // canonical Brand/Property rows or marks the item rejected.
-
-  const correlationId = randomUUID();
 
   // Pull items in chunks (PostgREST URL cap).
   for (let i = 0; i < itemIds.length; i += ITEM_FETCH_BATCH) {
@@ -761,42 +841,21 @@ export async function resolveSponsorshipEntities(
   }
 
   // Spec §3 "Resolver decisions are auditable. Same audit pattern as
-  // the curator from Ask DeepIntel." Write one audit_log row per
-  // batch invocation with the correlation_id and aggregate stats.
-  // resolver_review_queue carries per-item decisions; audit_log carries
-  // per-batch forensics including category skips.
-  try {
-    const { error: auditErr } = await supa.from("audit_log").insert({
-      agent_id: "sponsorship_resolver",
-      tool: "resolve_sponsorship_entities",
-      args: {
-        resolver_correlation_id: correlationId,
-        item_count: itemIds.length,
-        scanned: stats.scanned,
-        skipped_category: stats.skipped_category,
-        skipped_existing_review: stats.skipped_existing_review,
-        auto_linked: stats.auto_linked,
-        queued_pending: stats.queued_pending,
-        llm_invoked: stats.llm_invoked,
-        not_sponsorship_event: stats.not_sponsorship_event,
-        errors: stats.errors,
-        duration_ms: Date.now() - t0,
-        // Codex round-2 important #3: per-item provenance for the
-        // decisions that DON'T produce a queue row. Processed items
-        // are joinable via resolver_review_queue.resolver_correlation_id
-        // = this batch's correlation_id, so they're not duplicated here.
-        skipped_category_item_ids: skippedCategoryItemIds,
-        skipped_existing_review_item_ids: skippedExistingReviewItemIds,
-      },
-      security_flags: [],
-    });
-    if (auditErr) {
-      console.warn("[sponsorship_resolver] audit_log insert error:", auditErr.message);
-    }
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.warn("[sponsorship_resolver] audit_log insert threw:", msg);
-  }
+  // the curator from Ask DeepIntel." One audit_log row per batch
+  // invocation with the correlation_id and aggregate stats. Per-item
+  // decisions live in resolver_review_queue (joinable via
+  // resolver_correlation_id). Skip-path item IDs are captured here
+  // because they don't produce queue rows.
+  await writeBatchAuditLog(
+    supa,
+    correlationId,
+    itemIds,
+    stats,
+    skippedCategoryItemIds,
+    skippedExistingReviewItemIds,
+    Date.now() - t0,
+    null
+  );
 
   return stats;
 }

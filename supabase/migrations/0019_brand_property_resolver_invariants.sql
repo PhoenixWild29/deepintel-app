@@ -38,13 +38,17 @@
 -- ============================================================================
 -- Defensive cleanup #1: duplicate resolver_review_queue rows.
 -- Required before the tightened unique index can build on environments
--- that applied earlier iterations of this migration. Keeps the
--- earliest-created (pending OR auto_linked) row per source_item_id.
--- Approved / rejected rows (human verbs) are not touched.
+-- that applied earlier iterations of this migration.
+--
+-- Keeper order: AUTO_LINKED rows beat pending rows (an auto_linked
+-- decision is more informative than a pending one — Codex round-3
+-- important #1). Within the same status, earliest created_at wins.
+-- Approved / rejected rows (human verbs) are never touched by this
+-- cleanup or by the unique index.
+--
 -- DELETE rather than soft-delete because resolver_review_queue has no
--- is_deleted column; audit history before the cleanup is captured
--- aggregate-only in any audit_log batches that ran while duplicates
--- existed.
+-- is_deleted column; pre-cleanup audit history is captured aggregate-
+-- only in audit_log batches that ran while duplicates existed.
 -- ============================================================================
 delete from resolver_review_queue
 where id in (
@@ -52,7 +56,9 @@ where id in (
     select id,
       row_number() over (
         partition by source_item_id
-        order by created_at, id
+        order by
+          case review_status when 'auto_linked' then 0 else 1 end,
+          created_at, id
       ) as rn
     from resolver_review_queue
     where review_status in ('pending', 'auto_linked')
@@ -62,10 +68,49 @@ where id in (
 
 -- ============================================================================
 -- Defensive cleanup #2: duplicate rumored sponsorship rows.
--- Soft-delete (status enum keeps the row visible to forensic queries).
--- Keeps the earliest-created rumored row per (brand_id, property_id,
--- designation) group.
+-- Codex round-3 important #2: soft-deleting duplicates without merging
+-- their source_item_ids into the surviving row dropped provenance.
+-- Fix: two-step cleanup. First, merge each duplicate group's combined
+-- source_item_ids (deduplicated) into the keeper row. Then soft-delete
+-- the duplicates.
+--
+-- Keeper per (brand, property, designation) group is the earliest
+-- created_at, tiebreak by id. Soft-delete preserves the row for
+-- forensic queries; the canonical post-cleanup state has one rumored
+-- row per group carrying all the historical provenance.
 -- ============================================================================
+
+-- Step (a): merge source_item_ids across the duplicate group into the keeper.
+with dup_groups as (
+  select
+    brand_id, property_id, designation,
+    (array_agg(id order by created_at, id))[1] as keeper_id
+  from sponsorships
+  where status = 'rumored' and is_deleted = false
+  group by brand_id, property_id, designation
+  having count(*) > 1
+),
+merged as (
+  select
+    dg.keeper_id,
+    array_agg(distinct item_id order by item_id) as merged_ids
+  from dup_groups dg
+  join sponsorships s
+    on s.brand_id = dg.brand_id
+    and s.property_id = dg.property_id
+    and s.designation = dg.designation
+    and s.status = 'rumored'
+    and s.is_deleted = false
+  cross join lateral unnest(s.source_item_ids) as item_id
+  group by dg.keeper_id
+)
+update sponsorships
+set source_item_ids = m.merged_ids,
+    updated_at = now()
+from merged m
+where sponsorships.id = m.keeper_id;
+
+-- Step (b): soft-delete the non-keeper duplicates.
 update sponsorships s
 set is_deleted = true,
     updated_at = now()
@@ -106,27 +151,41 @@ create unique index if not exists sponsorships_one_rumored_per_designation
 -- ============================================================================
 -- resolver_auto_link RPC — atomic find-or-create-sponsorship + append
 -- source item + write audit row. Returns the canonical sponsorship_id
--- (or NULL on internal failure or audit-write race-loss).
+-- (or NULL when the find/create path failed to land on a sponsorship).
 --
--- Behavior (round-2 important #1: designation-agnostic SELECT):
+-- Behavior:
 --   1. Find an existing active OR rumored sponsorship for
---      (brand_id, property_id), regardless of designation. The
---      resolver attaches new signals to any existing relationship
---      between the brand and property; admin curation in BP-3 can
---      reassign signals to a more specific designation if needed.
---      Active wins ties; otherwise newest created_at first.
+--      (brand_id, property_id), regardless of designation. Codex
+--      round-2 important #1: prior 'designation=unspecified' filter
+--      missed existing curated relationships. Active wins ties;
+--      otherwise newest created_at first.
+--      Known limitation (Codex round-3 nit): if multiple active
+--      sponsorships exist for the same (brand, property) with
+--      different designations, this attaches to the newest active row
+--      regardless of which designation the item is actually about.
+--      Admin curation in BP-3 can re-route a misattributed item to
+--      the correct sponsorship.
 --   2. If found: append the item to source_item_ids. The append-only
 --      duplicate-free trigger handles idempotency.
 --   3. If not found: insert a new rumored sponsorship with designation
 --      'unspecified'. Race-safe via ON CONFLICT on the rumored unique
 --      index. ON CONFLICT branch re-SELECTs the row another transaction
 --      inserted and appends to that.
---   4. Write the resolver_review_queue audit row with status
---      'auto_linked'. NO ON CONFLICT here — a unique violation on this
---      row raises, the entire transaction rolls back, the caller sees
---      a null return. Race-safety: if two concurrent RPC calls both
---      reach step 4, one wins; the other's sponsorship change rolls
---      back too.
+--   4. Codex round-3 blocker #1: if step 1-3 left v_sponsorship_id
+--      null (no existing row found AND insert returned no id AND
+--      re-SELECT found no row — a triple failure that can only happen
+--      on a race where another transaction inserted then rolled back),
+--      RETURN null WITHOUT writing the audit row. An auto_linked audit
+--      row with candidate_sponsorship_id=null is a structurally
+--      inconsistent decision and we refuse to write it.
+--   5. Write the resolver_review_queue audit row with status
+--      'auto_linked'. NO ON CONFLICT — a unique-violation on this row
+--      surfaces as a Postgres error (code 23505) to the caller. The
+--      Postgres RPC transaction rolls back the sponsorship change too,
+--      so the audit-row race is clean. Codex round-3 blocker #2: prior
+--      blanket EXCEPTION block silently swallowed unexpected unique
+--      violations elsewhere; removed so unexpected violations surface
+--      as actual errors (which the supabase-js client maps to error.code).
 -- ============================================================================
 create or replace function resolver_auto_link(
   p_brand_id uuid,
@@ -201,11 +260,19 @@ begin
     end if;
   end if;
 
-  -- (4) Write the audit row. NO ON CONFLICT — a unique-violation
-  -- failure here is intentional: it surfaces a race-loss to the caller
-  -- as a null return and rolls back the sponsorship change above.
-  -- Codex round-2 important #2 + nit #1: tightened unique + explicit
-  -- behavior on conflict.
+  -- (4) Guard against the triple-failure case: no existing row, INSERT
+  -- returned no id, and re-SELECT found nothing. Refuse to write an
+  -- auto_linked audit row with candidate_sponsorship_id=null — that's
+  -- structurally inconsistent. Codex round-3 blocker #1.
+  if v_sponsorship_id is null then
+    return null;
+  end if;
+
+  -- (5) Write the audit row. No ON CONFLICT, no EXCEPTION wrap —
+  -- a unique-violation on this insert surfaces as a Postgres error
+  -- (code 23505) to the caller; the RPC transaction rolls back the
+  -- sponsorship change too. Codex round-3 blocker #2: prior blanket
+  -- EXCEPTION block swallowed unexpected unique violations.
   insert into resolver_review_queue (
     source_item_id,
     candidate_brand_id,
@@ -235,11 +302,6 @@ begin
   );
 
   return v_sponsorship_id;
-exception
-  when unique_violation then
-    -- Audit-row race-loss. Roll back sponsorship change. Return null
-    -- so the caller treats this as an error.
-    return null;
 end;
 $$;
 
