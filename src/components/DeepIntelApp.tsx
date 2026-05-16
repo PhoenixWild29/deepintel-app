@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import RevenueEngine from "./RevenueEngine";
 
 const PERSONAS = [
@@ -68,6 +69,18 @@ interface SalesContext {
 }
 
 type SalesContextMap = Record<string, SalesContext>;
+
+// Order 5 BP-4 — entity badges on item cards. Mirrors EntityBadge in
+// src/lib/brand-property-store.ts. Defined locally to keep the client
+// bundle lean.
+interface EntityBadgeDTO {
+  type: "brand" | "property";
+  entity_id: string;
+  canonical_name: string;
+  sponsorship_id: string;
+  designation: string;
+}
+type EntityBadgesMap = Record<string, EntityBadgeDTO[]>;
 
 interface BriefingResponse {
   user: { id: string; name: string; role: string };
@@ -204,6 +217,7 @@ function ItemCard({
   onOwnerCorrect,
   viewerPersona,
   salesContext,
+  entityBadges,
   whyMatched,
   droppedReason,
 }: {
@@ -213,6 +227,7 @@ function ItemCard({
   onOwnerCorrect?: (correctedUserId: string) => void;
   viewerPersona?: string;
   salesContext?: SalesContext;
+  entityBadges?: EntityBadgeDTO[];
   whyMatched?: string;
   droppedReason?: string;
 }) {
@@ -266,6 +281,24 @@ function ItemCard({
           </>
         )}
       </div>
+      {entityBadges && entityBadges.length > 0 && (
+        <div className="flex flex-wrap gap-1 mb-2">
+          {entityBadges.map((b) => (
+            <Link
+              key={`${b.type}:${b.entity_id}:${b.designation}`}
+              href={`/${b.type}/${b.entity_id}`}
+              className={`inline-flex items-center text-[10px] uppercase tracking-wider font-display px-2 py-0.5 rounded border transition-colors ${
+                b.type === "brand"
+                  ? "border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10"
+                  : "border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10"
+              }`}
+              title={`${b.type === "brand" ? "Brand" : "Property"}: ${b.canonical_name} (${b.designation.replace(/_/g, " ")})`}
+            >
+              {b.type === "brand" ? "B" : "P"}&nbsp;·&nbsp;{b.canonical_name}
+            </Link>
+          ))}
+        </div>
+      )}
       {whyMatched && (
         <div className="mb-1.5 text-[11px] italic text-accent-blue/90 leading-snug">
           Why this matched — {whyMatched}
@@ -446,6 +479,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
 function TeamFeed() {
   const [items, setItems] = useState<Item[]>([]);
   const [salesContext, setSalesContext] = useState<SalesContextMap>({});
+  const [entityBadges, setEntityBadges] = useState<EntityBadgesMap>({});
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("severity");
   const [loading, setLoading] = useState(true);
@@ -458,6 +492,7 @@ function TeamFeed() {
       .then((j) => {
         setItems(j.items || []);
         setSalesContext(j.sales_context || {});
+        setEntityBadges(j.entity_badges || {});
         setLoading(false);
       })
       .catch(() => setLoading(false));
@@ -495,7 +530,7 @@ function TeamFeed() {
       </div>
       {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
         : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter, or run the cron to fetch sources.</div>
-        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} onOwnerCorrect={(uid) => {
+        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} entityBadges={entityBadges[it.id]} onOwnerCorrect={(uid) => {
             fetch("/api/feedback", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
