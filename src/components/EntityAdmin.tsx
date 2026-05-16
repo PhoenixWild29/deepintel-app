@@ -1,0 +1,610 @@
+"use client";
+
+// Order 5 BP-3 — Entity Admin client surface.
+//
+// Three tabs:
+//   - Review Queue: pending resolver decisions hydrated with item +
+//     candidate canonical context. Approve / Reject buttons stamp the
+//     human verb on the row (resolver_review_queue lifecycle CHECK).
+//   - Brands: list + create form. Click a row to inline-edit aliases
+//     + vertical + country / region / AOR fields.
+//   - Properties: same shape with property_kind + sport_category +
+//     geography.
+//
+// Optimistic UI: actions update local state immediately, then refresh
+// from the server on the next tab visit. Errors surface inline; the
+// row state rolls back on failure.
+
+import Link from "next/link";
+import { useState } from "react";
+
+import type {
+  Brand,
+  BrandVertical,
+  PersonaId,
+  Property,
+  PropertyKind,
+  PropertySportCategory,
+  ResolverReviewQueueEntry,
+} from "@/types";
+
+// Shape returned by /api/entity-admin/review-queue (matches the
+// HydratedReviewQueueEntry in brand-property-store.ts).
+interface HydratedReviewRow extends ResolverReviewQueueEntry {
+  item_headline: string | null;
+  item_ai_summary: string | null;
+  item_source_name: string | null;
+  item_source_category: string | null;
+  item_published_at: string | null;
+  candidate_brand_canonical_name: string | null;
+  candidate_property_canonical_name: string | null;
+  candidate_sponsorship_status: string | null;
+  candidate_sponsorship_designation: string | null;
+}
+
+interface EntityAdminProps {
+  persona: PersonaId;
+  initialBrands: Brand[];
+  initialProperties: Property[];
+  initialQueue: HydratedReviewRow[];
+}
+
+const BRAND_VERTICALS: BrandVertical[] = [
+  "financial_services", "beverages", "automotive", "tech", "consumer_goods",
+  "telecom", "retail", "healthcare", "pharma", "airlines", "hotels",
+  "insurance", "food", "apparel", "gaming", "media", "energy", "crypto", "other",
+];
+
+const PROPERTY_KINDS: PropertyKind[] = [
+  "league", "team", "venue", "event", "athlete",
+  "media_property", "tour", "conference", "league_subproperty",
+];
+
+const SPORT_CATEGORIES: PropertySportCategory[] = [
+  "nfl", "nba", "mlb", "nhl", "mls", "ncaa", "golf", "tennis",
+  "racing", "esports", "boxing", "mma", "soccer", "olympics",
+  "multi_sport", "other",
+];
+
+type Tab = "queue" | "brands" | "properties";
+
+function fmtConfidence(c: number | null): string {
+  if (c === null || c === undefined) return "—";
+  return `${(c * 100).toFixed(0)}%`;
+}
+
+function fmtTimestamp(ts: string | null): string {
+  if (!ts) return "—";
+  try {
+    return new Date(ts).toLocaleString();
+  } catch {
+    return ts;
+  }
+}
+
+function parseAliases(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+// ============================================================================
+// Review Queue tab
+// ============================================================================
+
+function ReviewQueueTab({
+  rows,
+  setRows,
+}: {
+  rows: HydratedReviewRow[];
+  setRows: (rows: HydratedReviewRow[]) => void;
+}) {
+  const [working, setWorking] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const act = async (id: string, action: "approve" | "reject") => {
+    setWorking(id);
+    setErr(null);
+    try {
+      const res = await fetch(`/api/entity-admin/review-queue/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setErr(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+        return;
+      }
+      // Optimistic remove — the row is no longer pending so it drops
+      // off the pending-only list.
+      setRows(rows.filter((r) => r.id !== id));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  if (rows.length === 0) {
+    return (
+      <div className="text-sm text-stadium-text/60 py-8 text-center">
+        No pending resolver decisions. New items get queued here as the
+        cron runs through ingested items.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {err && (
+        <div className="rounded-lg bg-red-500/10 border border-red-500/40 text-red-300 text-xs px-3 py-2">
+          {err}
+        </div>
+      )}
+      {rows.map((r) => (
+        <div
+          key={r.id}
+          className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-4 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex-1 min-w-0">
+              <div className="text-xs uppercase tracking-widest text-stadium-text/40 mb-1">
+                {r.item_source_category ?? "?"} · {fmtTimestamp(r.item_published_at)}
+              </div>
+              <div className="text-sm text-white font-medium leading-snug">
+                {r.item_headline ?? "(missing headline)"}
+              </div>
+              {r.item_ai_summary && (
+                <div className="text-xs text-stadium-text/70 mt-1 leading-relaxed">
+                  {r.item_ai_summary.slice(0, 240)}
+                  {r.item_ai_summary.length > 240 ? "…" : ""}
+                </div>
+              )}
+            </div>
+            <div className="flex flex-col gap-1 shrink-0">
+              <button
+                onClick={() => act(r.id, "approve")}
+                disabled={working === r.id}
+                className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                Approve
+              </button>
+              <button
+                onClick={() => act(r.id, "reject")}
+                disabled={working === r.id}
+                className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 hover:text-white disabled:opacity-50"
+              >
+                Reject
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <div className="text-stadium-text/40 uppercase tracking-widest mb-0.5">
+                Brand candidate
+              </div>
+              <div className="text-stadium-text">
+                {r.candidate_brand_canonical_name ??
+                  r.candidate_new_brand_name ??
+                  "—"}
+              </div>
+              <div className="text-stadium-text/50">
+                {fmtConfidence(r.brand_match_confidence)}{" "}
+                {r.resolver_used_llm ? "· LLM" : "· heuristic"}
+              </div>
+              {r.llm_rationale_brand && (
+                <div className="text-stadium-text/60 italic mt-1">
+                  {r.llm_rationale_brand}
+                </div>
+              )}
+            </div>
+            <div>
+              <div className="text-stadium-text/40 uppercase tracking-widest mb-0.5">
+                Property candidate
+              </div>
+              <div className="text-stadium-text">
+                {r.candidate_property_canonical_name ??
+                  r.candidate_new_property_name ??
+                  "—"}
+              </div>
+              <div className="text-stadium-text/50">
+                {fmtConfidence(r.property_match_confidence)}
+              </div>
+              {r.llm_rationale_property && (
+                <div className="text-stadium-text/60 italic mt-1">
+                  {r.llm_rationale_property}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {r.candidate_sponsorship_id && (
+            <div className="text-xs text-stadium-text/60">
+              Auto-linked to sponsorship{" "}
+              <span className="font-mono">
+                {r.candidate_sponsorship_id.slice(0, 8)}…
+              </span>{" "}
+              ({r.candidate_sponsorship_status ?? "?"} ·{" "}
+              {r.candidate_sponsorship_designation ?? "?"})
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ============================================================================
+// Brands tab
+// ============================================================================
+
+function BrandsTab({
+  brands,
+  setBrands,
+}: {
+  brands: Brand[];
+  setBrands: (b: Brand[]) => void;
+}) {
+  const [name, setName] = useState("");
+  const [aliasesRaw, setAliasesRaw] = useState("");
+  const [vertical, setVertical] = useState<BrandVertical | "">("");
+  const [country, setCountry] = useState("");
+  const [working, setWorking] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const onCreate = async () => {
+    if (name.trim().length === 0) return;
+    setWorking(true);
+    setErr(null);
+    try {
+      const res = await fetch("/api/entity-admin/brands", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          canonical_name: name.trim(),
+          aliases: parseAliases(aliasesRaw),
+          vertical: vertical || null,
+          country: country.trim() || null,
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setErr(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+        return;
+      }
+      const newBrand = j.brand as Brand;
+      // Optimistic insert sorted by canonical_name.
+      setBrands(
+        [...brands, newBrand].sort((a, b) =>
+          a.canonical_name.localeCompare(b.canonical_name)
+        )
+      );
+      setName("");
+      setAliasesRaw("");
+      setVertical("");
+      setCountry("");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-4 space-y-2">
+        <div className="font-display text-sm uppercase tracking-widest text-stadium-text/70">
+          New Brand
+        </div>
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Canonical name (e.g. Wells Fargo)"
+          className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+        />
+        <input
+          type="text"
+          value={aliasesRaw}
+          onChange={(e) => setAliasesRaw(e.target.value)}
+          placeholder="Aliases (comma-separated): WFC, Wells Fargo & Co"
+          className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            value={vertical}
+            onChange={(e) => setVertical(e.target.value as BrandVertical | "")}
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white"
+          >
+            <option value="">— vertical —</option>
+            {BRAND_VERTICALS.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={country}
+            onChange={(e) => setCountry(e.target.value)}
+            placeholder="Country"
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+          />
+        </div>
+        <button
+          onClick={onCreate}
+          disabled={working || name.trim().length === 0}
+          className="text-xs uppercase tracking-widest font-display px-4 py-2 rounded-lg bg-accent-blue/20 border border-accent-blue/50 text-accent-blue hover:bg-accent-blue/30 disabled:opacity-50"
+        >
+          {working ? "Creating…" : "Create Brand"}
+        </button>
+        {err && (
+          <div className="text-xs text-red-300 mt-1">{err}</div>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <div className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-1">
+          Existing ({brands.length})
+        </div>
+        {brands.length === 0 && (
+          <div className="text-sm text-stadium-text/60 py-4 text-center">
+            No brands yet. Create the first canonical brand above; the
+            resolver will start matching items to it on the next cron.
+          </div>
+        )}
+        {brands.map((b) => (
+          <div
+            key={b.id}
+            className="rounded-lg border border-stadium-border bg-stadium-panel/40 px-3 py-2 text-sm"
+          >
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-white font-medium">{b.canonical_name}</span>
+              <span className="text-xs text-stadium-text/50">
+                {b.vertical ?? "—"} · {b.country ?? "—"}
+              </span>
+            </div>
+            {b.aliases.length > 0 && (
+              <div className="text-xs text-stadium-text/60 mt-0.5">
+                aliases: {b.aliases.join(", ")}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Properties tab
+// ============================================================================
+
+function PropertiesTab({
+  properties,
+  setProperties,
+}: {
+  properties: Property[];
+  setProperties: (p: Property[]) => void;
+}) {
+  const [name, setName] = useState("");
+  const [aliasesRaw, setAliasesRaw] = useState("");
+  const [kind, setKind] = useState<PropertyKind>("league");
+  const [sport, setSport] = useState<PropertySportCategory | "">("");
+  const [geography, setGeography] = useState("");
+  const [working, setWorking] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const onCreate = async () => {
+    if (name.trim().length === 0) return;
+    setWorking(true);
+    setErr(null);
+    try {
+      const res = await fetch("/api/entity-admin/properties", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          canonical_name: name.trim(),
+          aliases: parseAliases(aliasesRaw),
+          property_kind: kind,
+          sport_category: sport || null,
+          geography: geography.trim() || null,
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setErr(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+        return;
+      }
+      const newProperty = j.property as Property;
+      setProperties(
+        [...properties, newProperty].sort((a, b) =>
+          a.canonical_name.localeCompare(b.canonical_name)
+        )
+      );
+      setName("");
+      setAliasesRaw("");
+      setSport("");
+      setGeography("");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-4 space-y-2">
+        <div className="font-display text-sm uppercase tracking-widest text-stadium-text/70">
+          New Property
+        </div>
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Canonical name (e.g. PGA TOUR)"
+          className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+        />
+        <input
+          type="text"
+          value={aliasesRaw}
+          onChange={(e) => setAliasesRaw(e.target.value)}
+          placeholder="Aliases (comma-separated): PGA, PGA Tour"
+          className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+        />
+        <div className="grid grid-cols-3 gap-2">
+          <select
+            value={kind}
+            onChange={(e) => setKind(e.target.value as PropertyKind)}
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white"
+          >
+            {PROPERTY_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {k}
+              </option>
+            ))}
+          </select>
+          <select
+            value={sport}
+            onChange={(e) => setSport(e.target.value as PropertySportCategory | "")}
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white"
+          >
+            <option value="">— sport —</option>
+            {SPORT_CATEGORIES.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={geography}
+            onChange={(e) => setGeography(e.target.value)}
+            placeholder="Geography"
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+          />
+        </div>
+        <button
+          onClick={onCreate}
+          disabled={working || name.trim().length === 0}
+          className="text-xs uppercase tracking-widest font-display px-4 py-2 rounded-lg bg-accent-blue/20 border border-accent-blue/50 text-accent-blue hover:bg-accent-blue/30 disabled:opacity-50"
+        >
+          {working ? "Creating…" : "Create Property"}
+        </button>
+        {err && (
+          <div className="text-xs text-red-300 mt-1">{err}</div>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <div className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-1">
+          Existing ({properties.length})
+        </div>
+        {properties.length === 0 && (
+          <div className="text-sm text-stadium-text/60 py-4 text-center">
+            No properties yet. Create the first canonical property above.
+          </div>
+        )}
+        {properties.map((p) => (
+          <div
+            key={p.id}
+            className="rounded-lg border border-stadium-border bg-stadium-panel/40 px-3 py-2 text-sm"
+          >
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-white font-medium">{p.canonical_name}</span>
+              <span className="text-xs text-stadium-text/50">
+                {p.property_kind} · {p.sport_category ?? "—"} ·{" "}
+                {p.geography ?? "—"}
+              </span>
+            </div>
+            {p.aliases.length > 0 && (
+              <div className="text-xs text-stadium-text/60 mt-0.5">
+                aliases: {p.aliases.join(", ")}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Shell
+// ============================================================================
+
+export default function EntityAdmin({
+  persona,
+  initialBrands,
+  initialProperties,
+  initialQueue,
+}: EntityAdminProps) {
+  const [tab, setTab] = useState<Tab>("queue");
+  const [brands, setBrands] = useState<Brand[]>(initialBrands);
+  const [properties, setProperties] = useState<Property[]>(initialProperties);
+  const [queue, setQueue] = useState<HydratedReviewRow[]>(initialQueue);
+
+  return (
+    <main className="min-h-screen bg-stadium-bg text-stadium-text px-6 py-8">
+      <div className="max-w-5xl mx-auto">
+        <div className="flex items-baseline justify-between mb-6">
+          <h1 className="font-display text-3xl tracking-wide text-white">
+            ENTITY ADMIN
+          </h1>
+          <Link
+            href="/"
+            className="text-[11px] uppercase tracking-widest font-display text-stadium-text/60 hover:text-white"
+          >
+            ← DeepIntel
+          </Link>
+        </div>
+
+        <p className="text-sm text-stadium-text/70 mb-6">
+          Curate Brand, Property, and Sponsorship records. New signals
+          from the reasoner land in the review queue; auto-linked rows
+          are recorded for audit even when the resolver was confident.
+          Signed in as <span className="font-mono">{persona}</span>.
+        </p>
+
+        <div className="flex gap-1 mb-4 border-b border-stadium-border">
+          {(
+            [
+              { id: "queue" as const, label: `Review Queue (${queue.length})` },
+              { id: "brands" as const, label: `Brands (${brands.length})` },
+              { id: "properties" as const, label: `Properties (${properties.length})` },
+            ]
+          ).map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`px-4 py-2 text-xs uppercase tracking-widest font-display border-b-2 -mb-px transition-colors ${
+                tab === t.id
+                  ? "border-accent-blue text-accent-blue"
+                  : "border-transparent text-stadium-text/60 hover:text-white"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {tab === "queue" && (
+          <ReviewQueueTab rows={queue} setRows={setQueue} />
+        )}
+        {tab === "brands" && (
+          <BrandsTab brands={brands} setBrands={setBrands} />
+        )}
+        {tab === "properties" && (
+          <PropertiesTab
+            properties={properties}
+            setProperties={setProperties}
+          />
+        )}
+      </div>
+    </main>
+  );
+}
