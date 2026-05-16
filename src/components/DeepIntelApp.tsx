@@ -1218,9 +1218,13 @@ interface DeepIntelAppProps {
   // Knowledge Admin behind the same role gate as Strategy Admin but
   // not the reviewer gate — reviewer is a Strategy-only concept).
   canSeeKnowledgeAdmin: boolean;
+  // Server-resolved from isStrategyAdmin alone (Spec_Order_5 §3:
+  // Brand/Property/Sponsorship are admin-curated only; the resolver
+  // never creates canonical Brand or Property rows).
+  canSeeEntityAdmin: boolean;
 }
 
-export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin, canSeeKnowledgeAdmin }: DeepIntelAppProps) {
+export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin, canSeeKnowledgeAdmin, canSeeEntityAdmin }: DeepIntelAppProps) {
   const [view, setView] = useState("briefing");
 
   const VIEWS = [
@@ -1272,6 +1276,16 @@ export default function DeepIntelApp({ userId, userName, userRole, canSeeStrateg
                 title="Open the admin surface for the canonical Strategy.md (admin / reviewer roles)"
               >
                 Strategy Admin
+                <span aria-hidden="true">→</span>
+              </a>
+            )}
+            {canSeeEntityAdmin && (
+              <a
+                href="/entity-admin"
+                className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10 transition-colors"
+                title="Open the admin surface for Brand / Property / Sponsorship entities and the resolver review queue (admin role)"
+              >
+                Entity Admin
                 <span aria-hidden="true">→</span>
               </a>
             )}

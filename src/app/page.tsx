@@ -24,6 +24,9 @@ export default async function Page() {
   // /knowledge-admin page and /api/knowledge-admin/* routes
   // re-enforce server-side.
   const canSeeKnowledgeAdmin = isStrategyAdmin(persona);
+  // Entity Admin (Spec_Order_5 §3 admin-curated only) also gates on
+  // isStrategyAdmin. /entity-admin and /api/entity-admin/* re-enforce.
+  const canSeeEntityAdmin = isStrategyAdmin(persona);
   return (
     <DeepIntelApp
       userId={persona}
@@ -31,6 +34,7 @@ export default async function Page() {
       userRole={profile.role}
       canSeeStrategyAdmin={canSeeStrategyAdmin}
       canSeeKnowledgeAdmin={canSeeKnowledgeAdmin}
+      canSeeEntityAdmin={canSeeEntityAdmin}
     />
   );
 }
