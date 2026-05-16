@@ -1,0 +1,174 @@
+// /property/[id] — Order 5 BP-4 public Property detail page.
+// Mirror of /brand/[id].
+
+import { notFound, redirect } from "next/navigation";
+import Link from "next/link";
+
+import { getSessionPersona } from "@/lib/auth";
+import { getPropertyDetail } from "@/lib/brand-property-store";
+
+export const dynamic = "force-dynamic";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function fmtCurrency(value: number | null, currency: string | null): string {
+  if (value === null) return "Undisclosed";
+  const cur = currency ?? "USD";
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: cur,
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(value);
+}
+
+function fmtDateRange(start: string | null, end: string | null): string {
+  if (!start && !end) return "—";
+  const startYear = start ? new Date(start).getUTCFullYear() : "?";
+  const endYear = end ? new Date(end).getUTCFullYear() : "open";
+  return `${startYear} to ${endYear}`;
+}
+
+function fmtTimestamp(ts: string | null): string {
+  if (!ts) return "—";
+  try {
+    return new Date(ts).toLocaleDateString();
+  } catch {
+    return ts;
+  }
+}
+
+export default async function PropertyDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const persona = await getSessionPersona();
+  if (!persona) redirect("/login");
+
+  const { id } = await params;
+  if (!UUID_RE.test(id)) notFound();
+
+  let detail: Awaited<ReturnType<typeof getPropertyDetail>>;
+  try {
+    detail = await getPropertyDetail(id);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(`[property_detail_page] getPropertyDetail failed:`, msg);
+    detail = null;
+  }
+  if (!detail) notFound();
+
+  const { property, sponsorships, recent_signals } = detail;
+  const activeCount = sponsorships.filter((s) => s.status === "active").length;
+  const rumoredCount = sponsorships.filter((s) => s.status === "rumored").length;
+
+  return (
+    <main className="min-h-screen bg-stadium-bg text-stadium-text px-6 py-8">
+      <div className="max-w-5xl mx-auto">
+        <div className="flex items-baseline justify-between mb-6">
+          <div>
+            <Link
+              href="/"
+              className="text-[11px] uppercase tracking-widest font-display text-stadium-text/60 hover:text-white inline-block mb-3"
+            >
+              ← DeepIntel
+            </Link>
+            <h1 className="font-display text-3xl tracking-wide text-white">
+              {property.canonical_name.toUpperCase()}
+            </h1>
+            <p className="text-sm text-stadium-text/70 mt-1">
+              {property.property_kind}
+              {property.sport_category ? ` · ${property.sport_category}` : ""}
+              {property.geography ? ` · ${property.geography}` : ""}
+            </p>
+            {property.aliases.length > 0 && (
+              <p className="text-xs text-stadium-text/50 mt-1">
+                aliases: {property.aliases.join(", ")}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <section className="mb-8">
+          <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
+            Sponsors ({activeCount} active, {rumoredCount} rumored)
+          </h2>
+          {sponsorships.length === 0 ? (
+            <div className="text-sm text-stadium-text/60 py-4 text-center rounded-lg border border-stadium-border bg-stadium-panel/40">
+              No sponsorships recorded for this property. The resolver
+              auto-links new sponsorship signals as they arrive.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {sponsorships.map((s) => (
+                <div
+                  key={s.id}
+                  className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-3 grid grid-cols-12 gap-3 items-baseline"
+                >
+                  <Link
+                    href={`/brand/${s.brand_id}`}
+                    className="col-span-4 text-white font-medium hover:text-accent-blue truncate"
+                    title={s.brand_canonical_name}
+                  >
+                    {s.brand_canonical_name}
+                  </Link>
+                  <div className="col-span-3 text-xs text-stadium-text/70">
+                    {s.designation_text ?? s.designation.replace(/_/g, " ")}
+                  </div>
+                  <div className="col-span-2 text-xs text-stadium-text/70">
+                    {fmtDateRange(s.start_date, s.end_date)}
+                  </div>
+                  <div className="col-span-2 text-xs text-stadium-text/70 text-right">
+                    {fmtCurrency(s.annual_value, s.currency)}
+                  </div>
+                  <div className="col-span-1 text-[10px] uppercase tracking-widest text-stadium-text/50 text-right">
+                    {s.status}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section>
+          <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
+            Recent signals ({recent_signals.length})
+          </h2>
+          {recent_signals.length === 0 ? (
+            <div className="text-sm text-stadium-text/60 py-4 text-center rounded-lg border border-stadium-border bg-stadium-panel/40">
+              No source signals on file for this property yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {recent_signals.map((sig) => (
+                <div
+                  key={sig.item_id}
+                  className="rounded-lg border border-stadium-border bg-stadium-panel/40 p-3"
+                >
+                  <div className="flex items-baseline justify-between gap-3 mb-1">
+                    <div className="text-xs uppercase tracking-widest text-stadium-text/40">
+                      {sig.source_category} · {sig.source_name ?? "—"} ·{" "}
+                      {fmtTimestamp(sig.published_at)}
+                    </div>
+                    <div className="text-[10px] uppercase tracking-widest text-stadium-text/40">
+                      {sig.severity}
+                    </div>
+                  </div>
+                  <div className="text-sm text-white leading-snug">
+                    {sig.headline}
+                  </div>
+                  {sig.ai_summary && (
+                    <div className="text-xs text-stadium-text/70 mt-1 leading-relaxed">
+                      {sig.ai_summary}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
+  );
+}

@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { getSalesContextBulk } from "@/lib/sales-context";
+import { getEntityBadgesBulk } from "@/lib/brand-property-store";
 import { SEVERITY_RANK, type Item } from "@/types";
 
 export const runtime = "nodejs";
@@ -35,7 +36,26 @@ export async function GET(req: NextRequest) {
     list.sort((a, b) => new Date(b.published_at).getTime() - new Date(a.published_at).getTime());
   }
 
-  const salesContext = await getSalesContextBulk(list.map((i) => i.id), supa);
+  const itemIds = list.map((i) => i.id);
+  const salesContext = await getSalesContextBulk(itemIds, supa);
 
-  return NextResponse.json({ items: list, total: list.length, sales_context: salesContext });
+  // Order 5 BP-4: entity badges for each item (brand / property links
+  // via sponsorship.source_item_ids). Best-effort: a failure here logs
+  // a warning and returns an empty map; the feed still renders without
+  // badges in that case.
+  let entityBadges: Record<string, unknown> = {};
+  try {
+    const badgesMap = await getEntityBadgesBulk(itemIds, supa);
+    entityBadges = Object.fromEntries(badgesMap.entries());
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn("[feed] getEntityBadgesBulk failed:", msg);
+  }
+
+  return NextResponse.json({
+    items: list,
+    total: list.length,
+    sales_context: salesContext,
+    entity_badges: entityBadges,
+  });
 }

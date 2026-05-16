@@ -467,3 +467,367 @@ export async function rejectReviewRow(
 // admin_reject_review_row) that write audit_log inside their own
 // transactions. The store surface is now: list / get / mutate
 // canonical entities, list review queue, approve/reject via RPC.
+
+// ============================================================================
+// BP-4 detail-view helpers
+// ============================================================================
+
+/** A sponsorship row joined with its property's canonical name. Used in
+ *  Brand detail page to show "Active sponsorships" + their counterparty. */
+export interface BrandSponsorshipRow {
+  id: string;
+  property_id: string;
+  property_canonical_name: string;
+  property_kind: PropertyKind;
+  designation: string;
+  designation_text: string | null;
+  sponsorship_category: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  annual_value: number | null;
+  currency: string | null;
+  status: string;
+  source_item_count: number;
+}
+
+/** Mirror — sponsorship joined with brand canonical_name for Property detail. */
+export interface PropertySponsorshipRow {
+  id: string;
+  brand_id: string;
+  brand_canonical_name: string;
+  brand_vertical: BrandVertical | null;
+  designation: string;
+  designation_text: string | null;
+  sponsorship_category: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  annual_value: number | null;
+  currency: string | null;
+  status: string;
+  source_item_count: number;
+}
+
+/** A signal item that contributed to one of this entity's sponsorships.
+ *  Used in the "Recent signals" panel. */
+export interface EntitySignalRow {
+  item_id: string;
+  headline: string;
+  ai_summary: string | null;
+  source_name: string | null;
+  source_category: string;
+  severity: string;
+  published_at: string | null;
+  sponsorship_id: string;
+}
+
+export interface BrandDetail {
+  brand: Brand;
+  sponsorships: BrandSponsorshipRow[];
+  recent_signals: EntitySignalRow[];
+}
+
+export interface PropertyDetail {
+  property: Property;
+  sponsorships: PropertySponsorshipRow[];
+  recent_signals: EntitySignalRow[];
+}
+
+const RECENT_SIGNALS_CAP = 25;
+
+/**
+ * Hydrate a Brand detail view: the canonical row + non-deleted
+ * sponsorships (with the linked Property's name) + recent signals
+ * that contributed to any of those sponsorships.
+ *
+ * Returns null when the brand is missing or soft-deleted — the page
+ * renders a 404.
+ */
+export async function getBrandDetail(
+  brandId: string,
+  supa: ServiceClient = getServiceClient()
+): Promise<BrandDetail | null> {
+  const brand = await getBrand(brandId, supa);
+  if (!brand || brand.is_deleted) return null;
+
+  // Sponsorships for this brand, with property name joined.
+  const { data: spons, error: sponsErr } = await supa
+    .from("sponsorships")
+    .select(
+      `id, property_id, designation, designation_text, sponsorship_category,
+       start_date, end_date, annual_value, currency, status, source_item_ids,
+       property:properties!property_id(canonical_name, property_kind, is_deleted)`
+    )
+    .eq("brand_id", brandId)
+    .eq("is_deleted", false)
+    .order("status", { ascending: true })
+    .order("created_at", { ascending: false });
+  if (sponsErr) throw new Error(`getBrandDetail sponsorships: ${sponsErr.message}`);
+
+  type RawBrandSponsorship = {
+    id: string;
+    property_id: string;
+    designation: string;
+    designation_text: string | null;
+    sponsorship_category: string | null;
+    start_date: string | null;
+    end_date: string | null;
+    annual_value: number | null;
+    currency: string | null;
+    status: string;
+    source_item_ids: string[] | null;
+    property: {
+      canonical_name: string;
+      property_kind: PropertyKind;
+      is_deleted: boolean;
+    } | null;
+  };
+  // supabase-js infers embedded FK joins as arrays even when the FK
+  // is many-to-one. We know each sponsorship has at most one property
+  // (FK to single row), so we cast via unknown.
+  const rawSpons = (spons as unknown as RawBrandSponsorship[] | null) ?? [];
+  // Drop sponsorships whose property is soft-deleted (the relationship
+  // doesn't make sense without a live counterparty).
+  const sponsorships: BrandSponsorshipRow[] = rawSpons
+    .filter((s) => s.property && !s.property.is_deleted)
+    .map((s) => ({
+      id: s.id,
+      property_id: s.property_id,
+      property_canonical_name: s.property!.canonical_name,
+      property_kind: s.property!.property_kind,
+      designation: s.designation,
+      designation_text: s.designation_text,
+      sponsorship_category: s.sponsorship_category,
+      start_date: s.start_date,
+      end_date: s.end_date,
+      annual_value: s.annual_value,
+      currency: s.currency,
+      status: s.status,
+      source_item_count: (s.source_item_ids ?? []).length,
+    }));
+
+  // Union of source_item_ids across all sponsorships, capped.
+  const itemIds = new Set<string>();
+  for (const s of rawSpons) {
+    for (const iid of s.source_item_ids ?? []) itemIds.add(iid);
+  }
+  const recent_signals = await hydrateRecentSignals(
+    Array.from(itemIds),
+    rawSpons.map((s) => ({ id: s.id, source_item_ids: s.source_item_ids ?? [] })),
+    supa
+  );
+
+  return { brand, sponsorships, recent_signals };
+}
+
+/** Mirror of getBrandDetail for the Property side. */
+export async function getPropertyDetail(
+  propertyId: string,
+  supa: ServiceClient = getServiceClient()
+): Promise<PropertyDetail | null> {
+  const property = await getProperty(propertyId, supa);
+  if (!property || property.is_deleted) return null;
+
+  const { data: spons, error: sponsErr } = await supa
+    .from("sponsorships")
+    .select(
+      `id, brand_id, designation, designation_text, sponsorship_category,
+       start_date, end_date, annual_value, currency, status, source_item_ids,
+       brand:brands!brand_id(canonical_name, vertical, is_deleted)`
+    )
+    .eq("property_id", propertyId)
+    .eq("is_deleted", false)
+    .order("status", { ascending: true })
+    .order("created_at", { ascending: false });
+  if (sponsErr) throw new Error(`getPropertyDetail sponsorships: ${sponsErr.message}`);
+
+  type RawPropertySponsorship = {
+    id: string;
+    brand_id: string;
+    designation: string;
+    designation_text: string | null;
+    sponsorship_category: string | null;
+    start_date: string | null;
+    end_date: string | null;
+    annual_value: number | null;
+    currency: string | null;
+    status: string;
+    source_item_ids: string[] | null;
+    brand: {
+      canonical_name: string;
+      vertical: BrandVertical | null;
+      is_deleted: boolean;
+    } | null;
+  };
+  const rawSpons = (spons as unknown as RawPropertySponsorship[] | null) ?? [];
+  const sponsorships: PropertySponsorshipRow[] = rawSpons
+    .filter((s) => s.brand && !s.brand.is_deleted)
+    .map((s) => ({
+      id: s.id,
+      brand_id: s.brand_id,
+      brand_canonical_name: s.brand!.canonical_name,
+      brand_vertical: s.brand!.vertical,
+      designation: s.designation,
+      designation_text: s.designation_text,
+      sponsorship_category: s.sponsorship_category,
+      start_date: s.start_date,
+      end_date: s.end_date,
+      annual_value: s.annual_value,
+      currency: s.currency,
+      status: s.status,
+      source_item_count: (s.source_item_ids ?? []).length,
+    }));
+
+  const itemIds = new Set<string>();
+  for (const s of rawSpons) {
+    for (const iid of s.source_item_ids ?? []) itemIds.add(iid);
+  }
+  const recent_signals = await hydrateRecentSignals(
+    Array.from(itemIds),
+    rawSpons.map((s) => ({ id: s.id, source_item_ids: s.source_item_ids ?? [] })),
+    supa
+  );
+
+  return { property, sponsorships, recent_signals };
+}
+
+/** Helper: fetch item rows for the recent-signals panel and stamp the
+ *  sponsorship_id each item came from. Capped at RECENT_SIGNALS_CAP. */
+async function hydrateRecentSignals(
+  itemIds: string[],
+  sponsorships: Array<{ id: string; source_item_ids: string[] }>,
+  supa: ServiceClient
+): Promise<EntitySignalRow[]> {
+  if (itemIds.length === 0) return [];
+  // Build a reverse map: item_id -> sponsorship_id (first match wins; an
+  // item should belong to one sponsorship under BP-3 cross-attribution
+  // guard, but legacy data could violate).
+  const itemToSponsorship = new Map<string, string>();
+  for (const s of sponsorships) {
+    for (const iid of s.source_item_ids) {
+      if (!itemToSponsorship.has(iid)) itemToSponsorship.set(iid, s.id);
+    }
+  }
+
+  const { data, error } = await supa
+    .from("items")
+    .select("id, headline, ai_summary, source_name, source_category, severity, published_at")
+    .in("id", itemIds)
+    .order("published_at", { ascending: false })
+    .limit(RECENT_SIGNALS_CAP);
+  if (error) throw new Error(`hydrateRecentSignals: ${error.message}`);
+
+  type ItemRow = {
+    id: string;
+    headline: string;
+    ai_summary: string | null;
+    source_name: string | null;
+    source_category: string;
+    severity: string;
+    published_at: string | null;
+  };
+  const rows = (data as ItemRow[] | null) ?? [];
+  return rows.map((r) => ({
+    item_id: r.id,
+    headline: r.headline,
+    ai_summary: r.ai_summary,
+    source_name: r.source_name,
+    source_category: r.source_category,
+    severity: r.severity,
+    published_at: r.published_at,
+    sponsorship_id: itemToSponsorship.get(r.id) ?? "",
+  }));
+}
+
+// ============================================================================
+// Bulk entity-badges helper for the Team Feed
+// ============================================================================
+
+export interface EntityBadge {
+  type: "brand" | "property";
+  entity_id: string;
+  canonical_name: string;
+  sponsorship_id: string;
+  designation: string;
+}
+
+/**
+ * For a batch of item IDs, return the entity badges to render under
+ * each item card on the Team Feed. Each item can have zero or more
+ * badges; in practice (under BP-3 cross-attribution guard) at most
+ * one sponsorship per item → two badges (brand + property).
+ *
+ * Soft-deleted brands / properties / sponsorships are filtered out;
+ * a deleted entity should not appear as a clickable badge.
+ */
+export async function getEntityBadgesBulk(
+  itemIds: string[],
+  supa: ServiceClient = getServiceClient()
+): Promise<Map<string, EntityBadge[]>> {
+  const map = new Map<string, EntityBadge[]>();
+  if (itemIds.length === 0) return map;
+
+  // Find every (non-deleted) sponsorship whose source_item_ids contains
+  // any of these item IDs. Uses the GIN index on source_item_ids via
+  // the && (overlap) operator.
+  const { data, error } = await supa
+    .from("sponsorships")
+    .select(
+      `id, brand_id, property_id, designation, source_item_ids,
+       brand:brands!brand_id(canonical_name, is_deleted),
+       property:properties!property_id(canonical_name, is_deleted)`
+    )
+    .overlaps("source_item_ids", itemIds)
+    .eq("is_deleted", false);
+  if (error) throw new Error(`getEntityBadgesBulk: ${error.message}`);
+
+  type RawSponsorship = {
+    id: string;
+    brand_id: string;
+    property_id: string;
+    designation: string;
+    source_item_ids: string[] | null;
+    brand: { canonical_name: string; is_deleted: boolean } | null;
+    property: { canonical_name: string; is_deleted: boolean } | null;
+  };
+  const rows = (data as unknown as RawSponsorship[] | null) ?? [];
+  const itemIdSet = new Set(itemIds);
+
+  for (const s of rows) {
+    if (!s.brand || s.brand.is_deleted) continue;
+    if (!s.property || s.property.is_deleted) continue;
+    const badges: EntityBadge[] = [
+      {
+        type: "brand",
+        entity_id: s.brand_id,
+        canonical_name: s.brand.canonical_name,
+        sponsorship_id: s.id,
+        designation: s.designation,
+      },
+      {
+        type: "property",
+        entity_id: s.property_id,
+        canonical_name: s.property.canonical_name,
+        sponsorship_id: s.id,
+        designation: s.designation,
+      },
+    ];
+    for (const iid of s.source_item_ids ?? []) {
+      if (!itemIdSet.has(iid)) continue;
+      const existing = map.get(iid) ?? [];
+      // Avoid duplicate entries if the same item is somehow in
+      // multiple sponsorships with the same entity (defensive).
+      for (const b of badges) {
+        if (
+          !existing.some(
+            (e) => e.type === b.type && e.entity_id === b.entity_id
+          )
+        ) {
+          existing.push(b);
+        }
+      }
+      map.set(iid, existing);
+    }
+  }
+
+  return map;
+}
