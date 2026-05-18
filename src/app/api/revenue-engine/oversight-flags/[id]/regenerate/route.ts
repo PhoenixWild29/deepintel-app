@@ -65,6 +65,7 @@ import {
 import { generateImplementation } from "@/lib/implementation-generator";
 import { generateOutreach } from "@/lib/outreach-generator";
 import { getCommsHistoryForProspect } from "@/lib/comms-history";
+import { getEntityContextForItem, type ItemEntityContext } from "@/lib/entity-context";
 import { runOversightAgent } from "@/lib/oversight-agent";
 import {
   archiveOriginalArtifact,
@@ -338,6 +339,25 @@ export async function POST(
     }
   }
 
+  // BP-5: fetch entity portfolio context for the prospect non-blocking.
+  // Applies to BOTH implementation and outreach regenerations (mirrors
+  // the original generation paths). Read failure is non-blocking; the
+  // generator falls through with entityContext=null.
+  let entityContext: ItemEntityContext | null = null;
+  let entityContextReadStatus: "ok" | "error" = "ok";
+  let entityContextError: string | null = null;
+  try {
+    entityContext = await getEntityContextForItem(flag.item_id);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    entityContextReadStatus = "error";
+    entityContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_oversight_regenerate] correlation_id=${regenerationCorrelationId} entity_context read failed:`,
+      msg
+    );
+  }
+
   // 5. Archive the original. Idempotency boundary: the unique partial
   //    index on regenerated_artifacts(triggering_flag_id) makes a
   //    concurrent second regenerate fail with a unique violation.
@@ -391,9 +411,24 @@ export async function POST(
   let generationValidationReason: string | null = null;
   let implementationMdHashForResponse: string | null = null;
 
+  // BP-5 round-2 blocker #2: entity-context provenance lives on the
+  // GENERATOR result (renderEntityContextBlock counts, not raw fetch
+  // counts). The audit row must reflect what the model actually saw
+  // after the prompt rendered + capped, otherwise a truncated render
+  // would log inflated brand/property counts. Stamp these from the
+  // generator-result fields below.
+  let generationEntityRuleApplied = false;
+  let generationEntityBrandCount = 0;
+  let generationEntityPropertyCount = 0;
+  let generationEntityBrandIds: string[] = [];
+  let generationEntityPropertyIds: string[] = [];
+  let generationEntityRenderedSponsorshipIds: string[] = [];
+  let generationEntityPortfolioEntriesRendered = 0;
+  let generationEntityPortfolioCapEngaged = false;
+
   try {
     if (flag.source_artifact === "implementation") {
-      const implRun = await generateImplementation(strategyMd, signal);
+      const implRun = await generateImplementation({ strategyMd, signal, entityContext });
       generationStatus = implRun.status;
       generationDurationMs = implRun.duration_ms;
       generationTokensIn = implRun.tokens_in;
@@ -402,12 +437,21 @@ export async function POST(
       generationCacheCreate = implRun.cache_create_tokens;
       generationValidationReason = implRun.validation_reason ?? null;
       newMarkdown = implRun.markdown;
+      generationEntityRuleApplied = implRun.entity_context_rule_applied;
+      generationEntityBrandCount = implRun.entity_context_brand_count;
+      generationEntityPropertyCount = implRun.entity_context_property_count;
+      generationEntityBrandIds = implRun.entity_context_brand_ids;
+      generationEntityPropertyIds = implRun.entity_context_property_ids;
+      generationEntityRenderedSponsorshipIds = implRun.entity_context_rendered_sponsorship_ids;
+      generationEntityPortfolioEntriesRendered = implRun.entity_context_portfolio_entries_rendered;
+      generationEntityPortfolioCapEngaged = implRun.entity_context_portfolio_cap_engaged;
     } else {
       const outRun = await generateOutreach({
         strategyMd,
         implementationMd: implementationMdForOutreach,
         signal,
         commsHistory,
+        entityContext,
       });
       generationStatus = outRun.status;
       generationDurationMs = outRun.duration_ms;
@@ -418,6 +462,14 @@ export async function POST(
       generationValidationReason = outRun.validation_reason ?? null;
       newMarkdown = outRun.markdown;
       implementationMdHashForResponse = expectedImplHashForOutreach.toLowerCase();
+      generationEntityRuleApplied = outRun.entity_context_rule_applied;
+      generationEntityBrandCount = outRun.entity_context_brand_count;
+      generationEntityPropertyCount = outRun.entity_context_property_count;
+      generationEntityBrandIds = outRun.entity_context_brand_ids;
+      generationEntityPropertyIds = outRun.entity_context_property_ids;
+      generationEntityRenderedSponsorshipIds = outRun.entity_context_rendered_sponsorship_ids;
+      generationEntityPortfolioEntriesRendered = outRun.entity_context_portfolio_entries_rendered;
+      generationEntityPortfolioCapEngaged = outRun.entity_context_portfolio_cap_engaged;
     }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -634,6 +686,24 @@ export async function POST(
           flag.source_artifact === "outreach" ? commsHistoryError : null,
         comms_history_count:
           flag.source_artifact === "outreach" ? commsHistory?.total_count ?? 0 : null,
+        // BP-5 entity-context provenance. Applies to both
+        // implementation and outreach regenerations. Round-2 blocker
+        // #2: these fields come from the GENERATOR result
+        // (renderEntityContextBlock counts), not raw entityContext —
+        // so the audit reflects what the model actually saw after the
+        // prompt rendered + capped, not what was fetched pre-render.
+        entity_context_read_status: entityContextReadStatus,
+        entity_context_error: entityContextError,
+        entity_context_rule_applied: generationEntityRuleApplied,
+        entity_context_brand_count: generationEntityBrandCount,
+        entity_context_property_count: generationEntityPropertyCount,
+        entity_context_brand_ids: generationEntityBrandIds,
+        entity_context_property_ids: generationEntityPropertyIds,
+        entity_context_rendered_sponsorship_ids:
+          generationEntityRenderedSponsorshipIds,
+        entity_context_portfolio_entries_rendered:
+          generationEntityPortfolioEntriesRendered,
+        entity_context_portfolio_cap_engaged: generationEntityPortfolioCapEngaged,
       },
       result_hash: newResultHash,
       security_flags: [],

@@ -26,6 +26,7 @@ import {
   ProspectNotFoundError,
 } from "@/lib/revenue-engine";
 import { generateImplementation } from "@/lib/implementation-generator";
+import { getEntityContextForItem, type ItemEntityContext } from "@/lib/entity-context";
 import { runOversightAgent } from "@/lib/oversight-agent";
 import { writeOversightFlags } from "@/lib/oversight-flag-store";
 import { sha16 } from "@/lib/hashes";
@@ -65,16 +66,47 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 
-  let strategyMd: string;
-  try {
-    strategyMd = await getStrategyMarkdown();
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+  // BP-5 round-2: fetch Strategy.md AND entity portfolio context in
+  // parallel. Strategy.md fetch failure is fatal (the brief cannot be
+  // produced without it); entity context fetch failure is non-blocking
+  // and falls through with entityContext=null. Both reads are
+  // independent, so running them in parallel saves the latency that the
+  // sequential version paid for no reason.
+  let entityContext: ItemEntityContext | null = null;
+  let entityContextReadStatus: "ok" | "error" = "ok";
+  let entityContextError: string | null = null;
+
+  const [strategyResult, entityResult] = await Promise.all([
+    getStrategyMarkdown().then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+    getEntityContextForItem(itemId).then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+  ]);
+
+  if (!strategyResult.ok) {
+    const msg = strategyResult.err instanceof Error ? strategyResult.err.message : String(strategyResult.err);
     console.error("[revenue-engine/implementation] strategy fetch error:", msg);
     return NextResponse.json({ error: `Strategy.md unavailable: ${msg}` }, { status: 500 });
   }
+  const strategyMd = strategyResult.value;
 
-  const run = await generateImplementation(strategyMd, signal);
+  if (entityResult.ok) {
+    entityContext = entityResult.value;
+  } else {
+    const msg = entityResult.err instanceof Error ? entityResult.err.message : String(entityResult.err);
+    entityContextReadStatus = "error";
+    entityContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_implementation] correlation_id=${correlationId} entity_context read failed:`,
+      msg
+    );
+  }
+
+  const run = await generateImplementation({ strategyMd, signal, entityContext });
 
   // RE-3a: build the final response payload FIRST. Compute the hash
   // exactly once over `responseMarkdown` (the same string that will
@@ -195,6 +227,10 @@ export async function POST(req: NextRequest) {
     `tokens_in=${run.tokens_in} tokens_out=${run.tokens_out} ` +
     `cache_read=${run.cache_read_tokens} cache_create=${run.cache_create_tokens} ` +
     `duration_ms=${run.duration_ms} ` +
+    `entity_context_read=${entityContextReadStatus} ` +
+    `entity_context_brand_count=${run.entity_context_brand_count} ` +
+    `entity_context_property_count=${run.entity_context_property_count} ` +
+    `entity_context_rule_applied=${run.entity_context_rule_applied} ` +
     `oversight_status=${oversightStatus} ` +
     `oversight_correlation_id=${oversightCorrelationId} ` +
     `oversight_flag_count_total=${oversightFlagCountTotal} ` +
@@ -228,6 +264,24 @@ export async function POST(req: NextRequest) {
         tokens_out: run.tokens_out,
         cache_read_tokens: run.cache_read_tokens,
         cache_create_tokens: run.cache_create_tokens,
+        // BP-5 entity-context provenance. Capture both counts AND the
+        // actual brand_ids / property_ids that influenced generation so
+        // a reviewer can reconstruct the portfolio context the model
+        // saw. Read-status is recorded so a silent fetch failure can't
+        // masquerade as "no linked entities."
+        entity_context_read_status: entityContextReadStatus,
+        entity_context_error: entityContextError,
+        entity_context_rule_applied: run.entity_context_rule_applied,
+        entity_context_brand_count: run.entity_context_brand_count,
+        entity_context_property_count: run.entity_context_property_count,
+        entity_context_brand_ids: run.entity_context_brand_ids,
+        entity_context_property_ids: run.entity_context_property_ids,
+        entity_context_rendered_sponsorship_ids:
+          run.entity_context_rendered_sponsorship_ids,
+        entity_context_portfolio_entries_rendered:
+          run.entity_context_portfolio_entries_rendered,
+        entity_context_portfolio_cap_engaged:
+          run.entity_context_portfolio_cap_engaged,
         // SO-1 oversight metadata. oversight_source_artifact is fixed
         // at 'implementation' here; SO-2 will stamp the Outreach pass
         // onto the Outreach route's audit row with 'outreach'.
