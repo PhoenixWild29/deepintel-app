@@ -422,6 +422,7 @@ export async function POST(
   let generationEntityPropertyCount = 0;
   let generationEntityBrandIds: string[] = [];
   let generationEntityPropertyIds: string[] = [];
+  let generationEntityRenderedSponsorshipIds: string[] = [];
   let generationEntityPortfolioEntriesRendered = 0;
   let generationEntityPortfolioCapEngaged = false;
 
@@ -441,6 +442,7 @@ export async function POST(
       generationEntityPropertyCount = implRun.entity_context_property_count;
       generationEntityBrandIds = implRun.entity_context_brand_ids;
       generationEntityPropertyIds = implRun.entity_context_property_ids;
+      generationEntityRenderedSponsorshipIds = implRun.entity_context_rendered_sponsorship_ids;
       generationEntityPortfolioEntriesRendered = implRun.entity_context_portfolio_entries_rendered;
       generationEntityPortfolioCapEngaged = implRun.entity_context_portfolio_cap_engaged;
     } else {
@@ -465,6 +467,7 @@ export async function POST(
       generationEntityPropertyCount = outRun.entity_context_property_count;
       generationEntityBrandIds = outRun.entity_context_brand_ids;
       generationEntityPropertyIds = outRun.entity_context_property_ids;
+      generationEntityRenderedSponsorshipIds = outRun.entity_context_rendered_sponsorship_ids;
       generationEntityPortfolioEntriesRendered = outRun.entity_context_portfolio_entries_rendered;
       generationEntityPortfolioCapEngaged = outRun.entity_context_portfolio_cap_engaged;
     }
@@ -696,6 +699,8 @@ export async function POST(
         entity_context_property_count: generationEntityPropertyCount,
         entity_context_brand_ids: generationEntityBrandIds,
         entity_context_property_ids: generationEntityPropertyIds,
+        entity_context_rendered_sponsorship_ids:
+          generationEntityRenderedSponsorshipIds,
         entity_context_portfolio_entries_rendered:
           generationEntityPortfolioEntriesRendered,
         entity_context_portfolio_cap_engaged: generationEntityPortfolioCapEngaged,

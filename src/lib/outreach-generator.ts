@@ -96,7 +96,7 @@ export const OUTREACH_COMMS_HISTORY_RULE = `If COMMS_HISTORY contains prior outr
  * locked verbatim capability-grounding rule; the §3 contract above
  * remains untouched.
  */
-export const OUTREACH_ENTITY_PORTFOLIO_RULE = `If ENTITY_PORTFOLIO_CONTEXT is present, treat each listed Brand and Property sponsorship as ground truth about the prospect's existing portfolio. Do not invent additional sponsorships, deal sizes, or relationships not listed there. Treat dollar figures as authoritative only when a "(source: item)" or "(source: corpus)" suffix is present on the entry. Do not pitch a property that shares the same property_kind or sport_category as an existing sponsorship the brand already holds — those are direct overlaps the data supports. Do not infer "direct competitor" relationships beyond what is shown in ENTITY_PORTFOLIO_CONTEXT. If the prospect signal would naturally lead to such a pitch, shift the angle to a complementary opportunity in the same portfolio, or surface the overlap explicitly under "Needs verification" and write the body around what can be honestly said.`;
+export const OUTREACH_ENTITY_PORTFOLIO_RULE = `If ENTITY_PORTFOLIO_CONTEXT is present, treat each listed Brand and Property sponsorship as ground truth about the prospect's existing portfolio. Do not invent additional sponsorships, deal sizes, or relationships not listed there. Treat dollar figures as authoritative only when a "(source: item)" or "(source: corpus)" suffix is present on the entry. If your pitch overlaps with an existing sponsorship the brand already holds (same property_kind AND same sport_category, or the same exact property), surface the overlap explicitly under "Needs verification" so the human reviewer can decide whether it is complementary positioning or a direct conflict. Do not silently ignore the overlap, but do not refuse the pitch either — flagging is the contract; a complementary angle in the same portfolio is often the right move. Do not infer "direct competitor" relationships beyond what is shown in ENTITY_PORTFOLIO_CONTEXT.`;
 
 /**
  * Additive task-scoping block. NOT in the §3 spec; tells the model
@@ -154,12 +154,16 @@ export interface OutreachRunResult {
   comms_history_correlation_ids: string[];
   comms_history_most_recent_id: string | null;
   // BP-5 audit provenance — same purpose as the CH-3 fields above but
-  // for the ENTITY_PORTFOLIO_CONTEXT block.
+  // for the ENTITY_PORTFOLIO_CONTEXT block. Round-3 #2/#3/#4: all ID
+  // arrays reflect ONLY entities/sponsorships that committed to the
+  // rendered block. rendered_sponsorship_ids is the primary join key
+  // back to sponsorships.value_source_*.
   entity_context_rule_applied: boolean;
   entity_context_brand_count: number;
   entity_context_property_count: number;
   entity_context_brand_ids: string[];
   entity_context_property_ids: string[];
+  entity_context_rendered_sponsorship_ids: string[];
   entity_context_portfolio_entries_rendered: number;
   entity_context_portfolio_cap_engaged: boolean;
 }
@@ -385,6 +389,7 @@ export async function generateOutreach(input: OutreachInput): Promise<OutreachRu
     entity_context_property_count: entity.property_count,
     entity_context_brand_ids: entity.brand_ids,
     entity_context_property_ids: entity.property_ids,
+    entity_context_rendered_sponsorship_ids: entity.rendered_sponsorship_ids,
     entity_context_portfolio_entries_rendered: entity.portfolio_entries_rendered,
     entity_context_portfolio_cap_engaged: entity.portfolio_cap_engaged,
   };

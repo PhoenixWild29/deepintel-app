@@ -54,7 +54,7 @@ const REQUIRED_HEADINGS = [
  * Per Spec_Order_5 §2.6 this is a behavior constraint, not a §3-style
  * locked verbatim contract. It can evolve without a lockstep spec edit.
  */
-const IMPLEMENTATION_ENTITY_PORTFOLIO_RULE = `If ENTITY_PORTFOLIO_CONTEXT is present, treat each listed Brand and Property sponsorship as ground truth about the prospect's existing portfolio. Do not invent additional sponsorships, deal sizes, or relationships not listed there. Treat dollar figures as authoritative only when a "(source: item)" or "(source: corpus)" suffix is present on the entry. In "Why SportsBiz might be a fit" and "Suggested outreach angle", avoid recommending properties that share the same property_kind or sport_category as an existing sponsorship the brand already holds — those are direct overlaps the data supports. Do not infer "direct competitor" relationships beyond what is shown in ENTITY_PORTFOLIO_CONTEXT. Surface any portfolio overlap explicitly under "Risk flags & things to verify" rather than ignoring it.`;
+const IMPLEMENTATION_ENTITY_PORTFOLIO_RULE = `If ENTITY_PORTFOLIO_CONTEXT is present, treat each listed Brand and Property sponsorship as ground truth about the prospect's existing portfolio. Do not invent additional sponsorships, deal sizes, or relationships not listed there. Treat dollar figures as authoritative only when a "(source: item)" or "(source: corpus)" suffix is present on the entry. In "Why SportsBiz might be a fit" and "Suggested outreach angle", if you reference an angle that overlaps with an existing sponsorship the brand already holds (same property_kind AND same sport_category, or same exact property), call the overlap out explicitly in "Risk flags & things to verify" so the human reviewer can decide whether it is complementary positioning or a direct conflict. Do not silently ignore the overlap, but do not refuse the angle either — flagging is the contract. Do not infer "direct competitor" relationships beyond what is shown in ENTITY_PORTFOLIO_CONTEXT.`;
 
 const IMPLEMENTATION_SYSTEM_BLOCK = `For this request you are operating as the **Strategic Revenue Engine Research Agent**, NOT the Reasoner. You produce an Implementation.md brief — an internal research artifact, NOT outbound copy.
 
@@ -104,12 +104,17 @@ export interface ImplementationRunResult {
   // BP-5 audit provenance — surfaces which Brand/Property records
   // actually fed into the prompt. The Implementation route stamps these
   // into audit_log.args so a reviewer can reconstruct the exact entity
-  // portfolio the model saw.
+  // portfolio the model saw. Round-3 #2/#3/#4: all ID arrays reflect
+  // ONLY entities/sponsorships that committed to the rendered block,
+  // not the raw fetched superset. rendered_sponsorship_ids is the
+  // primary join key — pair with sponsorships.value_source_* to
+  // reconstruct the source row backing every dollar figure shown.
   entity_context_rule_applied: boolean;
   entity_context_brand_count: number;
   entity_context_property_count: number;
   entity_context_brand_ids: string[];
   entity_context_property_ids: string[];
+  entity_context_rendered_sponsorship_ids: string[];
   entity_context_portfolio_entries_rendered: number;
   entity_context_portfolio_cap_engaged: boolean;
 }
@@ -199,6 +204,7 @@ export async function generateImplementation(
     entity_context_property_count: entity.property_count,
     entity_context_brand_ids: entity.brand_ids,
     entity_context_property_ids: entity.property_ids,
+    entity_context_rendered_sponsorship_ids: entity.rendered_sponsorship_ids,
     entity_context_portfolio_entries_rendered: entity.portfolio_entries_rendered,
     entity_context_portfolio_cap_engaged: entity.portfolio_cap_engaged,
   };

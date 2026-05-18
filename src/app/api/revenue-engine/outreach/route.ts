@@ -358,6 +358,8 @@ export async function POST(req: NextRequest) {
         entity_context_property_count: run.entity_context_property_count,
         entity_context_brand_ids: run.entity_context_brand_ids,
         entity_context_property_ids: run.entity_context_property_ids,
+        entity_context_rendered_sponsorship_ids:
+          run.entity_context_rendered_sponsorship_ids,
         entity_context_portfolio_entries_rendered:
           run.entity_context_portfolio_entries_rendered,
         entity_context_portfolio_cap_engaged:
