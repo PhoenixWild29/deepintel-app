@@ -411,6 +411,20 @@ export async function POST(
   let generationValidationReason: string | null = null;
   let implementationMdHashForResponse: string | null = null;
 
+  // BP-5 round-2 blocker #2: entity-context provenance lives on the
+  // GENERATOR result (renderEntityContextBlock counts, not raw fetch
+  // counts). The audit row must reflect what the model actually saw
+  // after the prompt rendered + capped, otherwise a truncated render
+  // would log inflated brand/property counts. Stamp these from the
+  // generator-result fields below.
+  let generationEntityRuleApplied = false;
+  let generationEntityBrandCount = 0;
+  let generationEntityPropertyCount = 0;
+  let generationEntityBrandIds: string[] = [];
+  let generationEntityPropertyIds: string[] = [];
+  let generationEntityPortfolioEntriesRendered = 0;
+  let generationEntityPortfolioCapEngaged = false;
+
   try {
     if (flag.source_artifact === "implementation") {
       const implRun = await generateImplementation({ strategyMd, signal, entityContext });
@@ -422,6 +436,13 @@ export async function POST(
       generationCacheCreate = implRun.cache_create_tokens;
       generationValidationReason = implRun.validation_reason ?? null;
       newMarkdown = implRun.markdown;
+      generationEntityRuleApplied = implRun.entity_context_rule_applied;
+      generationEntityBrandCount = implRun.entity_context_brand_count;
+      generationEntityPropertyCount = implRun.entity_context_property_count;
+      generationEntityBrandIds = implRun.entity_context_brand_ids;
+      generationEntityPropertyIds = implRun.entity_context_property_ids;
+      generationEntityPortfolioEntriesRendered = implRun.entity_context_portfolio_entries_rendered;
+      generationEntityPortfolioCapEngaged = implRun.entity_context_portfolio_cap_engaged;
     } else {
       const outRun = await generateOutreach({
         strategyMd,
@@ -439,6 +460,13 @@ export async function POST(
       generationValidationReason = outRun.validation_reason ?? null;
       newMarkdown = outRun.markdown;
       implementationMdHashForResponse = expectedImplHashForOutreach.toLowerCase();
+      generationEntityRuleApplied = outRun.entity_context_rule_applied;
+      generationEntityBrandCount = outRun.entity_context_brand_count;
+      generationEntityPropertyCount = outRun.entity_context_property_count;
+      generationEntityBrandIds = outRun.entity_context_brand_ids;
+      generationEntityPropertyIds = outRun.entity_context_property_ids;
+      generationEntityPortfolioEntriesRendered = outRun.entity_context_portfolio_entries_rendered;
+      generationEntityPortfolioCapEngaged = outRun.entity_context_portfolio_cap_engaged;
     }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -656,15 +684,21 @@ export async function POST(
         comms_history_count:
           flag.source_artifact === "outreach" ? commsHistory?.total_count ?? 0 : null,
         // BP-5 entity-context provenance. Applies to both
-        // implementation and outreach regenerations.
+        // implementation and outreach regenerations. Round-2 blocker
+        // #2: these fields come from the GENERATOR result
+        // (renderEntityContextBlock counts), not raw entityContext —
+        // so the audit reflects what the model actually saw after the
+        // prompt rendered + capped, not what was fetched pre-render.
         entity_context_read_status: entityContextReadStatus,
         entity_context_error: entityContextError,
-        entity_context_brand_count: entityContext?.linked_brands.length ?? 0,
-        entity_context_property_count: entityContext?.linked_properties.length ?? 0,
-        entity_context_brand_ids:
-          entityContext?.linked_brands.map((b) => b.brand_id) ?? [],
-        entity_context_property_ids:
-          entityContext?.linked_properties.map((p) => p.property_id) ?? [],
+        entity_context_rule_applied: generationEntityRuleApplied,
+        entity_context_brand_count: generationEntityBrandCount,
+        entity_context_property_count: generationEntityPropertyCount,
+        entity_context_brand_ids: generationEntityBrandIds,
+        entity_context_property_ids: generationEntityPropertyIds,
+        entity_context_portfolio_entries_rendered:
+          generationEntityPortfolioEntriesRendered,
+        entity_context_portfolio_cap_engaged: generationEntityPortfolioCapEngaged,
       },
       result_hash: newResultHash,
       security_flags: [],

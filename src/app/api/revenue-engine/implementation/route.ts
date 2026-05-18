@@ -66,28 +66,38 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 
-  let strategyMd: string;
-  try {
-    strategyMd = await getStrategyMarkdown();
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error("[revenue-engine/implementation] strategy fetch error:", msg);
-    return NextResponse.json({ error: `Strategy.md unavailable: ${msg}` }, { status: 500 });
-  }
-
-  // BP-5: fetch the Brand/Property portfolio context for this prospect
-  // non-blocking. If the read errors out, log + audit the failure and
-  // proceed with entityContext=null — the generator then behaves
-  // identically to pre-BP-5 (no ENTITY_PORTFOLIO_CONTEXT block, no
-  // portfolio rule on the system stack). An entity-context read failure
-  // must not make Implementation generation unavailable.
+  // BP-5 round-2: fetch Strategy.md AND entity portfolio context in
+  // parallel. Strategy.md fetch failure is fatal (the brief cannot be
+  // produced without it); entity context fetch failure is non-blocking
+  // and falls through with entityContext=null. Both reads are
+  // independent, so running them in parallel saves the latency that the
+  // sequential version paid for no reason.
   let entityContext: ItemEntityContext | null = null;
   let entityContextReadStatus: "ok" | "error" = "ok";
   let entityContextError: string | null = null;
-  try {
-    entityContext = await getEntityContextForItem(itemId);
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+
+  const [strategyResult, entityResult] = await Promise.all([
+    getStrategyMarkdown().then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+    getEntityContextForItem(itemId).then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+  ]);
+
+  if (!strategyResult.ok) {
+    const msg = strategyResult.err instanceof Error ? strategyResult.err.message : String(strategyResult.err);
+    console.error("[revenue-engine/implementation] strategy fetch error:", msg);
+    return NextResponse.json({ error: `Strategy.md unavailable: ${msg}` }, { status: 500 });
+  }
+  const strategyMd = strategyResult.value;
+
+  if (entityResult.ok) {
+    entityContext = entityResult.value;
+  } else {
+    const msg = entityResult.err instanceof Error ? entityResult.err.message : String(entityResult.err);
     entityContextReadStatus = "error";
     entityContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
     console.warn(
