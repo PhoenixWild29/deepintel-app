@@ -147,6 +147,28 @@ export interface ResolverStats {
   llm_invoked: number;
   not_sponsorship_event: number;
   errors: number;
+  // BP-6 round-2: the run's correlation_id flows back so callers
+  // (BP-6 wrapper) can stamp it on their own audit row, joining the
+  // resolver's per-batch audit_log entry to the wrapper's per-batch
+  // audit_log entry without re-querying.
+  correlation_id: string;
+}
+
+/**
+ * Optional knobs on resolveSponsorshipEntities.
+ *
+ * - allowAutoLink (default true): forward path (BP-2) keeps high-
+ *   confidence deals/LLM matches calling the resolver_auto_link RPC
+ *   which performs canonical writes. BP-6 historical backfill MUST
+ *   pass `false` so every decision lands in resolver_review_queue
+ *   as a pending row instead — historical items go through admin
+ *   approval, not autopilot. When false, the would-be auto-link is
+ *   converted into a pending review row carrying the SAME candidate
+ *   brand/property IDs and confidences, so admin sees the resolver's
+ *   intent and can approve in one click via BP-3.
+ */
+export interface ResolverOptions {
+  allowAutoLink?: boolean;
 }
 
 // Word-boundary matcher reused from src/lib/account-resolver.ts.
@@ -594,9 +616,12 @@ async function hasReviewRowForItem(
  */
 export async function resolveSponsorshipEntities(
   itemIds: string[],
-  supa: ServiceClient = getServiceClient()
+  supa: ServiceClient = getServiceClient(),
+  options: ResolverOptions = {}
 ): Promise<ResolverStats> {
   const t0 = Date.now();
+  const allowAutoLink = options.allowAutoLink !== false;
+  const correlationId = randomUUID();
   const stats: ResolverStats = {
     scanned: 0,
     skipped_category: 0,
@@ -606,6 +631,7 @@ export async function resolveSponsorshipEntities(
     llm_invoked: 0,
     not_sponsorship_event: 0,
     errors: 0,
+    correlation_id: correlationId,
   };
   // Codex round-2 important #3: capture per-item provenance for the
   // decisions that DON'T produce a resolver_review_queue row, so the
@@ -616,7 +642,9 @@ export async function resolveSponsorshipEntities(
   const skippedExistingReviewItemIds: string[] = [];
   if (itemIds.length === 0) return stats;
 
-  const correlationId = randomUUID();
+  // correlationId is generated at the top of the function so it lives
+  // in `stats` for callers that need to join the resolver's audit row
+  // to their own. BP-6 wrapper relies on this.
 
   // Fetch brands + properties once for the batch.
   const { data: brandRows, error: brandsErr } = await supa
@@ -702,8 +730,13 @@ export async function resolveSponsorshipEntities(
       const topBrand = brandHits[0];
       const topProperty = propertyHits[0];
 
-      // High-confidence heuristic + deals category: skip LLM, auto-link
-      // via the atomic RPC.
+      // High-confidence heuristic + deals category: skip LLM. Forward
+      // path (allowAutoLink=true) calls the atomic resolver_auto_link
+      // RPC for canonical promotion. BP-6 historical backfill
+      // (allowAutoLink=false) converts the would-be auto-link into a
+      // pending queue row carrying the same candidate IDs + heuristic
+      // confidences, so admin sees the resolver's intent in BP-3 and
+      // can approve in one click.
       if (
         HEURISTIC_AUTOLINK_CATEGORIES.has(item.source_category) &&
         topBrand &&
@@ -711,20 +744,37 @@ export async function resolveSponsorshipEntities(
         topBrand.confidence >= HEURISTIC_HIGH_CONFIDENCE &&
         topProperty.confidence >= HEURISTIC_HIGH_CONFIDENCE
       ) {
-        const ok = await autoLinkSponsorship(
-          topBrand.row.id,
-          topProperty.row.id,
-          item.id,
-          correlationId,
-          topBrand.confidence,
-          topProperty.confidence,
-          /* usedLlm */ false,
-          /* brandRationale */ "",
-          /* propertyRationale */ "",
-          supa
-        );
-        if (ok) stats.auto_linked++;
-        else stats.errors++;
+        if (allowAutoLink) {
+          const ok = await autoLinkSponsorship(
+            topBrand.row.id,
+            topProperty.row.id,
+            item.id,
+            correlationId,
+            topBrand.confidence,
+            topProperty.confidence,
+            /* usedLlm */ false,
+            /* brandRationale */ "",
+            /* propertyRationale */ "",
+            supa
+          );
+          if (ok) stats.auto_linked++;
+          else stats.errors++;
+        } else {
+          const wrote = await writePendingQueueRow(supa, {
+            source_item_id: item.id,
+            candidate_brand_id: topBrand.row.id,
+            candidate_property_id: topProperty.row.id,
+            brand_match_confidence: topBrand.confidence,
+            property_match_confidence: topProperty.confidence,
+            resolver_used_llm: false,
+            llm_rationale_brand: null,
+            llm_rationale_property: null,
+            is_sponsorship_event: true,
+            resolver_correlation_id: correlationId,
+          });
+          if (wrote) stats.queued_pending++;
+          else stats.errors++;
+        }
         continue;
       }
 
@@ -800,25 +850,33 @@ export async function resolveSponsorshipEntities(
         llm.property_confidence >= LLM_HIGH_CONFIDENCE;
 
       if (bothHighConfidence) {
-        const ok = await autoLinkSponsorship(
-          llm.brand_id as string,
-          llm.property_id as string,
-          item.id,
-          correlationId,
-          llm.brand_confidence,
-          llm.property_confidence,
-          /* usedLlm */ true,
-          llm.brand_rationale,
-          llm.property_rationale,
-          supa
-        );
-        if (ok) {
-          stats.auto_linked++;
-          continue;
+        // Forward path: auto-link via atomic RPC. BP-6 historical
+        // backfill (allowAutoLink=false) falls through to the pending
+        // queue write below, preserving the LLM verdict + confidences
+        // for admin review.
+        if (allowAutoLink) {
+          const ok = await autoLinkSponsorship(
+            llm.brand_id as string,
+            llm.property_id as string,
+            item.id,
+            correlationId,
+            llm.brand_confidence,
+            llm.property_confidence,
+            /* usedLlm */ true,
+            llm.brand_rationale,
+            llm.property_rationale,
+            supa
+          );
+          if (ok) {
+            stats.auto_linked++;
+            continue;
+          }
+          // RPC failed (rare). Fall through to pending so admin sees the
+          // LLM verdict and can curate manually.
+          stats.errors++;
         }
-        // RPC failed (rare). Fall through to pending so admin sees the
-        // LLM verdict and can curate manually.
-        stats.errors++;
+        // allowAutoLink=false: do not call the RPC. Fall through to
+        // pending below so admin sees the verdict + can approve.
       }
 
       // Low-confidence on at least one side, or auto-link RPC failed.

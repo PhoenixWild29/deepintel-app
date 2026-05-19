@@ -40,11 +40,14 @@ export async function POST(req: NextRequest) {
     const stats = await backfillDealsBatch(requestedBatch);
     console.log(
       `[admin/backfill/deals] correlation_id=${stats.correlation_id} ` +
-        `batch_size=${stats.batch_size} fetched=${stats.fetched} ` +
+        `batch_size=${stats.batch_size} ` +
+        `pages_scanned=${stats.pages_scanned} ` +
+        `scan_exhausted=${stats.scan_exhausted} ` +
+        `fetched=${stats.fetched} ` +
         `queued=${stats.queued} ` +
+        `queued_without_brand=${stats.queued_without_brand} ` +
         `skipped_existing_review=${stats.skipped_existing_review} ` +
         `skipped_existing_sponsorship=${stats.skipped_existing_sponsorship} ` +
-        `skipped_no_brand=${stats.skipped_no_brand} ` +
         `errors=${stats.errors} duration_ms=${stats.duration_ms}`
     );
     return NextResponse.json({ ok: true, ...stats });

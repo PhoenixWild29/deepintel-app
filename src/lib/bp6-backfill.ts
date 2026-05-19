@@ -60,6 +60,18 @@ const MAX_ITEM_BATCH = 25;
 const DEFAULT_DEAL_BATCH = 25;
 const MAX_DEAL_BATCH = 100;
 
+// Round-2 blocker #3: paginated scan bounds. The previous version
+// fetched the first `cap * 5` records and stopped — if the early
+// chronological window was entirely already-processed, the endpoint
+// returned scanned=0 even though unprocessed rows existed later. The
+// scan now walks the table in pages until it either accumulates `cap`
+// eligible records or hits MAX_SCAN_PAGES * SCAN_PAGE_SIZE rows
+// examined. "Empty result" now genuinely means "no eligible rows in
+// the next MAX_SCAN_PAGES * SCAN_PAGE_SIZE candidates" — admin keeps
+// looping until that bound is also exhausted.
+const SCAN_PAGE_SIZE = 200;
+const MAX_SCAN_PAGES = 25; // 5000 candidate rows examined per invocation
+
 // Same set the BP-2 resolver scans. Investment + capital items are
 // excluded for the same reason BP-2 excludes them — they can mention
 // brand/property without being sponsorship events, and the LLM
@@ -71,9 +83,18 @@ const SPONSORSHIP_CATEGORIES: ReadonlySet<SourceCategory> = new Set<SourceCatego
   "client",
 ]);
 
-export interface ItemsBackfillStats extends ResolverStats {
+// Round-2 important A: distinguish the wrapper batch correlation_id
+// from the resolver's own correlation_id. The wrapper writes one
+// audit_log row stamped with `correlation_id` (its own batch id);
+// resolveSponsorshipEntities() writes a separate audit_log row stamped
+// with `inner_resolver_correlation_id`. Both IDs surface in the
+// response so an operator joining the two rows has the join keys.
+export interface ItemsBackfillStats extends Omit<ResolverStats, "correlation_id"> {
   fetched: number;
   batch_size: number;
+  pages_scanned: number;
+  scan_exhausted: boolean;
+  inner_resolver_correlation_id: string | null;
   correlation_id: string;
   duration_ms: number;
 }
@@ -81,10 +102,17 @@ export interface ItemsBackfillStats extends ResolverStats {
 export interface DealsBackfillStats {
   fetched: number;
   batch_size: number;
+  pages_scanned: number;
+  scan_exhausted: boolean;
   queued: number;
+  // Round-2 important B: renamed from skipped_no_brand. These deals
+  // WERE queued — they just queued with candidate_brand_id=null +
+  // candidate_new_brand_name=account.canonical_name as a hint, so admin
+  // can spin up a fresh Brand row at approval time. The prior name
+  // implied the deal was dropped.
+  queued_without_brand: number;
   skipped_existing_review: number;
   skipped_existing_sponsorship: number;
-  skipped_no_brand: number;
   errors: number;
   correlation_id: string;
   duration_ms: number;
@@ -95,13 +123,17 @@ export interface DealsBackfillStats {
  *   - have a sponsorship-relevant source_category
  *   - do not yet have a resolver_review_queue row
  *
- * Then hand them to resolveSponsorshipEntities() which writes the
- * review queue rows + audit_log entry. Returns combined stats.
+ * Then hand them to resolveSponsorshipEntities() in queue-only mode
+ * (allowAutoLink=false — round-2 blocker #1) so BP-6 historical
+ * decisions land in resolver_review_queue as pending rows for admin
+ * approval rather than auto-linking to canonical sponsorships.
  *
- * Idempotency: a follow-up call skips items the resolver already
- * processed (handled inside resolveSponsorshipEntities via
- * hasReviewRowForItem). Re-running with batch_size=N walks through
- * the backlog N items at a time.
+ * Round-2 blocker #3: pagination walks the items table in pages of
+ * SCAN_PAGE_SIZE up to MAX_SCAN_PAGES until we either accumulate `cap`
+ * eligible IDs or hit the scan bound. An empty result now genuinely
+ * means "no eligible rows in the next MAX_SCAN_PAGES * SCAN_PAGE_SIZE
+ * candidates" — not "first window happened to be all-already-seen."
+ * scan_exhausted=true signals "table truly empty past this point."
  */
 export async function backfillItemsBatch(
   batchSize: number = DEFAULT_ITEM_BATCH,
@@ -111,20 +143,10 @@ export async function backfillItemsBatch(
   const correlationId = randomUUID();
   const cap = Math.max(1, Math.min(batchSize, MAX_ITEM_BATCH));
 
-  // Pull more candidates than the cap requires (× 5, capped at 200)
-  // because some will be skipped by the resolver's own
-  // skipped_existing_review filter — we want a real working batch of
-  // up to `cap` resolver invocations, not `cap` candidates that all
-  // get dropped. The over-fetch protects forward progress when prior
-  // runs partially completed.
-  const overFetch = Math.min(cap * 5, 200);
-
   // Items that already have ANY resolver_review_queue row are skipped.
-  // Use a not-in subquery via PostgREST's `not.in` against a fetched
-  // list of already-seen item_ids — that list is bounded by how big
-  // the queue grew, but the index on source_item_id keeps the lookup
-  // fast. Simpler than a LEFT JOIN with NULL filter which PostgREST
-  // doesn't support cleanly.
+  // The seen set is bounded by how big the queue grew (post-rollout
+  // measured in low thousands) so an in-memory Set is fine. The index
+  // on source_item_id makes the lookup query fast.
   const { data: seenRows, error: seenErr } = await supa
     .from("resolver_review_queue")
     .select("source_item_id")
@@ -138,19 +160,39 @@ export async function backfillItemsBatch(
       .filter((id): id is string => id !== null)
   );
 
-  const { data, error } = await supa
-    .from("items")
-    .select("id")
-    .in("source_category", Array.from(SPONSORSHIP_CATEGORIES) as string[])
-    .order("published_at", { ascending: true })
-    .limit(overFetch);
-  if (error) throw new Error(`backfillItemsBatch fetch: ${error.message}`);
-
-  const fetched = (data as { id: string }[] | null) ?? [];
-  const eligible = fetched
-    .map((r) => r.id)
-    .filter((id) => !seenIds.has(id))
-    .slice(0, cap);
+  // Paginated scan. Walk the items table in chronological order using
+  // .range() offsets and accumulate eligible IDs (sponsorship-relevant
+  // category AND not yet in resolver_review_queue) until we hit `cap`
+  // OR hit the scan bound. scan_exhausted=true means the table is
+  // genuinely past the last candidate.
+  const eligible: string[] = [];
+  let fetchedTotal = 0;
+  let pagesScanned = 0;
+  let scanExhausted = false;
+  for (let page = 0; page < MAX_SCAN_PAGES; page++) {
+    const from = page * SCAN_PAGE_SIZE;
+    const to = from + SCAN_PAGE_SIZE - 1;
+    const { data, error } = await supa
+      .from("items")
+      .select("id")
+      .in("source_category", Array.from(SPONSORSHIP_CATEGORIES) as string[])
+      .order("published_at", { ascending: true })
+      .range(from, to);
+    if (error) throw new Error(`backfillItemsBatch fetch: ${error.message}`);
+    const rows = (data as { id: string }[] | null) ?? [];
+    pagesScanned++;
+    fetchedTotal += rows.length;
+    for (const r of rows) {
+      if (seenIds.has(r.id)) continue;
+      eligible.push(r.id);
+      if (eligible.length >= cap) break;
+    }
+    if (eligible.length >= cap) break;
+    if (rows.length < SCAN_PAGE_SIZE) {
+      scanExhausted = true;
+      break;
+    }
+  }
 
   if (eligible.length === 0) {
     const empty: ItemsBackfillStats = {
@@ -162,24 +204,43 @@ export async function backfillItemsBatch(
       llm_invoked: 0,
       not_sponsorship_event: 0,
       errors: 0,
-      fetched: fetched.length,
+      fetched: fetchedTotal,
       batch_size: cap,
+      pages_scanned: pagesScanned,
+      scan_exhausted: scanExhausted,
+      inner_resolver_correlation_id: null,
       correlation_id: correlationId,
       duration_ms: Date.now() - t0,
     };
-    // Still write an audit row for the empty run — operators care
-    // when "0 scanned" means "backlog exhausted" vs "something blocked
-    // the fetch."
+    // Empty audit row — operators care whether "0 scanned" means
+    // "backlog exhausted (scan_exhausted=true)" vs "scan bound hit
+    // without finding eligible rows (scan_exhausted=false)."
     await writeBackfillAuditLog(supa, "items", correlationId, empty, [], []);
     return empty;
   }
 
-  const stats = await resolveSponsorshipEntities(eligible, supa);
+  // Round-2 blocker #1: queue-only mode. Historical items never auto-
+  // link via the canonical resolver_auto_link RPC; would-be auto-links
+  // become pending review rows preserving the same brand/property
+  // candidates + confidences for admin approval.
+  const resolverStats = await resolveSponsorshipEntities(eligible, supa, {
+    allowAutoLink: false,
+  });
 
   const out: ItemsBackfillStats = {
-    ...stats,
-    fetched: fetched.length,
+    scanned: resolverStats.scanned,
+    skipped_category: resolverStats.skipped_category,
+    skipped_existing_review: resolverStats.skipped_existing_review,
+    auto_linked: resolverStats.auto_linked,
+    queued_pending: resolverStats.queued_pending,
+    llm_invoked: resolverStats.llm_invoked,
+    not_sponsorship_event: resolverStats.not_sponsorship_event,
+    errors: resolverStats.errors,
+    fetched: fetchedTotal,
     batch_size: cap,
+    pages_scanned: pagesScanned,
+    scan_exhausted: scanExhausted,
+    inner_resolver_correlation_id: resolverStats.correlation_id,
     correlation_id: correlationId,
     duration_ms: Date.now() - t0,
   };
@@ -224,6 +285,12 @@ interface PropertyRow {
  *
  * Idempotency: re-running skips deals that already have ANY review
  * queue row OR an existing sponsorship.
+ *
+ * Round-2 blocker #3: paginated scan (same shape as the items path)
+ * walks the deals table until either `cap` eligible deals accumulated
+ * or MAX_SCAN_PAGES * SCAN_PAGE_SIZE rows examined. scan_exhausted
+ * signals "no more deals past this point" so admin loops know when to
+ * stop.
  */
 export async function backfillDealsBatch(
   batchSize: number = DEFAULT_DEAL_BATCH,
@@ -264,38 +331,55 @@ export async function backfillDealsBatch(
       .filter((id): id is string => id !== null)
   );
 
-  const overFetch = Math.min(cap * 3, 300);
-  const { data: dealRows, error: dealsErr } = await supa
-    .from("deals")
-    .select("id, account_id, deal_name")
-    .order("created_at", { ascending: true })
-    .limit(overFetch);
-  if (dealsErr) throw new Error(`backfillDealsBatch deals fetch: ${dealsErr.message}`);
-
-  const allDeals = (dealRows as DealRow[] | null) ?? [];
+  // Paginated scan — same shape as the items path. Walk in
+  // chronological order, accumulate eligible deals, stop on cap or
+  // scan bound or true exhaustion.
+  const eligibleDeals: DealRow[] = [];
+  let fetchedTotal = 0;
+  let pagesScanned = 0;
+  let scanExhausted = false;
   let skippedExistingReview = 0;
   let skippedExistingSponsorship = 0;
-  const eligibleDeals: DealRow[] = [];
-  for (const d of allDeals) {
-    if (queuedIds.has(d.id)) {
-      skippedExistingReview++;
-      continue;
+  for (let page = 0; page < MAX_SCAN_PAGES; page++) {
+    const from = page * SCAN_PAGE_SIZE;
+    const to = from + SCAN_PAGE_SIZE - 1;
+    const { data: dealRows, error: dealsErr } = await supa
+      .from("deals")
+      .select("id, account_id, deal_name")
+      .order("created_at", { ascending: true })
+      .range(from, to);
+    if (dealsErr) throw new Error(`backfillDealsBatch deals fetch: ${dealsErr.message}`);
+    const pageDeals = (dealRows as DealRow[] | null) ?? [];
+    pagesScanned++;
+    fetchedTotal += pageDeals.length;
+    for (const d of pageDeals) {
+      if (queuedIds.has(d.id)) {
+        skippedExistingReview++;
+        continue;
+      }
+      if (linkedIds.has(d.id)) {
+        skippedExistingSponsorship++;
+        continue;
+      }
+      eligibleDeals.push(d);
+      if (eligibleDeals.length >= cap) break;
     }
-    if (linkedIds.has(d.id)) {
-      skippedExistingSponsorship++;
-      continue;
-    }
-    eligibleDeals.push(d);
     if (eligibleDeals.length >= cap) break;
+    if (pageDeals.length < SCAN_PAGE_SIZE) {
+      scanExhausted = true;
+      break;
+    }
   }
 
   const stats: DealsBackfillStats = {
-    fetched: allDeals.length,
+    fetched: fetchedTotal,
     batch_size: cap,
+    pages_scanned: pagesScanned,
+    scan_exhausted: scanExhausted,
     queued: 0,
+    queued_without_brand: 0,
     skipped_existing_review: skippedExistingReview,
     skipped_existing_sponsorship: skippedExistingSponsorship,
-    skipped_no_brand: 0,
     errors: 0,
     correlation_id: correlationId,
     duration_ms: 0,
@@ -396,7 +480,7 @@ export async function backfillDealsBatch(
         }
         continue;
       }
-      if (!brand) stats.skipped_no_brand++;
+      if (!brand) stats.queued_without_brand++;
       stats.queued++;
       queuedDealIds.push(deal.id);
     } catch (e: unknown) {

@@ -35,7 +35,11 @@ export async function POST(req: NextRequest) {
     const stats = await backfillItemsBatch(requestedBatch);
     console.log(
       `[admin/backfill/items] correlation_id=${stats.correlation_id} ` +
-        `batch_size=${stats.batch_size} fetched=${stats.fetched} ` +
+        `inner_resolver_correlation_id=${stats.inner_resolver_correlation_id ?? "null"} ` +
+        `batch_size=${stats.batch_size} ` +
+        `pages_scanned=${stats.pages_scanned} ` +
+        `scan_exhausted=${stats.scan_exhausted} ` +
+        `fetched=${stats.fetched} ` +
         `scanned=${stats.scanned} auto_linked=${stats.auto_linked} ` +
         `queued_pending=${stats.queued_pending} ` +
         `llm_invoked=${stats.llm_invoked} ` +
