@@ -38,18 +38,33 @@ src/
 │   │   ├── strategy-admin/           ← Strategy Dev surface (SD-1/2/3):
 │   │   │   ├── draft/route.ts        ← admin submits a draft via the agent
 │   │   │   └── versions/             ← list, [id] detail, [id]/approve
+│   │   ├── knowledge-admin/          ← Order 4 KB corpus admin (KB-2/4/5)
+│   │   ├── entity-admin/             ← Order 5 BP-3 admin curation:
+│   │   │   ├── review-queue/[id]/route.ts  ← approve/reject RPC wrapper
+│   │   │   ├── brands/                     ← create/list/update/soft-delete
+│   │   │   └── properties/                 ← mirror for Property entities
+│   │   ├── brand/[id]/route.ts       ← BP-4 public Brand detail JSON
+│   │   ├── property/[id]/route.ts    ← BP-4 public Property detail JSON
+│   │   ├── admin/backfill/           ← BP-6 historical backfill endpoints:
+│   │   │   ├── items/route.ts        ← items resolver in queue-only mode
+│   │   │   └── deals/route.ts        ← deal-candidate review queue rows
 │   │   └── cron/                     ← refresh-sources + deals-maintenance
 │   ├── strategy-admin/page.tsx       ← admin Strategy.md page (3 tabs)
+│   ├── knowledge-admin/page.tsx      ← KB corpus ingest + acknowledge UI
+│   ├── entity-admin/page.tsx         ← BP-3 review-queue + brands + properties
+│   ├── brand/[id]/page.tsx           ← BP-4 server-rendered Brand detail
+│   ├── property/[id]/page.tsx        ← BP-4 server-rendered Property detail
 │   ├── login/page.tsx                ← Supabase Auth login form
 │   ├── layout.tsx
 │   ├── page.tsx                      ← thin shim that renders DeepIntelApp
 │   └── globals.css
 ├── components/
-│   ├── DeepIntelApp.tsx              ← the briefings/feed UI
+│   ├── DeepIntelApp.tsx              ← the briefings/feed UI (entity badges)
 │   ├── RevenueEngine.tsx             ← Revenue Engine tab + child panels
 │   ├── StrategyAdmin.tsx             ← admin shell with three tabs
 │   ├── StrategyAdminHistoryTab.tsx   ← version list + Reviewer approve modal
-│   └── StrategyAdminDiffTab.tsx      ← side-by-side diff
+│   ├── StrategyAdminDiffTab.tsx      ← side-by-side diff
+│   └── EntityAdmin.tsx               ← BP-3 admin shell (3 tabs)
 ├── lib/
 │   ├── supabase.ts                   ← anon + service-role clients
 │   ├── auth.ts                       ← Supabase Auth helpers (real auth, not demo)
@@ -61,6 +76,12 @@ src/
 │   ├── strategy-roles.ts             ← admin / reviewer persona config
 │   ├── comms-history-store.ts        ← CH-1 reader
 │   ├── oversight-*.ts                ← Strategy Oversight Agent + flag store
+│   ├── knowledge-base-agent.ts       ← Order 4 KB synthesis agent
+│   ├── knowledge-base-verifier.ts    ← Order 4.5 second-pass LLM verifier
+│   ├── brand-property-store.ts      ← Order 5 BP-3/4 store helpers
+│   ├── sponsorship-resolver.ts       ← Order 5 BP-2 resolver agent
+│   ├── entity-context.ts             ← Order 5 BP-5 portfolio context builder
+│   ├── bp6-backfill.ts               ← Order 5 BP-6 historical backfill
 │   └── sources/                      ← 7 source agents
 │       ├── google-news.ts
 │       ├── sec-edgar.ts
@@ -74,7 +95,7 @@ src/
 ├── types/
 │   └── index.ts                      ← shared types
 supabase/
-└── migrations/                       ← 16 migrations, run all of them in order:
+└── migrations/                       ← 22 migrations, run all of them in order:
     ├── 0001_init.sql                 ← base schema + 4 seeded personas
     ├── 0002 → 0011                   ← per-persona actions, pgvector, brief,
     │                                    sales/deal-ops, RLS, owner overrides
@@ -82,7 +103,15 @@ supabase/
     ├── 0013_oversight_flags.sql      ← SO-1
     ├── 0014_regenerated_artifacts.sql ← SO-3b
     ├── 0015_strategy_versions.sql    ← SD-1 versioned Strategy.md
-    └── 0016_approve_strategy_version.sql ← SD-3 atomic approval RPC + list RPC
+    ├── 0016_approve_strategy_version.sql ← SD-3 atomic approval RPC + list RPC
+    ├── 0017_knowledge_items.sql      ← Order 4 KB-1 corpus + match_knowledge_items
+    ├── 0018_brand_property_entities.sql ← BP-1 brands + properties + sponsorships
+    │                                       + sponsorship_activations + resolver_review_queue
+    ├── 0019_brand_property_resolver_invariants.sql ← BP-2 resolver_auto_link RPC
+    │                                                  + partial-unique invariants
+    ├── 0020_admin_approve_review_row.sql ← BP-3 atomic approval + reject RPCs
+    ├── 0021_bp6_deal_candidates.sql  ← BP-6 candidate_deal_id + per-deal unique
+    └── 0022_bp6_approve_deal_candidates.sql ← BP-6 deal-aware approve RPC + XOR CHECK
 ```
 
 ## Hard rules

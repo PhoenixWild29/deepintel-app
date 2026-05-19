@@ -1,12 +1,12 @@
-% Strategic Revenue Engine — Architecture & Flow
+% Strategic Revenue Engine: Architecture and Flow
 % Sam Shamber
-% May 9, 2026
+% May 19, 2026
 
-# Strategic Revenue Engine — Architecture & Flow
+# Strategic Revenue Engine: Architecture and Flow
 
 ASCII reference diagrams for the Revenue Engine layers as deployed. For an interactive walkthrough see *Strategic_Revenue_Engine_Demo_Walkthrough*. For business framing see *Strategic_Revenue_Engine_Whats_Live*.
 
-**As of:** May 9, 2026 — main `af74e69`. Migrations applied through 0016: `0012_comms_history.sql`, `0013_oversight_flags.sql`, `0014_regenerated_artifacts.sql`, `0015_strategy_versions.sql`, `0016_approve_strategy_version.sql`.
+**As of:** May 19, 2026. Migrations applied through 0022: `0012_comms_history.sql`, `0013_oversight_flags.sql`, `0014_regenerated_artifacts.sql`, `0015_strategy_versions.sql`, `0016_approve_strategy_version.sql`, `0017_knowledge_items.sql`, `0018_brand_property_entities.sql`, `0019_brand_property_resolver_invariants.sql`, `0020_admin_approve_review_row.sql`, `0021_bp6_deal_candidates.sql`, `0022_bp6_approve_deal_candidates.sql`.
 
 ---
 
@@ -40,16 +40,25 @@ ASCII reference diagrams for the Revenue Engine layers as deployed. For an inter
 +--------------------------------------------------------------------------------+
 |                              PERSISTENCE LAYER                                 |
 |                                                                                |
-|  comms_history       | substantive content store (CH-1)                        |
-|  oversight_flags     | flag store (SO-1)                                       |
-|  regenerated_        | archive store (SO-3b)                                   |
-|    artifacts         |                                                         |
-|  strategy_versions   | versioned/Reviewer-approved Strategy.md history (SD-1)  |
-|  audit_log           | metadata-only forensic chain                            |
+|  comms_history          | substantive content store (CH-1)                     |
+|  oversight_flags        | flag store (SO-1)                                    |
+|  regenerated_artifacts  | archive store (SO-3b)                                |
+|  strategy_versions      | versioned/Reviewer-approved Strategy.md (SD-1)       |
+|  knowledge_items        | curated reference corpus (KB-1)                      |
+|  brands                 | canonical Brand entities (BP-1)                      |
+|  properties             | canonical Property entities (BP-1)                   |
+|  sponsorships           | canonical Brand × Property relationships (BP-1)      |
+|  sponsorship_activations| marketing/advertising/promotional collateral (BP-1)  |
+|  resolver_review_queue  | pending resolver candidates awaiting admin (BP-1/6)  |
+|  audit_log              | metadata-only forensic chain                         |
 +--------------------------------------------------------------------------------+
 ```
 
-Downstream generators (Implementation + Outreach + the two Oversight passes) always read the currently-approved row from `strategy_versions` via `getStrategyMarkdown()` — the static Plan extract is the v0.1 seed but no longer the canonical source.
+Downstream generators (Implementation, Outreach, and the two Oversight passes) always read the currently-approved row from `strategy_versions` via `getStrategyMarkdown()`. The static Plan extract is the v0.1 seed but no longer the canonical source.
+
+The Knowledge Base layer adds a parallel surface on the Ask DeepIntel tab with a second-pass LLM verifier (Order 4.5) that gates user-facing answers. It does not yet feed the Revenue Engine generators; that wiring is queued as a follow-up (Outreach generator reads `knowledge_items` as an additional grounding input alongside Strategy.md, the prospect signal, Implementation.md, Comms History, and the entity portfolio).
+
+The Brand/Property entity layer (Order 5) sits underneath all of the above. The sponsorship resolver agent runs forward-only on every new ingested item; admin curates pending candidates in `/entity-admin`. Public Brand and Property detail pages at `/brand/[id]` and `/property/[id]`. The Implementation and Outreach generators now receive the prospect's existing portfolio as an `ENTITY_PORTFOLIO_CONTEXT` block — see §6 for the dataflow.
 
 ---
 
@@ -424,14 +433,232 @@ Every "verbatim" prompt is locked to a specific spec section with an explicit /*
 
 ---
 
-## 9. What's NOT in this diagram (yet)
+## 9. Knowledge Base flow (Ask DeepIntel)
 
-- **Auto-suggested Strategy.md edits from Oversight flag patterns.** The Strategy Dev Agent now exists and is wired to the admin surface (an Ops Team Member edits seven structured capability inputs and submits a draft). The natural v0.2 extension is having the system pre-populate the admin form with edits the Oversight Agent's flag history suggests — when the same capability gap fires repeatedly across drafts, propose the corresponding input change. Today the Ops Team Member writes the inputs from scratch each time.
-- **Real email send (Phase 3).** Gmail API integration. After Send, an outbound queue + delivery + bounce/reply ingestion + a feedback loop into Comms History (was the angle effective? did the prospect reply? did a meeting get set?).
-- **Investor side (v0.2).** Mirror pipeline against an investor signal stream. Reg D 506(b)/506(c) gating on the Outreach generator's task block.
-- **HubSpot CRM integration.** `crm_links` table designed; sync route designed; blocked on workspace access.
-- **Differentiated reviewer permissions inside Strategy approval.** Today (SD-3) a Reviewer is anyone in `STRATEGY_REVIEWER_PERSONAS` (Steve and Dave). v0.2 may add separation-of-duties on Strategy approval (e.g., draft author can't approve their own draft) once a senior-reviewer role is introduced.
+```
+USER TYPES A QUESTION
+         |
+         v
++---------------------+      mode toggle
+| /api/search?mode=   |----> "feed"           (existing items path)
+|   feed | knowledge_ |----> "knowledge_base" (corpus path, below)
+|   base              |
++---------+-----------+
+          |
+          v (mode = knowledge_base)
++---------------------+
+| Embed query         |   embeddings.embed(query)
++---------+-----------+
+          |
+          v
++---------------------+
+| match_knowledge_    |   pgvector RPC over knowledge_items
+| items() RPC         |   WHERE verification_status IN
+|                     |   ('reviewed','canonical')
++---------+-----------+
+          |
+          v
++---------------------+
+| Ask Curator         |   re-rank for SportsBiz relevance,
+| (existing agent)    |   annotate "why matched", emit theme
++---------+-----------+
+          |
+          v (curator.status == "ok" AND keptForSynthesis.length > 0)
++---------------------+
+| Knowledge Base      |   knowledge-base-agent.ts
+| synthesis agent     |   Locked verbatim system prompt
+| (LLM call)          |   Cited paragraph answer with
+|                     |   [corpus_id:<id>] tags
++---------+-----------+
+          |
+          v
++---------------------+
+| Citation validation |   Every [corpus_id:<id>] must
+| (validate())        |   resolve to a row in kept set.
+|                     |   Sentence-by-sentence claim check.
++---------+-----------+
+          |
+          v
++---------------------+
+| Audit log + return  |   agent_id="knowledge_base",
+|                     |   tool="synthesize_answer".
+|                     |   Query hash, not raw query.
++---------------------+
+
+Fail-soft paths:
+  - Embedding call fails -> keyword fallback over knowledge_items only
+    (preserves verification gate, does NOT run synthesis)
+  - Curator returns zero kept items -> synthesis skipped,
+    UI renders "no results" state
+  - Synthesis validation fails -> answer null,
+    UI renders "knowledge base does not have this information"
+    fallback line
+```
+
+The three ingestion paths into `knowledge_items` run independently of the query flow:
+
+- **Path A (mirror):** `src/lib/knowledge-pr-newswire-mirror.ts` writes a corpus row for every PR Newswire press-release item, classified as `press_release`, `verification_status: unverified`.
+- **Path B (admin ingest):** `POST /api/knowledge-admin/ingest` accepts markdown directly from an admin; rows land as `reviewed`.
+- **Path C (promotion):** `POST /api/knowledge-admin/promote` promotes an `items` row to corpus with a `source_item_id` backlink.
+
+Only `POST /api/knowledge-admin/acknowledge` can promote a `reviewed` row to `canonical`. Auto-promotion at insert is blocked in `src/lib/knowledge-items-store.ts`.
 
 ---
 
-*Generated May 13, 2026 — main `81184fe`. ASCII-only; if a visual diagram is needed for a deck, this doc is the source of truth for what to render.*
+## 10. Brand and Property entity layer (Order 5)
+
+```
+                          NEW ITEM INGESTED
+                                 |
+                                 v
+                  +-----------------------------+
+                  | reasoner.ts                 |
+                  | (existing score-and-store)  |
+                  +---------------+-------------+
+                                  |
+                                  v (sponsorship-relevant categories only)
+                  +-----------------------------+
+                  | sponsorship-resolver.ts     |  Order 5 / BP-2
+                  | - heuristic word-boundary   |  forward mode: allowAutoLink=true
+                  |   match vs brands/props     |
+                  | - LLM fallback (locked      |
+                  |   §2.5 verbatim prompt)     |
+                  +---------+----+--------------+
+                            |    |
+                  high-conf |    | low-conf / ambiguous
+                            v    v
+                +-----------------+   +-----------------------+
+                | resolver_auto_  |   | resolver_review_queue |
+                | link RPC        |   | (pending row)         |
+                | (BP-2 0019)     |   |                       |
+                +--------+--------+   +-----------+-----------+
+                         |                        |
+                         | append source_item_id  | admin curates
+                         v                        v
+                +------------------+      +----------------------+
+                | sponsorships     |<-----| /entity-admin        |
+                | (canonical)      |      | admin_approve_       |
+                +------------------+      | review_row RPC       |
+                                          | (BP-3 0020 / BP-6 0022)|
+                                          +----------------------+
+```
+
+```
+                BP-6 HISTORICAL BACKFILL (admin-triggered)
+
+      POST /api/admin/backfill/items                POST /api/admin/backfill/deals
+              (Bearer CRON_SECRET)                          (Bearer CRON_SECRET)
+                       |                                            |
+                       v                                            v
+              +--------------------+                  +---------------------------+
+              | backfillItemsBatch |                  | backfillDealsBatch        |
+              | paginated scan     |                  | paginated scan            |
+              | (200 × 25 = 5000   |                  | (200 × 25 = 5000          |
+              |  rows examined)    |                  |  rows examined)           |
+              +--------+-----------+                  +-------------+-------------+
+                       |                                            |
+                       v                                            v
+              resolveSponsorshipEntities(..., {allowAutoLink:false})
+                       |                                            |
+                       | queue-only mode                            |
+                       v                                            v
+              +------------------------------+      +-----------------------------+
+              | resolver_review_queue        |      | resolver_review_queue       |
+              | source_item_id=<item>        |      | candidate_deal_id=<deal>    |
+              | review_status='pending'      |      | review_status='pending'     |
+              +------------------------------+      +-----------------------------+
+                                  \                            /
+                                   \                          /
+                                    v                        v
+                              +---------------------------------+
+                              | /entity-admin Review Queue tab  |
+                              | admin_approve_review_row RPC    |
+                              | dispatches on:                  |
+                              |   source_item_id present  -> append source_item_ids
+                              |   candidate_deal_id present -> set sponsorships.deal_id
+                              | XOR enforced at DB + in RPC.    |
+                              +---------------------------------+
+```
+
+```
+                BP-4 BRAND / PROPERTY DETAIL VIEWS
+
+   GET /brand/[id]                                  GET /property/[id]
+   getBrandDetail(id)                               getPropertyDetail(id)
+        |                                                  |
+        v                                                  v
+  +---------------------------+                  +---------------------------+
+  | Brand row + aliases       |                  | Property row + aliases    |
+  | Sponsorships panel        |                  | Sponsors panel            |
+  | (live sponsorships only)  |                  | (live sponsorships only)  |
+  | Activation assets stub    |                  | Activation assets stub    |
+  | Recent signals (chunked,  |                  | Recent signals (chunked,  |
+  |  capped, soft-delete-     |                  |  capped, soft-delete-     |
+  |  filtered)                |                  |  filtered)                |
+  +---------------------------+                  +---------------------------+
+
+                          GET /api/feed
+                              |
+                              v
+                       +-----------------+
+                       | getEntityBadges-|   sponsorships WHERE source_item_ids && [items]
+                       | Bulk()          |   GIN-indexed overlap
+                       +--------+--------+
+                                |
+                                v
+                Team Feed item cards render brand pills (accent-blue)
+                + property pills (emerald), deduped by type + entity_id
+                + designation. Clicking opens the detail page.
+```
+
+```
+                BP-5 ENTITY-AWARE REVENUE ENGINE INPUTS
+
+         POST /api/revenue-engine/implementation (and /outreach)
+                                |
+                                v
+              Promise.all([
+                getStrategyMarkdown(),
+                getEntityContextForItem(itemId),   // BP-5
+                getCommsHistoryForProspect(itemId) // outreach only
+              ])
+                                |
+                                v
+                      +---------------------+
+                      | renderEntityContext |
+                      | Block(ctx)          |
+                      | - budgeted tryPush  |
+                      | - tracks rendered_  |
+                      |   sponsorship_ids   |
+                      | - hard-clipped at   |
+                      |   ENTITY_CONTEXT_   |
+                      |   BLOCK_CAP=4000    |
+                      +---------+-----------+
+                                |
+                                v
+                Generator system stack (conditional rule appended
+                only when ENTITY_PORTFOLIO_CONTEXT is present):
+                  1. cached SYSTEM_PROMPT (cache-read)
+                  2. §3 verbatim (locked, untouched)
+                  3. TASK_SCOPING_BLOCK (output format + voice)
+                  4. ENTITY_PORTFOLIO_RULE (BP-5, conditional)
+                  5. COMMS_HISTORY_RULE (CH-3, conditional)
+```
+
+---
+
+## 11. What's NOT in this diagram (yet)
+
+- **Oversight Agent enumerates `ENTITY_PORTFOLIO_CONTEXT` as a grounding source (Order 5b).** Lockstep update to Spec_Order_2 §3 verbatim + agent constant. Bounded gap: the BP-5 generator rules direct the model to use portfolio facts to shape angle rather than enumerate them in the body.
+- **Knowledge Base feeds the Outreach generator.** Today the corpus powers the Ask DeepIntel synthesis + verifier surface only. Next natural wiring: Outreach generator reads `knowledge_items` as an additional grounding input alongside Strategy.md, the prospect signal, Implementation.md, Comms History, and the entity portfolio.
+- **Auto-suggested Strategy.md edits from Oversight flag patterns.** Pre-populate the Strategy Admin form with proposed edits when the Oversight Agent's flag history shows a repeated capability gap.
+- **People and Relationship Intelligence (Order 6).** Specced. Walks Brand → Property → Person graphs. Was waiting on Order 5; now next on deck.
+- **Activation assets curation UI.** The `sponsorship_activations` table from BP-1 is reserved on the Brand/Property detail pages; an admin curation surface ships in a follow-up.
+- **Real email send (Phase 3).** Gmail API integration plus outbound queue plus delivery plus bounce/reply ingestion plus a feedback loop into Comms History.
+- **Investor side.** Mirror pipeline against an investor signal stream. Reg D 506(b) and 506(c) gating on the Outreach generator's task block.
+- **HubSpot CRM integration.** `crm_links` table designed; sync route designed; blocked on workspace access.
+- **Differentiated reviewer permissions inside Strategy approval.** Today a Reviewer is anyone in `STRATEGY_REVIEWER_PERSONAS` (Steve and Dave).
+
+---
+
+*ASCII-only. If a visual diagram is needed for a deck, this doc is the source of truth for what to render.*

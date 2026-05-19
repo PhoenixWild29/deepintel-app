@@ -1,22 +1,24 @@
 # Strategic Revenue Engine: Build Roadmap
 
 **Author:** Sam Shamber
-**Date:** May 13, 2026
+**Date:** May 19, 2026
 **Purpose:** Single index of the build queue from current state forward. Sequenced by leverage, not by alphabet. Each order has a one-paragraph scope and a clear dependency chain.
 
 ---
 
 ## Current state
 
-What is live in production today, as of May 13, 2026, verified against the codebase:
+What is live in production today, as of May 19, 2026, verified against the codebase (latest migration applied: `0022`):
 
 - **Revenue Engine v0.1.** Prospect picker, Implementation.md generator, Outreach.mds generator, approval gate with locked Send.
 - **Order 1: Comms History Layer.** Approved Outreach persists; the "Previous outreach to this prospect" panel renders; the generator reads prior touches with the silence-as-data rule.
 - **Order 2: Strategy Oversight Agent.** Two-pass review (post-Implementation, post-Outreach), severity flags (High blocks send, Medium and Low are advisory), Reviewer flag panel with Acknowledge, Escalate, and Regenerate actions.
 - **Order 3: Strategy Dev Agent.** Built and wired at `/strategy-admin`. Drafts new Strategy.md versions; approval workflow; `strategy_versions` table with history and diff. Now discoverable from the main app shell for admin and reviewer roles.
 - **Order 4: Knowledge Base Layer.** `knowledge_items` corpus (migration 0017), three ingestion paths (PR Newswire mirror, admin ingest at `/knowledge-admin`, item-to-corpus promotion), verification status gating, synthesis agent with locked system prompt, citation validation, and the Ask DeepIntel mode toggle. Audit logging parallel to the existing Curator audit.
-- **Ask DeepIntel.** Semantic search over `items` via pgvector and OpenAI embeddings, with the Ask Curator re-ranking, annotating with "why matched" lines, scoring SportsBiz relevance, and returning a theme line. Knowledge Base mode adds the synthesis pass that returns cited paragraph answers with `[corpus_id:<id>]` tags.
-- **My Briefing, Team Feed, Deal Ops.** Operational tabs powered by the items table, seven source agents (Google News, SEC EDGAR, Federal Register, Reddit, HackerNews, PR Newswire, Crunchbase sports-tech), the owner-recommender, and the deal-maintenance cron.
+- **Order 4.5: Knowledge Base LLM Verification Agent.** Second-pass LLM verifier runs on every successful synthesis, fails closed on infrastructure errors, gates the user-facing answer.
+- **Order 5: Brand and Property Entity Layer (live as of May 19, 2026).** Brand, Property, and Sponsorship as first-class canonical entities (migrations 0018–0022). Resolver agent runs forward-only on every new ingested item; Entity Admin curation surface at `/entity-admin`; public Brand and Property detail pages at `/brand/[id]` and `/property/[id]`; entity badges on every Team Feed item card; entity-aware Implementation and Outreach generators receive the prospect's existing portfolio as a structured prompt input; historical items + deals backfill via admin endpoints.
+- **Ask DeepIntel.** Semantic search over `items` via pgvector and OpenAI embeddings, with the Ask Curator re-ranking, annotating with "why matched" lines, scoring SportsBiz relevance, and returning a theme line. Knowledge Base mode adds the synthesis pass + verifier pass, returning cited paragraph answers with `[corpus_id:<id>]` tags.
+- **My Briefing, Team Feed, Deal Ops.** Operational tabs powered by the items table, seven source agents (Google News, SEC EDGAR, Federal Register, Reddit, HackerNews, PR Newswire, Crunchbase sports-tech), the owner-recommender, and the deal-maintenance cron. Team Feed item cards now render Brand and Property badges sourced from the BP-4 entity-badge bulk helper.
 
 ---
 
@@ -42,9 +44,18 @@ The verifier's clause-level rule covers the splitter residuals semantically: abb
 
 Cost: one additional Claude call per Knowledge Base query in synthesis mode. Cache-read pricing after first call. The `verifier_status` field on the audit_log row makes the verifier's outcome (`ok` / `uncited_claim` / `timeout` / `parse_error` / `error` / `not_run`) visible to forensic analysis.
 
-### Order 5: Brand and Property Entity Layer (next)
+### Order 5: Brand and Property Entity Layer (live, shipped May 14–19, 2026 in PRs #68–#73)
 
-Status: spec written (`Spec_Order_5_Brand_Property_Entity_Layer.md`); build queued. Promotes sponsorship from a stream of items to a structured relational domain model. Brand, Property, and Sponsorship as first-class entities. Designation language as both a controlled enum and verbatim marketing text. Sponsorship category, rights fees with source citation, term dates, status, AOR, activation assets. Entity-resolution agent with locked system prompt and review queue. Brand detail and Property detail UI pages. Revenue Engine generators gain entity-aware inputs. This is the structural piece that turns the app from a feed reader into a domain-aware intelligence system.
+**Status: Live in production.** Spec: `Spec_Order_5_Brand_Property_Entity_Layer.md`. Promoted sponsorship from a stream of items to a structured relational domain model. Six sub-PRs:
+
+- **BP-1 — schema + types (PR #68, migration 0018).** Five new tables: `brands`, `properties`, `sponsorships`, `sponsorship_activations`, `resolver_review_queue`. Locked enums for vertical, property kind, sport category, sponsorship designation, sponsorship category, sponsorship status, activation asset kind. Soft-delete via `is_deleted`. Append-only audit triggers. Partial unique "at most one active per Brand × Property × designation" index. Alias normalization with title-case preference.
+- **BP-2 — sponsorship entity resolver agent (PR #69, migration 0019).** Server-side agent that runs after every reasoner ingest pass. Heuristic word-boundary matching against `brands` and `properties`; LLM fallback over top candidates when heuristic is ambiguous; atomic `resolver_auto_link` RPC for high-confidence matches; pending review-queue rows otherwise. Locked §2.5 verbatim system prompt. Three-block prompt stack (cached SYSTEM_PROMPT + §2.5 + additive task-scoping).
+- **BP-3 — Entity Admin curation UI (PR #70, migration 0020).** Three-tab admin surface at `/entity-admin`: Review Queue, Brands, Properties. Approve / Reject buttons per queue row; inline brand/property override dropdowns; optimistic UI. Backed by the atomic `admin_approve_review_row` RPC that locks the pending row, validates soft-delete state, finds-or-creates the sponsorship, performs cross-sponsorship attribution checks, writes the audit row, and flips the review status to approved — all in one transaction. Mirrored `admin_reject_review_row` for transactional rejects.
+- **BP-4 — public Brand/Property detail views + Team Feed entity badges (PR #71).** Server-rendered `/brand/[id]` and `/property/[id]` pages. Each carries header + Sponsorships panel + Activation assets stub + Recent signals panel. Soft-deleted entities 404. Team Feed item cards render entity badges (brand pills accent-blue, property pills emerald) sourced from `getEntityBadgesBulk()`, deduped by type + entity_id + designation.
+- **BP-5 — entity-aware Revenue Engine inputs (PR #72).** Implementation and Outreach generators now receive a structured `ENTITY_PORTFOLIO_CONTEXT` block carrying the prospect's existing Brand + Property portfolios. A conditional `_ENTITY_PORTFOLIO_RULE` is appended to the system stack ONLY when context exists. Rules direct the generator to surface DB-grounded overlaps (same `property_kind` AND `sport_category`) under "Risk flags" (Implementation) or "Needs verification" (Outreach) rather than ignoring them or refusing the pitch. Full provenance (brand_ids, property_ids, rendered_sponsorship_ids, portfolio_cap_engaged) on every audit row. §3 verbatim contracts (`OUTREACH_VERBATIM_SYSTEM_PROMPT`, Oversight §3) remain untouched.
+- **BP-6 — historical items + deals backfill (PR #73, migrations 0021 + 0022).** Two admin endpoints — `POST /api/admin/backfill/items` and `POST /api/admin/backfill/deals` — run bounded per-batch backfills over historical items and existing deals. Items backfill calls the BP-2 resolver in queue-only mode (`allowAutoLink: false`); historical decisions never auto-link and always wait for admin approval. Deals backfill is heuristic-only: brand candidate is deterministic via `deal.account_id → brands.account_id`; property candidate is word-boundary against `deal.deal_name`. Paginated scan (200 rows × 25 pages = 5000 candidates examined per invocation) with `scan_exhausted` flag so admin loops know when the backlog is truly drained. Migration 0022 extends the approval RPC for deal-candidate rows with XOR `source_item_id`/`candidate_deal_id` invariants and a cross-link conflict check.
+
+Known follow-up: **Order 5b — Oversight Agent sees `ENTITY_PORTFOLIO_CONTEXT`.** Lockstep update to Spec_Order_2 §3 verbatim text + agent constant in one commit so the Strategy Oversight Agent enumerates the entity portfolio as a grounding source. Not blocking on Order 6.
 
 ### Order 6: People and Relationship Intelligence Layer
 
@@ -79,9 +90,11 @@ Adds the trade-publication and platform sources Steve, Dave, and Ryan named. Ini
     +---> [Live] Order 4.5: KB LLM Verification Agent (shipped in PR #67)
     |
     v
-[Next] Order 5: Brand and Property Entity Layer
+[Live] Order 5: Brand and Property Entity Layer (shipped May 14–19, PRs #68–#73)
     |
-    +---> Order 6: People and Relationship Intelligence
+    +---> [Next, queued] Order 5b: Oversight Agent sees ENTITY_PORTFOLIO_CONTEXT
+    |
+    +---> [Next, queued] Order 6: People and Relationship Intelligence
     |
     +---> Order 7: Outreach Voice Layer
     |
@@ -92,7 +105,7 @@ Adds the trade-publication and platform sources Steve, Dave, and Ryan named. Ini
     +---> Order 10: Source Coverage Extensions
 ```
 
-Orders 6 through 10 are siblings depending on Order 5; once 5 is live they can be sequenced in any order or run in parallel by separate developers. The recommended order matches the leverage ranking: 6 (warm paths into prospects), 7 (voice quality on outreach), 8 (distribution outside the app), 9 (HubSpot loop closed), 10 (broader source coverage).
+Orders 6 through 10 are siblings depending on Order 5; now that 5 is live they can be sequenced in any order or run in parallel by separate developers. The recommended order matches the leverage ranking: 5b (close the Oversight Agent's view of entity context — small lockstep change), 6 (warm paths into prospects), 7 (voice quality on outreach), 8 (distribution outside the app), 9 (HubSpot loop closed), 10 (broader source coverage).
 
 ---
 
