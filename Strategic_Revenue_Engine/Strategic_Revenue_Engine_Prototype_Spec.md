@@ -1,7 +1,9 @@
-# Strategic Revenue Engine: Prototype Spec
+# Strategic Revenue Engine: Prototype Spec (HISTORICAL — May 6, 2026)
+
+> **HISTORICAL DOCUMENT.** This is the pre-implementation prototype spec from the May 6, 2026 meeting with Steve Feuerstein and Jason Sroka. The §3 verbatim system prompt for the Outreach generator is the only locked content that survived into production; everything else has been superseded by the Order 1–5 specs and the actual deployed code. For the current production state, read **Strategic_Revenue_Engine_Whats_Live.md**. For the canonical architecture, read **Strategic_Revenue_Engine_Architecture_Flow.md**. Retained for historical context.
 
 **Author:** Sam Shamber
-**Date:** May 6, 2026
+**Date:** May 6, 2026 (preserved as-of-meeting)
 **Purpose:** Describe what to build for the Strategic Revenue Engine prototype, from the May 6 meeting with Steve Feuerstein and Jason Sroka.
 
 This is a product spec. It describes **what** the prototype is. It does not describe **how** to build it. Engineering decisions (branching, commits, deployment, dependencies, file organization, testing) are the engineer's call.

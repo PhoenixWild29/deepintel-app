@@ -1,13 +1,14 @@
-% Strategic Revenue Engine — Demo Walkthrough
+% Strategic Revenue Engine: Demo Walkthrough
 % Sam Shamber
-% May 9, 2026
+% May 19, 2026
 
-# Strategic Revenue Engine — Demo Walkthrough
+# Strategic Revenue Engine: Demo Walkthrough
 
-A scripted run-through of the live Revenue Engine. Designed for a 12–18 minute screenshare. Every action below is real — no fixtures, no fake data, no rehearsed-only paths.
+A scripted run-through of the live Revenue Engine plus the Knowledge Base on Ask DeepIntel plus the Brand and Property entity layer. Designed for a 20 to 25 minute screenshare. Every action below is real. No fixtures, no fake data, no rehearsed-only paths.
 
-**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app) → *Revenue Engine* tab. Admin surface: *Strategy admin →* link in the Revenue Engine header (admin / reviewer roles only).
-**As of:** May 9, 2026 — main `af74e69`. All three Orders live.
+**Live URL:** [https://deepintel-app.vercel.app](https://deepintel-app.vercel.app). *Revenue Engine* tab for the main walkthrough; *Ask DeepIntel* tab for the Knowledge Base demo; *Team Feed* for entity badges; `/brand/[id]` and `/property/[id]` for entity detail pages. Admin surfaces: *Strategy admin* (admin and reviewer roles), *Knowledge admin* (admin role only), and *Entity admin* (admin role only), all reachable from the main app shell.
+
+**As of:** May 19, 2026. The Revenue Engine, the Knowledge Base layer, and the Brand/Property entity layer (Order 5) are live in production.
 
 ---
 
@@ -188,26 +189,128 @@ Optionally, demonstrate the revert: open the now-archived v0.1, the modal's titl
 
 ---
 
-## Step 9 — Close
+## Step 9: Ask DeepIntel and the Knowledge Base
 
-**Closing talking point:** *"Three months in, the Revenue Engine is the full five-layer system the May 6 architecture diagram describes. Every approved touch teaches the next generation. Every claim is graded by a separate review pass. Every drift is surfaced for a human. Every regenerate preserves what came before. And the source-of-truth document — Strategy.md — evolves through a versioned, Reviewer-approved workflow rather than living as a frozen extract. The architecture is end-to-end wired. Future work is v0.2 extensions: real email send, response tracking, investor-side replication, HubSpot. The mechanism is in place; we're now in calibration."*
+Switch to the **ASK DEEPINTEL** tab in the top nav.
+
+**Talking point:** *"This tab used to be a search-only surface over the news and signal feed. As of this week, it also functions as the Sports Biz Knowledge Base that Michael R asked for in the survey. The same Ask Curator runs in both modes; the difference is the data behind it and the synthesis pass on top."*
+
+### 9a. The mode toggle
+
+Point at the two buttons in the Ask DeepIntel header: **Search the feed** and **Ask the Knowledge Base**. Make sure Knowledge Base mode is selected.
+
+**Talking point:** *"In feed-search mode, the existing experience is unchanged. The curator re-ranks the items, annotates each with a 'why this matched' line, and returns a theme. No paragraph synthesis. Knowledge Base mode swaps the data source to the curated corpus and adds a synthesis step that writes a cited paragraph answer."*
+
+### 9b. Ask a definitional question
+
+Type something like: *What is an upfront in sports advertising?* Hit search.
+
+Two things should happen:
+
+1. The Curator runs over the `knowledge_items` corpus and returns the kept set (terminology entries, maybe a press release that defines the term in context).
+2. The synthesis agent produces a paragraph answer with one or more `[corpus_id:<id>]` citation pills inline.
+
+**Talking point:** *"Every factual claim carries a citation that resolves to a specific corpus row. Click any citation pill and a side drawer opens with the full corpus item, so anyone reading the answer can verify what the system grounded against. If the corpus does not contain the answer, the agent returns the fail-soft line 'The knowledge base does not have this information' plus a one-sentence pointer to the kind of source that would. The architecture forbids freeform synthesis without citations."*
+
+### 9c. Ask a deal-history question
+
+Type something like: *Who currently sponsors the PGA TOUR FedExCup?* (or any other property that has corpus entries).
+
+**Talking point:** *"This is the question Dave's survey called out as the foundational sponsorship intelligence gap, the kind that public sources answer incompletely or incorrectly. The Knowledge Base answers it from curated rows with citation provenance. With Order 5 now live, we also have Brand and Property as first-class entities — so the same question is increasingly answerable directly from the relational layer too. Stay tuned for the next-wave wiring that lets the Outreach generator read both surfaces."*
+
+### 9d. The verifier pass (Order 4.5)
+
+**Talking point:** *"Behind the scenes there's a second LLM call after the synthesis answer. It re-reads the answer plus the cited corpus rows and emits a structured verdict — `ok` or `uncited_claim`. If the verifier sees an uncited claim or fails entirely on infrastructure, the answer is held back and the user sees the fallback line. This is the second wall against fabrication on the Knowledge Base surface, parallel to the Strategy Oversight Agent on the Revenue Engine surface."*
+
+### 9e. The Knowledge Admin surface
+
+Optionally, switch to **Knowledge admin** from the main app shell (admin role only). Show the recent corpus list with verification badges.
+
+**Talking point:** *"This is where corpus rows are reviewed and acknowledged as canonical. PR Newswire press-release rows ingest as `unverified` and stay hidden from production queries until an admin promotes them to `reviewed` or `canonical`. The corpus is protected from auto-poisoning at the ingestion boundary, not after the fact."*
 
 ---
 
-## Cheat sheet — the layers in one page
+## Step 10 — Team Feed entity badges (Order 5 / BP-4)
+
+Switch to the **Team Feed** tab. Find any card with one or more colored pills under the headline.
+
+**Talking point:** *"Each card now carries entity badges. Blue pills are Brands, emerald pills are Properties. They only appear when the sponsorship resolver has actually linked the item to a real, non-soft-deleted Brand × Property pair — never inferred from headline text alone. Click any pill."*
+
+Click a blue pill (Brand badge). The Brand detail page loads at `/brand/[id]`.
+
+---
+
+## Step 11 — Brand detail page (BP-4)
+
+You should now be at `/brand/<uuid>`. Walk through the panels:
+
+**Talking point:** *"Header shows canonical_name, aliases, vertical, country, and AOR if known. The Sponsorships panel underneath is the full live portfolio for this Brand — every non-deleted sponsorship row, with the linked Property's name, designation (Title Sponsor, Presenting Sponsor, Official Beer of, Powered By, etc.), dates, status, and rights fees when those fees are sourced. Activation assets is a placeholder for the next sub-PR — the table is reserved for the marketing, advertising, and promotional collateral grid Steve asked about. Recent signals lists the source items that contributed to the sponsorships above."*
+
+Optionally click into a Sponsorship row to demonstrate that it links to the Property detail page at `/property/<uuid>`. Mirror the same walkthrough from the Property side: every Brand that sponsors this Property, every recent signal that named it.
+
+**Talking point:** *"This is the structural answer to Dave's survey complaint that public sources answer 'which sponsors does this brand have' and 'which brands does this property have' incompletely or incorrectly. We answer it relationally."*
+
+---
+
+## Step 12 — Entity-aware Revenue Engine (BP-5)
+
+Go back to **Revenue Engine** and pick a prospect whose linked Brand has at least one sponsorship in the system. Regenerate the Implementation brief.
+
+**Talking point:** *"The brief now reasons about the Brand's existing portfolio. The generator sees a structured `ENTITY_PORTFOLIO_CONTEXT` block listing every sponsorship the brand currently holds, with property kind and sport category. When the suggested outreach angle overlaps with something the brand already has — same property kind and same sport category — the generator surfaces it explicitly in the Risk flags section instead of silently pitching a competing property. The Outreach generator does the same under Needs verification. The rule says 'flag the overlap; don't refuse the pitch' — a complementary angle in the same portfolio is often the right move, and the human decides."*
+
+Point at any Risk flags / Needs verification section that calls out a portfolio overlap.
+
+---
+
+## Step 13 — Entity Admin curation surface (BP-3)
+
+Switch to **Entity admin** from the main app shell (admin role only). The page has three tabs: Review Queue, Brands, Properties.
+
+**Talking point:** *"This is where the sponsorship resolver's pending candidates land. Every time a new ingested item references what the resolver thinks is a known Brand × Property pair but isn't confident enough to auto-link, it lands here as a pending row with the candidate IDs and confidence scores. Admin approves, the system promotes the candidate to a canonical Sponsorship row via an atomic Postgres RPC that handles cross-sponsorship attribution and deal-link conflict checks all inside one transaction. Reject sends the row to the rejected pile with an audit trail; nothing canonical changes. The Brands and Properties tabs let admin create new entities directly or edit/soft-delete existing ones — same audit posture."*
+
+Optionally click into a pending row and demonstrate the approval flow with the brand/property override dropdowns.
+
+---
+
+## Step 14 — Historical backfill operations (BP-6)
+
+This step is operator-facing; show only if the audience cares about runbooks.
+
+**Talking point:** *"Order 5 ships with two admin endpoints that backfill the entity layer over the existing items and deals corpus. `POST /api/admin/backfill/items` runs the BP-2 resolver in queue-only mode — even high-confidence matches land as pending rows that wait for admin approval. `POST /api/admin/backfill/deals` walks the existing `deals` table and writes one queue row per deal, with the brand candidate derived deterministically from `deal.account_id → brands.account_id` and the property candidate from a word-boundary heuristic against the deal name. Both endpoints are bounded — they walk up to 5000 candidate rows per call, with a `scan_exhausted` flag so admin loops know when the backlog is truly drained. Bearer CRON_SECRET auth, mirror of `/api/admin/resolve-accounts`. No canonical writes from the backfill — every decision passes through Entity Admin."*
+
+---
+
+## Step 15: Close
+
+**Closing talking point:** *"The Revenue Engine is the full six-layer learning system the May 6 architecture diagram describes, plus a shared Knowledge Base substrate on the Ask DeepIntel surface, plus a relational Brand and Property entity layer underneath. Every approved outreach touch teaches the next generation. Every claim is graded by a separate review pass. Every drift is surfaced for a human. Every regenerate preserves what came before. The source-of-truth Strategy.md evolves through a versioned, Reviewer-approved workflow. The chatbot mode on Ask DeepIntel returns cited and verified paragraph answers from a curated corpus. And Brand and Property are first-class queryable entities with their own portfolio pages, with entity badges on every Team Feed card that links back into them, and with the Revenue Engine generators reasoning about each prospect's existing portfolio before they write a pitch. The architecture is end-to-end wired. Next on deck is People and Relationship Intelligence (Order 6) — warm paths into prospects walking the Brand-to-Property-to-Person graph — which was waiting on Order 5 and can now sequence."*
+
+---
+
+## Cheat sheet: the layers in one page
 
 | Layer | What it does | When it runs | Surface in the app |
 |---|---|---|---|
-| Capability-grounded generator | Produces Implementation + Outreach drafts grounded in Strategy.md | Every prospect pick | Implementation + Outreach panes |
-| Comms History | Records every approved draft + feeds it back into future generations | At Send + at every Outreach generation | "Previous outreach" panel |
-| Strategy Oversight Agent | Separate-LLM review of every generation | Every Implementation + Outreach success | "Oversight flags" panel |
+| Capability-grounded generator | Produces Implementation and Outreach drafts grounded in Strategy.md | Every prospect pick | Implementation and Outreach panes |
+| Comms History | Records every approved draft and feeds it back into future generations | At Send and at every Outreach generation | "Previous outreach" panel |
+| Strategy Oversight Agent | Separate-LLM review of every generation | Every Implementation and Outreach success | "Oversight flags" panel |
 | Resolution actions | Reviewer acts on flags | When a flag is open | Acknowledge / Escalate / Regenerate buttons |
-| High-flag block | Locks Send until High flags are resolved | When a High flag exists | Send button copy + server gate |
-| Regenerate archive | Preserves the discarded artifact + lineage | On every Regenerate click | `regenerated_artifacts` table (forensic only) |
+| High-flag block | Locks Send until High flags are resolved | When a High flag exists | Send button copy and server gate |
+| Regenerate archive | Preserves the discarded artifact and lineage | On every Regenerate click | `regenerated_artifacts` table (forensic only) |
 | Strategy Dev Agent | Synthesizes the seven capability inputs into a Strategy.md draft | On every "Submit for Reviewer approval" click | `/strategy-admin` Edit inputs tab |
-| Reviewer approval primitive | Atomic archive-prior + approve-target Postgres function | On every "Approve as canonical" click | `/strategy-admin` Version history modal |
-| Version history + diff view | Audit trail + side-by-side diff of every Strategy.md version | Always | `/strategy-admin` Version history + Diff view tabs |
+| Reviewer approval primitive | Atomic archive-prior plus approve-target Postgres function | On every "Approve as canonical" click | `/strategy-admin` Version history modal |
+| Version history and diff view | Audit trail and side-by-side diff of every Strategy.md version | Always | `/strategy-admin` Version history and Diff view tabs |
+| Knowledge Base corpus | Curated `knowledge_items` table with verification status gating | Always (admin ingest, PR mirror, item promotion) | `/knowledge-admin` page |
+| Ask DeepIntel mode toggle | Switches Ask DeepIntel between feed search and Knowledge Base | User toggle in tab header | Mode buttons on the Ask DeepIntel tab |
+| Knowledge Base synthesis | Cited paragraph answer over the curated corpus | Every Knowledge Base query with kept items | Answer block plus Citations plus Sources-used |
+| Citation validation | Every `[corpus_id:<id>]` must resolve to a curator kept-set row | Every synthesis output before render | Fallback "no information" line if validation fails |
+| Knowledge Base LLM verifier (Order 4.5) | Second-pass LLM re-reads answer + cited rows and emits a structured verdict | Every successful synthesis | Held back to fallback line on `uncited_claim` or infrastructure error |
+| Sponsorship resolver (Order 5 / BP-2) | Forward-only entity resolver runs after every new ingested item | Every cron ingest | Pending rows in `/entity-admin` Review Queue |
+| Entity Admin curation (BP-3) | Approve/reject pending resolver rows; create/edit/soft-delete Brand and Property entities | Admin action | `/entity-admin` page (3 tabs) |
+| Brand and Property detail pages (BP-4) | Server-rendered portfolio views for any canonical entity | On request | `/brand/[id]` and `/property/[id]` |
+| Team Feed entity badges (BP-4) | Brand and Property pills under every item card that has a resolved sponsorship | Always | Team Feed item cards |
+| Entity-aware Revenue Engine inputs (BP-5) | Implementation/Outreach generators receive prospect's existing portfolio as a structured prompt input; conditional rule appended to system stack | Every prospect generation | Risk flags / Needs verification surface portfolio overlaps |
+| Historical backfill endpoints (BP-6) | Admin-triggered bounded batches over historical items and existing deals; queue-only mode (no auto-link) | Admin invokes via curl | `/api/admin/backfill/items` and `/api/admin/backfill/deals` |
 
 ---
 
-*Generated May 9, 2026 — main `af74e69`. For internal use; do not share outside the principal team without redacting any prospect names.*
+*For internal use. Do not share outside the principal team without redacting any prospect names.*

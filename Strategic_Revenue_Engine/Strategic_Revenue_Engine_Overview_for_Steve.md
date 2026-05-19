@@ -1,6 +1,8 @@
-# Strategic Revenue Engine: Overview for Steve
+# Strategic Revenue Engine: Overview for Steve (HISTORICAL — May 6, 2026)
 
-**Author:** Sam Shamber · **Date:** May 6, 2026
+> **HISTORICAL DOCUMENT.** This is the pre-implementation overview from the May 6, 2026 strategy meeting. It predates Orders 1 through 5, all of which have since shipped. For the current production state, read **Strategic_Revenue_Engine_Whats_Live.md** and **Strategic_Revenue_Engine_Overview_for_Steve_v2.md**. Retained for historical context: this is the framing that scoped the build.
+
+**Author:** Sam Shamber · **Date:** May 6, 2026 (preserved as-of-meeting)
 **Companion docs:** Strategic_Revenue_Engine_Plan.pdf (full plan, 18 pages) · Strategic_Revenue_Engine_Deferred_Items.pdf (second-pass tracker)
 
 ---
