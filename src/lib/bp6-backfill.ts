@@ -40,9 +40,13 @@
 //
 // Both batches are bounded per invocation so the route can return well
 // under the Vercel ~60s response-start window. Admin loops the
-// endpoint until scanned===0. Each invocation writes a single
-// audit_log row carrying the batch's correlation_id, counts, and the
-// list of touched IDs.
+// endpoint until both scanned===0 (items) / queued===0 (deals) AND
+// scan_exhausted===true on a single response — that's the contract
+// for "backlog truly drained within the bounded scan progression."
+// Each invocation writes a single audit_log row carrying the batch's
+// correlation_id, counts, and the list of touched IDs (items-side
+// also writes a second audit_log row from the inner resolver, joined
+// via inner_resolver_correlation_id).
 
 import { randomUUID } from "node:crypto";
 import { getServiceClient } from "./supabase";
