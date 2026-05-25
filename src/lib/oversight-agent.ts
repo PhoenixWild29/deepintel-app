@@ -28,6 +28,10 @@ import type {
   OversightSourceArtifact,
 } from "@/types";
 import type { ProspectFullSignal } from "./revenue-engine";
+import {
+  renderEntityContextBlock,
+  type ItemEntityContext,
+} from "./entity-context";
 
 const TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 1500;
@@ -67,7 +71,7 @@ const EXPLANATION_MAX = 800;
  * same commit. Same discipline as OUTREACH_VERBATIM_SYSTEM_PROMPT
  * (RE-3) and OUTREACH_COMMS_HISTORY_RULE (CH-3).
  */
-export const OVERSIGHT_VERBATIM_SYSTEM_PROMPT = `You are the Strategy Oversight Agent for the SportsBiz Strategic Revenue Engine. You read a generated artifact (an Implementation.md brief or an Outreach.mds email draft) and the source content it was generated from (Strategy.md, the prospect signal, and any Comms History). Your job is to find every claim in the generated artifact that does not ground in the provided source content, and emit a structured flag for each.
+export const OVERSIGHT_VERBATIM_SYSTEM_PROMPT = `You are the Strategy Oversight Agent for the SportsBiz Strategic Revenue Engine. You read a generated artifact (an Implementation.md brief or an Outreach.mds email draft) and the source content it was generated from (Strategy.md, the prospect signal, any Comms History, and any Brand and Property entity portfolio context). Your job is to find every claim in the generated artifact that does not ground in the provided source content, and emit a structured flag for each.
 
 A flag is High severity when the generated artifact asserts a fabricated relationship, capability, certification, customer, location, or pricing detail that is not in the source content. A flag is Medium severity when the generated artifact overstates a benefit, stretches a Strategy.md claim beyond what the source supports, or asserts a prospect detail not in the signal. A flag is Low severity when the generated artifact drifts in voice or tone from Strategy.md, repeats an angle from prior Comms History, or has stylistic issues that do not affect factual accuracy.
 
@@ -89,7 +93,7 @@ const OVERSIGHT_TASK_SCOPING_BLOCK = `Task scoping (additive — does not overri
   {
     "severity": "high" | "medium" | "low",
     "quoted_claim": "<verbatim quoted claim from the generated artifact>",
-    "source_grounded_against": "<the source block (Strategy.md, ITEM_SIGNAL, IMPLEMENTATION_MD, or COMMS_HISTORY) the claim should have grounded against>",
+    "source_grounded_against": "<the source block (Strategy.md, ITEM_SIGNAL, IMPLEMENTATION_MD, COMMS_HISTORY, or ENTITY_PORTFOLIO_CONTEXT) the claim should have grounded against>",
     "explanation": "<one-sentence reason the claim did not ground>"
   }
 - Return [] if there are no flags. An empty array is the correct answer when the artifact grounds cleanly.
@@ -114,6 +118,16 @@ export interface OversightAgentInput {
   // Pass 2 (SO-2) only: the Comms History summary the Outreach
   // generator saw. Ignored when artifactType==='implementation'.
   commsHistory?: CommsHistorySummary | null;
+  // BP-5b: the Brand/Property entity portfolio context the generator
+  // saw. Same shape the BP-5 generators received, so the Oversight
+  // agent grades portfolio claims against the SAME context the
+  // generator was working from rather than re-fetching (which could
+  // drift if the resolver wrote a new sponsorship row between
+  // generation and oversight). Applies to BOTH Pass 1 (Implementation)
+  // and Pass 2 (Outreach). When null/undefined, the agent prompts
+  // identically to the pre-BP-5b shape — no ENTITY_PORTFOLIO_CONTEXT
+  // block in the user message.
+  entityContext?: ItemEntityContext | null;
 }
 
 export interface OversightAgentResult {
@@ -125,6 +139,15 @@ export interface OversightAgentResult {
   cache_read_tokens: number;
   cache_create_tokens: number;
   validation_reason?: string;
+  // BP-5b audit provenance — surfaces which Brand/Property records
+  // the oversight agent saw. Mirrors the same fields on the
+  // Implementation/Outreach generators' return shape so a reviewer
+  // can join "what the generator saw" to "what the oversight agent
+  // saw" via correlation_id and verify they were in sync.
+  entity_context_rule_applied: boolean;
+  entity_context_brand_count: number;
+  entity_context_property_count: number;
+  entity_context_rendered_sponsorship_ids: string[];
 }
 
 function clip(s: string | null | undefined, max: number): string {
@@ -173,7 +196,7 @@ function renderCommsHistoryBlock(history: CommsHistorySummary | null | undefined
   return clip(lines.join("\n"), COMMS_HISTORY_CAP);
 }
 
-function buildUserPrompt(input: OversightAgentInput): string {
+function buildUserPrompt(input: OversightAgentInput, entityBlock: string | null): string {
   const it = input.signal.item;
   const accountsBlock =
     input.signal.accounts.length === 0
@@ -223,6 +246,16 @@ ${accountsBlock}`);
     const commsBlock = renderCommsHistoryBlock(input.commsHistory);
     if (commsBlock) sections.push(commsBlock);
   }
+
+  // BP-5b: ENTITY_PORTFOLIO_CONTEXT applies to both Pass 1 and Pass 2.
+  // The generators receive the same context (BP-5), so the oversight
+  // agent must see it too — otherwise legitimate portfolio references
+  // ("Wells Fargo already sponsors PGA TOUR") would register as
+  // ungrounded under the §3 contract that enumerates this block as a
+  // source. Block is rendered identically to what the generators
+  // receive (same renderEntityContextBlock helper) so the two views
+  // are byte-stable.
+  if (entityBlock) sections.push(entityBlock);
 
   sections.push(`INSTRUCTION:
 Grade the artifact under review against the provided source content. Output the JSON array per the system instructions. Empty array if the artifact grounds cleanly.`);
@@ -300,15 +333,31 @@ function validateFlags(arr: unknown[]): ParsedFlag[] | { parseError: string } {
 
 export async function runOversightAgent(input: OversightAgentInput): Promise<OversightAgentResult> {
   const t0 = Date.now();
+
+  // BP-5b: render the ENTITY_PORTFOLIO_CONTEXT block first so the
+  // provenance fields are populated on every return path (timeout,
+  // error, parse_error, validation_error, ok). Same renderEntityContext
+  // Block() helper the generators use — keeps the agent's view of
+  // entity context byte-stable with what the generator saw.
+  const entity = renderEntityContextBlock(input.entityContext ?? null);
+
+  const entityProvenance = {
+    entity_context_rule_applied: entity.block !== null,
+    entity_context_brand_count: entity.brand_count,
+    entity_context_property_count: entity.property_count,
+    entity_context_rendered_sponsorship_ids: entity.rendered_sponsorship_ids,
+  };
+
   const empty: Omit<OversightAgentResult, "status" | "duration_ms"> = {
     flags: [],
     tokens_in: 0,
     tokens_out: 0,
     cache_read_tokens: 0,
     cache_create_tokens: 0,
+    ...entityProvenance,
   };
 
-  const userText = buildUserPrompt(input);
+  const userText = buildUserPrompt(input, entity.block);
 
   const callPromise = claude.messages
     .create({
@@ -378,6 +427,7 @@ export async function runOversightAgent(input: OversightAgentInput): Promise<Ove
   return {
     flags: parsed,
     ...baseTelemetry,
+    ...entityProvenance,
     status: "ok",
     duration_ms: Date.now() - t0,
   };

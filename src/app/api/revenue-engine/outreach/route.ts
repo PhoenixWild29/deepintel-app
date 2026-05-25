@@ -230,6 +230,8 @@ export async function POST(req: NextRequest) {
         signal,
         implementationMd,
         commsHistory,
+        // BP-5b: same entity context the generator saw.
+        entityContext,
       });
       oversightStatus = oversightRun.status;
       oversightDurationMs = oversightRun.duration_ms;

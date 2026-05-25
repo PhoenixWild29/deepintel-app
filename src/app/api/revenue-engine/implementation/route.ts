@@ -158,6 +158,12 @@ export async function POST(req: NextRequest) {
         artifactMarkdown: responseMarkdown,
         strategyMd,
         signal,
+        // BP-5b: pass the same entity portfolio the generator saw so
+        // the oversight agent grades portfolio references against the
+        // same context (not against an out-of-band re-fetch that could
+        // drift if the resolver wrote a new sponsorship row between
+        // generation and oversight).
+        entityContext,
       });
       oversightStatus = oversightRun.status;
       oversightDurationMs = oversightRun.duration_ms;
