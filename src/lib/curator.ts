@@ -29,7 +29,16 @@ import type { CuratedItem, CuratorResult, CuratorStatus, DroppedItem, PersonaId,
 // bypassing the curator) keeps the agent's contract intact.
 const DEFAULT_MIN_ITEMS_TO_CURATE = 3;
 const TIMEOUT_MS = 25_000;
-const MAX_TOKENS = 900;
+// Bumped from 900 → 2000 after the 2026-05-21 smoke showed every
+// feed-mode query returning status=parse_error. Root cause: 20 input
+// items × (~40 tokens per kept/dropped entry × the strict partition
+// rule that requires every input id to appear) = ~800 token output,
+// right at the 900 ceiling, so the model truncated mid-JSON and both
+// the full-text parse and the {..} substring fallback failed. 2000
+// gives ~150% headroom for the worst case (20 kept entries, all near
+// the WHY_MATCHED_MAX_WORDS=40 cap) without changing per-call cost in
+// the typical 5–10-kept case.
+const MAX_TOKENS = 2000;
 
 // Hard caps on validated output fields.
 const WHY_MATCHED_MIN_WORDS = 8;        // a touch loose vs Codex's 12 — model misses the floor occasionally
@@ -266,6 +275,7 @@ export async function curateSearchResults(
   }
 
   const usage = race.response.usage;
+  const stopReason = race.response.stop_reason ?? "unknown";
   const text = race.response.content
     .flatMap((b) => (b.type === "text" ? [b.text] : []))
     .join("")
@@ -284,7 +294,7 @@ export async function curateSearchResults(
     const firstBrace = text.indexOf("{");
     const lastBrace = text.lastIndexOf("}");
     if (firstBrace === -1 || lastBrace <= firstBrace) {
-      parseError = `no JSON object braces found; first 200 chars: ${text.slice(0, 200)}`;
+      parseError = `no JSON object braces found`;
     } else {
       const candidate = text.slice(firstBrace, lastBrace + 1);
       try {
@@ -298,7 +308,20 @@ export async function curateSearchResults(
   }
 
   if (parseError !== null) {
-    console.warn(`[ask_curator] parse_error: ${parseError}`);
+    // Diagnostic posture after the 2026-05-21 smoke: log enough to
+    // distinguish truncation (stop_reason='max_tokens', tail-of-text
+    // looks mid-JSON) from prose drift (stop_reason='end_turn', head
+    // looks like a code fence / preamble) without dumping the entire
+    // model output to logs. The tail snippet is where truncation
+    // manifests; the head snippet is where preamble/fence drift shows.
+    const head = text.slice(0, 200);
+    const tail = text.length > 200 ? text.slice(-200) : "";
+    console.warn(
+      `[ask_curator] parse_error: ${parseError} ` +
+      `stop_reason=${stopReason} tokens_in=${usage.input_tokens} ` +
+      `tokens_out=${usage.output_tokens} text_len=${text.length} ` +
+      `head=${JSON.stringify(head)} tail=${JSON.stringify(tail)}`
+    );
     return {
       curator: null,
       status: "parse_error",
