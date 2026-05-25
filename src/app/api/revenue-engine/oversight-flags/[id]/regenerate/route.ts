@@ -536,6 +536,10 @@ export async function POST(
       signal,
       implementationMd: flag.source_artifact === "outreach" ? implementationMdForOutreach : undefined,
       commsHistory: flag.source_artifact === "outreach" ? commsHistory : undefined,
+      // BP-5b: pass entity context (already fetched at the top of the
+      // regenerate flow for the generator call) so the post-regen
+      // oversight pass grades against the same portfolio.
+      entityContext,
     });
     oversightStatus = oversightRun.status;
     oversightDurationMs = oversightRun.duration_ms;
