@@ -220,6 +220,12 @@ export async function POST(req: NextRequest) {
   let oversightCacheCreate = 0;
   let oversightError: string | null = null;
   let oversightValidationReason: string | null = null;
+  // BP-5b audit-stamp follow-up: capture what the oversight agent saw
+  // of the entity portfolio. Mirrors the BP-5 generator audit shape.
+  let oversightEntityRuleApplied = false;
+  let oversightEntityBrandCount = 0;
+  let oversightEntityPropertyCount = 0;
+  let oversightEntityRenderedSponsorshipIds: string[] = [];
 
   if (run.status === "ok" && responseMarkdown && resultHash) {
     try {
@@ -240,6 +246,11 @@ export async function POST(req: NextRequest) {
       oversightCacheRead = oversightRun.cache_read_tokens;
       oversightCacheCreate = oversightRun.cache_create_tokens;
       oversightValidationReason = oversightRun.validation_reason ?? null;
+      // BP-5b: stamps on every return path (timeout/error/parse/ok).
+      oversightEntityRuleApplied = oversightRun.entity_context_rule_applied;
+      oversightEntityBrandCount = oversightRun.entity_context_brand_count;
+      oversightEntityPropertyCount = oversightRun.entity_context_property_count;
+      oversightEntityRenderedSponsorshipIds = oversightRun.entity_context_rendered_sponsorship_ids;
 
       if (oversightRun.status === "ok") {
         for (const f of oversightRun.flags) {
@@ -384,6 +395,14 @@ export async function POST(req: NextRequest) {
         oversight_cache_create_tokens: oversightCacheCreate,
         oversight_error: oversightError,
         oversight_validation_reason: oversightValidationReason,
+        // BP-5b audit-stamp follow-up: pair with entity_context_*
+        // above (the generator's view) to confirm both surfaces saw
+        // the same bytes.
+        oversight_entity_context_rule_applied: oversightEntityRuleApplied,
+        oversight_entity_context_brand_count: oversightEntityBrandCount,
+        oversight_entity_context_property_count: oversightEntityPropertyCount,
+        oversight_entity_context_rendered_sponsorship_ids:
+          oversightEntityRenderedSponsorshipIds,
       },
       result_hash: resultHash,
       security_flags: [],
