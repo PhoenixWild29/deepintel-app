@@ -150,6 +150,15 @@ export async function POST(req: NextRequest) {
   let oversightCacheCreate = 0;
   let oversightError: string | null = null;
   let oversightValidationReason: string | null = null;
+  // BP-5b audit-stamp follow-up: capture what the oversight agent saw
+  // of the entity portfolio. Mirrors the BP-5 generator audit shape
+  // (entity_context_*) so a reviewer can join the two field families
+  // on the same audit row and verify the agent saw the same context
+  // the generator did. Codex round-1 (PR #77) non-blocking caveat.
+  let oversightEntityRuleApplied = false;
+  let oversightEntityBrandCount = 0;
+  let oversightEntityPropertyCount = 0;
+  let oversightEntityRenderedSponsorshipIds: string[] = [];
 
   if (run.status === "ok" && responseMarkdown && resultHash) {
     try {
@@ -172,6 +181,13 @@ export async function POST(req: NextRequest) {
       oversightCacheRead = oversightRun.cache_read_tokens;
       oversightCacheCreate = oversightRun.cache_create_tokens;
       oversightValidationReason = oversightRun.validation_reason ?? null;
+      // BP-5b: capture even on non-ok paths so audit reflects what the
+      // agent attempted to grade against. runOversightAgent stamps
+      // these on every return path (timeout/error/parse/validation/ok).
+      oversightEntityRuleApplied = oversightRun.entity_context_rule_applied;
+      oversightEntityBrandCount = oversightRun.entity_context_brand_count;
+      oversightEntityPropertyCount = oversightRun.entity_context_property_count;
+      oversightEntityRenderedSponsorshipIds = oversightRun.entity_context_rendered_sponsorship_ids;
 
       if (oversightRun.status === "ok") {
         // Tally severity histogram from the parsed flags before
@@ -306,6 +322,14 @@ export async function POST(req: NextRequest) {
         oversight_cache_create_tokens: oversightCacheCreate,
         oversight_error: oversightError,
         oversight_validation_reason: oversightValidationReason,
+        // BP-5b audit-stamp follow-up: the agent's view of entity
+        // portfolio. Pair with entity_context_* above to confirm the
+        // generator and the agent grounded against the same bytes.
+        oversight_entity_context_rule_applied: oversightEntityRuleApplied,
+        oversight_entity_context_brand_count: oversightEntityBrandCount,
+        oversight_entity_context_property_count: oversightEntityPropertyCount,
+        oversight_entity_context_rendered_sponsorship_ids:
+          oversightEntityRenderedSponsorshipIds,
       },
       result_hash: resultHash,
       security_flags: [],

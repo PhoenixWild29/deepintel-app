@@ -527,6 +527,12 @@ export async function POST(
   let oversightCacheCreate = 0;
   let oversightError: string | null = null;
   let oversightValidationReason: string | null = null;
+  // BP-5b audit-stamp follow-up: capture what the post-regen oversight
+  // agent saw of the entity portfolio.
+  let oversightEntityRuleApplied = false;
+  let oversightEntityBrandCount = 0;
+  let oversightEntityPropertyCount = 0;
+  let oversightEntityRenderedSponsorshipIds: string[] = [];
 
   try {
     const oversightRun = await runOversightAgent({
@@ -548,6 +554,10 @@ export async function POST(
     oversightCacheRead = oversightRun.cache_read_tokens;
     oversightCacheCreate = oversightRun.cache_create_tokens;
     oversightValidationReason = oversightRun.validation_reason ?? null;
+    oversightEntityRuleApplied = oversightRun.entity_context_rule_applied;
+    oversightEntityBrandCount = oversightRun.entity_context_brand_count;
+    oversightEntityPropertyCount = oversightRun.entity_context_property_count;
+    oversightEntityRenderedSponsorshipIds = oversightRun.entity_context_rendered_sponsorship_ids;
 
     if (oversightRun.status === "ok") {
       for (const f of oversightRun.flags) {
@@ -683,6 +693,14 @@ export async function POST(
         oversight_cache_create_tokens: oversightCacheCreate,
         oversight_error: oversightError,
         oversight_validation_reason: oversightValidationReason,
+        // BP-5b audit-stamp follow-up: post-regen oversight's view of
+        // entity portfolio. Pair with entity_context_* above (the
+        // regenerator's view) to verify the two surfaces agreed.
+        oversight_entity_context_rule_applied: oversightEntityRuleApplied,
+        oversight_entity_context_brand_count: oversightEntityBrandCount,
+        oversight_entity_context_property_count: oversightEntityPropertyCount,
+        oversight_entity_context_rendered_sponsorship_ids:
+          oversightEntityRenderedSponsorshipIds,
         // CH-3 comms-history provenance for outreach branch only.
         comms_history_read_status:
           flag.source_artifact === "outreach" ? commsHistoryReadStatus : null,
