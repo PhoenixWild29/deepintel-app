@@ -7,6 +7,11 @@
 //   ... (one heartbeat every ~10s while work runs)
 //   {"event":"complete","ok":true, ...summary fields...}
 //
+// On a partial failure (some/all items fail to score or upsert), the summary
+// includes errors>0 and a `sample_error` string — the first error message seen
+// that run — so outages like Anthropic credit exhaustion are diagnosable from
+// the response alone, without opening Vercel logs.
+//
 // Streaming is required because the work runs ~60-90 seconds, and
 // Vercel's edge proxy enforces a ~60s "response-start" timeout
 // independent of maxDuration. Without periodic output the edge tears
