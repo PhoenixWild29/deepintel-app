@@ -20,6 +20,11 @@ export interface ReasonResult {
   scored: number;
   skipped_existing: number;
   errors: number;
+  // First scoring/upsert error message seen this run, if any. Surfaced in the
+  // cron's NDJSON `complete` event so an outage (e.g. Anthropic credit
+  // exhaustion, expired key, retired model) is diagnosable from the response
+  // alone, without digging through Vercel logs.
+  sample_error?: string;
 }
 
 /**
@@ -109,6 +114,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
         } catch (e: unknown) {
           result.errors++;
           const msg = e instanceof Error ? e.message : String(e);
+          if (!result.sample_error) result.sample_error = msg.slice(0, 300);
           console.warn(`[reasoner] failed to score ${item.external_id}:`, msg);
           return null;
         }
@@ -140,6 +146,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     .upsert(scored, { onConflict: "external_id", ignoreDuplicates: true });
   if (error) {
     console.error("[reasoner] upsert error:", error.message);
+    if (!result.sample_error) result.sample_error = `upsert: ${error.message}`.slice(0, 300);
     result.errors += scored.length;
   } else {
     result.inserted = scored.length;
