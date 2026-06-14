@@ -82,12 +82,17 @@ export async function maybeAlert(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
     try {
-      await fetch(url, {
+      // fetch() does NOT throw on 4xx/5xx — capture the response so a bad
+      // webhook URL or a rejected payload is at least visible in logs.
+      const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
         signal: ctrl.signal,
       });
+      if (!res.ok) {
+        console.warn(`[cron-runs] alert ${job} webhook returned HTTP ${res.status}`);
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -136,10 +141,12 @@ function unknownJob(job: CronJob): JobHealth {
 }
 
 /**
- * Per-job health. A job is "healthy" only when a SUCCESSFUL run
- * (ok = true AND errors = 0) exists within its freshness window. A
- * missing table, missing service key, or zero rows yields "unknown".
- * Callers should treat both unhealthy AND unknown as not-OK.
+ * Per-job health. A job is "healthy" only when the LATEST run itself
+ * succeeded (ok = true AND errors = 0) AND a successful run exists within
+ * the freshness window — so a failure right after a recent success flips
+ * to unhealthy immediately, instead of staying green until the window
+ * lapses. A missing table, missing service key, or zero rows yields
+ * "unknown". Callers treat both unhealthy AND unknown as not-OK.
  */
 export async function getCronHealth(): Promise<CronHealth> {
   let supa: ReturnType<typeof getServiceClient>;
@@ -191,7 +198,12 @@ async function getJobHealth(
     const minutesSince = lastSuccessAt
       ? Math.floor((Date.now() - new Date(lastSuccessAt).getTime()) / 60000)
       : null;
-    const healthy = minutesSince !== null && minutesSince <= FRESHNESS_WINDOW_MIN[job];
+    // Require the latest run itself to have succeeded, not just *some* recent
+    // success — otherwise a failed/errored run right after a good one would
+    // still report healthy/200 until the freshness window expired.
+    const latestSucceeded = latest.ok === true && latest.errors === 0;
+    const healthy =
+      latestSucceeded && minutesSince !== null && minutesSince <= FRESHNESS_WINDOW_MIN[job];
 
     return {
       job,
