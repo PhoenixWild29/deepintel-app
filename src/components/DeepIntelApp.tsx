@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import RevenueEngine from "./RevenueEngine";
+import StalenessBanner from "./StalenessBanner";
 
 const PERSONAS = [
   { id: "steve",  name: "Steve Feuerstein",  role: "Founder / CEO",                   initials: "SF", color: "bg-gradient-to-br from-indigo-500 to-violet-600" },
@@ -1330,6 +1331,7 @@ export default function DeepIntelApp({ userId, userName, userRole, canSeeStrateg
       </header>
 
       <main className="max-w-7xl mx-auto px-6 py-6">
+        <StalenessBanner />
         {view === "briefing" && <MyBriefing personaId={userId} />}
         {view === "feed"     && <TeamFeed />}
         {view === "deals"    && <DealOps />}
