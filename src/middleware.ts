@@ -6,6 +6,7 @@
 //   /api/auth/* (login + logout endpoints)
 //   /api/cron/* (Vercel Cron + manual cron triggers — Bearer CRON_SECRET)
 //   /api/admin/* (admin curl ops — Bearer CRON_SECRET)
+//   /api/health (exact path only — minimal cron freshness for uptime monitors)
 //   /_next/* + /favicon.ico (Next.js assets)
 //
 // Note: cron/admin routes are marked public to *session* auth only.
@@ -22,6 +23,11 @@ export async function middleware(req: NextRequest) {
 
   // Allow public routes through without checking the session.
   if (PUBLIC_API_PREFIXES.some((p) => path.startsWith(p))) {
+    return NextResponse.next({ request: req });
+  }
+  // Exact-path bypass (NOT a startsWith prefix) so the public health
+  // endpoint can't accidentally expose a future /api/health-admin route.
+  if (path === "/api/health") {
     return NextResponse.next({ request: req });
   }
   if (path === "/login") {

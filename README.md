@@ -44,6 +44,18 @@ DeepIntel is the live per-person intelligence platform defined in `DeepIntel_Def
    - Vercel Cron schedule is already in `vercel.json` — runs every 4 hours automatically.
 7. **(Optional) Custom domain**
    - In Vercel project → Domains → add `deepintel.yourdomain.com`.
+8. **(Recommended) Cron monitoring**
+   - Run migration `0023_cron_runs.sql` so each cron run is logged.
+   - `GET /api/health` reports per-cron freshness. It returns **200 only when
+     every cron is healthy** and **503** when any is failing or stale (a run
+     counts as healthy only when `ok` *and* `errors == 0`). Point an external
+     uptime monitor (UptimeRobot, cron-job.org, Vercel's cron monitoring) at
+     it — this is what catches a *total* cron outage, since the app can't
+     detect its own non-execution.
+   - Add a `Bearer $CRON_SECRET` header to `/api/health` to also get the last
+     error and run summary; without it the payload is minimal/public.
+   - Set `ALERT_WEBHOOK_URL` (Slack/Discord-compatible) to get a push on any
+     failed or errored run. Optional — health reporting works without it.
 
 See `SETUP.md` for the verbose walkthrough.
 

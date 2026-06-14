@@ -1,0 +1,45 @@
+// GET /api/health — cron freshness for external uptime monitors.
+//
+// Public (no session): minimal per-job status so a monitor can poll it.
+// Returns 200 only when EVERY job is healthy; 503 when any job is
+// unhealthy or unknown — so a monitor pointed here catches both a
+// failing cron AND a total cron outage (cron never fires → rows go
+// stale → unhealthy).
+//
+// Detail fields (errors, sample_error, summary) are exposed ONLY when a
+// valid `Authorization: Bearer <CRON_SECRET>` is presented AND
+// CRON_SECRET is non-empty — they can carry raw provider error text.
+
+import { NextRequest, NextResponse } from "next/server";
+import { getCronHealth } from "@/lib/cron-runs";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET(req: NextRequest) {
+  const health = await getCronHealth();
+  const allHealthy = health.jobs.length > 0 && health.jobs.every((j) => j.status === "healthy");
+
+  const secret = process.env.CRON_SECRET;
+  const detailed = !!secret && req.headers.get("authorization") === `Bearer ${secret}`;
+
+  const jobs = health.jobs.map((j) => {
+    const base = {
+      job: j.job,
+      status: j.status,
+      healthy: j.status === "healthy",
+      last_run_at: j.last_run_at,
+      last_success_at: j.last_success_at,
+      minutes_since_success: j.minutes_since_success,
+      last_ok: j.last_ok,
+    };
+    return detailed
+      ? { ...base, errors: j.errors, sample_error: j.sample_error, summary: j.summary }
+      : base;
+  });
+
+  return NextResponse.json(
+    { ok: allHealthy, checked_at: new Date().toISOString(), jobs },
+    { status: allHealthy ? 200 : 503 }
+  );
+}
