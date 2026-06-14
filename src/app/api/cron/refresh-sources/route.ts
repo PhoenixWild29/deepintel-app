@@ -20,6 +20,7 @@
 import { NextRequest } from "next/server";
 import { fetchAllSources } from "@/lib/sources";
 import { reasonAndStore } from "@/lib/reasoner";
+import { finalizeCronRun } from "@/lib/cron-runs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -72,6 +73,20 @@ function handle(req: NextRequest) {
         const dur = Date.now() - t0;
         console.log(`[cron] done in ${dur}ms`, result);
 
+        // Persist the run + alert on errors. finalizeCronRun never throws,
+        // but guard anyway so it can't tear down the stream.
+        try {
+          await finalizeCronRun("refresh-sources", {
+            ok: true,
+            errors: result.errors,
+            sample_error: result.sample_error ?? null,
+            summary: { duration_ms: dur, raw_fetched: raw.length, ...result },
+            startedAtMs: t0,
+          });
+        } catch (e: unknown) {
+          console.warn("[cron] finalizeCronRun threw:", e instanceof Error ? e.message : String(e));
+        }
+
         writeLine({
           event: "complete",
           ok: true,
@@ -82,6 +97,17 @@ function handle(req: NextRequest) {
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[cron] failed:", e);
+        try {
+          await finalizeCronRun("refresh-sources", {
+            ok: false,
+            errors: 1,
+            sample_error: msg,
+            summary: { error: msg },
+            startedAtMs: t0,
+          });
+        } catch (inner: unknown) {
+          console.warn("[cron] finalizeCronRun threw:", inner instanceof Error ? inner.message : String(inner));
+        }
         writeLine({
           event: "complete",
           ok: false,
