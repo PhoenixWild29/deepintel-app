@@ -15,17 +15,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { resolveAccountsForItems } from "@/lib/account-resolver";
 import { recommendOwnersForItems } from "@/lib/owner-recommender";
+import { requireCronSecret } from "@/lib/request-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
-  const auth = req.headers.get("authorization");
-  const expected = `Bearer ${process.env.CRON_SECRET}`;
-  if (process.env.CRON_SECRET && auth !== expected) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const unauthorized = requireCronSecret(req);
+  if (unauthorized) return unauthorized;
 
   const body = await req.json().catch(() => ({}));
   const sinceDays = Number.isFinite(body?.since_days) && body.since_days > 0

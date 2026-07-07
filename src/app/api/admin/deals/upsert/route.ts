@@ -1,4 +1,4 @@
-// POST /api/deals/upsert
+// POST /api/admin/deals/upsert
 // Manual deal entry. Admin-only (Bearer CRON_SECRET). The full-fledged
 // "Add Deal" UI is deferred to a v0.2; this route lets us seed and
 // edit deals from curl during the demo.
@@ -26,6 +26,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { RENEWAL_BUSINESS_DAYS } from "@/lib/deal-maintenance";
+import { requireCronSecret } from "@/lib/request-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,11 +54,8 @@ function shiftDateString(iso: string, days: number): string {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = req.headers.get("authorization");
-  const expected = `Bearer ${process.env.CRON_SECRET}`;
-  if (process.env.CRON_SECRET && auth !== expected) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const unauthorized = requireCronSecret(req);
+  if (unauthorized) return unauthorized;
 
   const body = (await req.json().catch(() => ({}))) as UpsertBody;
   if (!body.deal_name) {
@@ -111,7 +109,7 @@ export async function POST(req: NextRequest) {
     .select("id")
     .maybeSingle();
   if (error) {
-    console.error("[deals/upsert] error:", error.message);
+    console.error("[admin/deals/upsert] error:", error.message);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
   return NextResponse.json({ ok: true, deal_id: (data as { id: string } | null)?.id });

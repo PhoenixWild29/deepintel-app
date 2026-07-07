@@ -1,4 +1,4 @@
-// POST /api/deals/:id/generate-renewal-task
+// POST /api/admin/deals/:id/generate-renewal-task
 // Force-create a renewal_outreach task for a specific deal. Useful for
 // demo seeding ahead of the daily cron run. Bearer CRON_SECRET.
 //
@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { resolveDealOwner } from "@/lib/deal-maintenance";
+import { requireCronSecret } from "@/lib/request-auth";
 import type { PersonaId } from "@/types";
 
 export const runtime = "nodejs";
@@ -22,13 +23,10 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
-  const auth = req.headers.get("authorization");
-  const expected = `Bearer ${process.env.CRON_SECRET}`;
-  if (process.env.CRON_SECRET && auth !== expected) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const unauthorized = requireCronSecret(req);
+  if (unauthorized) return unauthorized;
 
+  const { id } = await params;
   const body = await req.json().catch(() => ({}));
   const supa = getServiceClient();
 
