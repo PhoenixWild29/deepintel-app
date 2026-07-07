@@ -13,6 +13,24 @@ import { listBrands, createBrand, type CreateBrandInput } from "@/lib/brand-prop
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const NAME_MAX = 280;
+const ALIAS_MAX = 280;
+const ALIASES_MAX = 50;
+
+function parseAliases(value: unknown): { aliases: string[]; error: string | null } {
+  if (value === undefined || value === null) return { aliases: [], error: null };
+  if (!Array.isArray(value)) return { aliases: [], error: null };
+  if (value.length > ALIASES_MAX) return { aliases: [], error: `aliases max ${ALIASES_MAX}` };
+  const aliases: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const alias = entry.trim();
+    if (alias.length > ALIAS_MAX) return { aliases: [], error: `aliases entries max ${ALIAS_MAX} chars` };
+    if (alias.length > 0) aliases.push(alias);
+  }
+  return { aliases, error: null };
+}
+
 export async function GET() {
   const persona = await getSessionPersona();
   if (!persona) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -36,9 +54,14 @@ export async function POST(req: NextRequest) {
   if (canonicalName.length === 0) {
     return NextResponse.json({ error: "canonical_name required" }, { status: 400 });
   }
+  if (canonicalName.length > NAME_MAX) {
+    return NextResponse.json({ error: `canonical_name exceeds ${NAME_MAX} chars` }, { status: 400 });
+  }
+  const aliases = parseAliases(body?.aliases);
+  if (aliases.error) return NextResponse.json({ error: aliases.error }, { status: 400 });
   const input: CreateBrandInput = {
     canonical_name: canonicalName,
-    aliases: Array.isArray(body?.aliases) ? body.aliases.filter((x: unknown) => typeof x === "string") : [],
+    aliases: aliases.aliases,
     parent_brand_id: typeof body?.parent_brand_id === "string" ? body.parent_brand_id : null,
     vertical: typeof body?.vertical === "string" ? body.vertical : null,
     country: typeof body?.country === "string" ? body.country : null,

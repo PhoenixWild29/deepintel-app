@@ -13,6 +13,22 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NAME_MAX = 280;
+const ALIAS_MAX = 280;
+const ALIASES_MAX = 50;
+
+function parseAliases(value: unknown): { aliases: string[]; error: string | null } {
+  if (!Array.isArray(value)) return { aliases: [], error: null };
+  if (value.length > ALIASES_MAX) return { aliases: [], error: `aliases max ${ALIASES_MAX}` };
+  const aliases: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const alias = entry.trim();
+    if (alias.length > ALIAS_MAX) return { aliases: [], error: `aliases entries max ${ALIAS_MAX} chars` };
+    if (alias.length > 0) aliases.push(alias);
+  }
+  return { aliases, error: null };
+}
 
 export async function PATCH(
   req: NextRequest,
@@ -27,6 +43,9 @@ export async function PATCH(
   }
   const body = await req.json().catch(() => ({}));
   const patch: UpdatePropertyInput = {};
+  if (typeof body?.canonical_name === "string" && body.canonical_name.trim().length > NAME_MAX) {
+    return NextResponse.json({ error: `canonical_name exceeds ${NAME_MAX} chars` }, { status: 400 });
+  }
   for (const key of [
     "canonical_name", "parent_property_id", "property_kind", "sport_category",
     "geography", "public_website", "notes",
@@ -36,7 +55,9 @@ export async function PATCH(
     }
   }
   if (Array.isArray(body?.aliases)) {
-    patch.aliases = body.aliases.filter((x: unknown) => typeof x === "string");
+    const aliases = parseAliases(body.aliases);
+    if (aliases.error) return NextResponse.json({ error: aliases.error }, { status: 400 });
+    patch.aliases = aliases.aliases;
   }
   try {
     const property = await updateProperty(id, patch);

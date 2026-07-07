@@ -41,6 +41,7 @@
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
+import { getSessionPersona } from "@/lib/auth";
 import { embed } from "@/lib/embeddings";
 import { curateSearchResults, type CuratorInputItem } from "@/lib/curator";
 import {
@@ -52,6 +53,7 @@ import {
   synthesizeKnowledgeBaseAnswer,
   type KbCuratorKeptItem,
 } from "@/lib/knowledge-base-agent";
+import { buildKeywordPattern, mergeKeywordItems } from "./keyword";
 import {
   SEVERITY_RANK,
   type Item,
@@ -67,6 +69,8 @@ interface SemanticItem extends Item {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const SEARCH_QUERY_MAX = 500;
 
 function hashQuery(q: string): string {
   return createHash("sha256").update(q).digest("hex").slice(0, 16);
@@ -175,6 +179,11 @@ async function writeSynthesisAudit(ctx: SynthesisAuditCtx): Promise<void> {
 }
 
 export async function POST(req: NextRequest) {
+  const session = await getSessionPersona();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const body = await req.json().catch(() => ({}));
   const query = String(body.query || "").trim();
   const modeRaw = String(body.mode || "feed");
@@ -182,6 +191,12 @@ export async function POST(req: NextRequest) {
     modeRaw === "knowledge_base" ? "knowledge_base" : "feed";
 
   if (!query) return NextResponse.json({ items: [], total: 0, mode });
+  if (query.length > SEARCH_QUERY_MAX) {
+    return NextResponse.json(
+      { error: `query exceeds ${SEARCH_QUERY_MAX} chars` },
+      { status: 400 }
+    );
+  }
 
   const queryEmbedding = await embed(query);
   const supa = getServiceClient();
@@ -501,24 +516,39 @@ export async function POST(req: NextRequest) {
   // the KB chatbot mode degrades gracefully here, surfacing news
   // items with curator_status=skipped_keyword.
   const since = new Date(Date.now() - 14 * 86400 * 1000).toISOString();
-  const { data, error } = await supa
-    .from("items")
-    .select("*")
-    .gte("published_at", since)
-    .or(`headline.ilike.%${query}%,ai_summary.ilike.%${query}%`)
-    .order("published_at", { ascending: false })
-    .limit(40);
+  const pattern = buildKeywordPattern(query);
+  const [headlineRes, summaryRes] = await Promise.all([
+    supa
+      .from("items")
+      .select("*")
+      .gte("published_at", since)
+      .ilike("headline", pattern)
+      .order("published_at", { ascending: false })
+      .limit(40),
+    supa
+      .from("items")
+      .select("*")
+      .gte("published_at", since)
+      .ilike("ai_summary", pattern)
+      .order("published_at", { ascending: false })
+      .limit(40),
+  ]);
+  const error = headlineRes.error || summaryRes.error;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  const list: Item[] = (data as Item[] | null) || [];
+  const list = mergeKeywordItems([
+    (headlineRes.data as Item[] | null) || [],
+    (summaryRes.data as Item[] | null) || [],
+  ]);
   list.sort(
     (a, b) =>
       (SEVERITY_RANK[a.severity] ?? 3) -
       (SEVERITY_RANK[b.severity] ?? 3)
   );
+  const capped = list.slice(0, 40);
   return NextResponse.json({
-    items: list,
-    total: list.length,
+    items: capped,
+    total: capped.length,
     mode: "keyword",
     curator: null,
     curator_status: "skipped_keyword",

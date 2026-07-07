@@ -57,7 +57,7 @@ export async function POST(
   if (rawAction !== "acknowledge" && rawAction !== "escalate") {
     if (rawAction === "regenerate") {
       return NextResponse.json(
-        { error: "regenerate is not yet implemented (ships in SO-3b)" },
+        { error: "Use POST /api/revenue-engine/oversight-flags/[id]/regenerate to regenerate artifacts" },
         { status: 400 }
       );
     }
