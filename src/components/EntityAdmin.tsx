@@ -691,7 +691,7 @@ function BrandsTab({
                 <input value={draft.aliasesRaw} onChange={(e) => setDraft({ ...draft, aliasesRaw: e.target.value })} className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
                 <div className="grid grid-cols-3 gap-2">
                   <select value={draft.vertical} onChange={(e) => setDraft({ ...draft, vertical: e.target.value as BrandVertical | "" })} className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white">
-                    <option value="">â€” vertical â€”</option>
+                    <option value="">— vertical —</option>
                     {BRAND_VERTICALS.map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                   <input value={draft.country} onChange={(e) => setDraft({ ...draft, country: e.target.value })} placeholder="Country" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
@@ -729,7 +729,7 @@ function BrandsTab({
             )}
             {(b.aor_name || b.aor_contact) && (
               <div className="text-xs text-stadium-text/50 mt-0.5">
-                AOR: {[b.aor_name, b.aor_contact].filter(Boolean).join(" Â· ")}
+                AOR: {[b.aor_name, b.aor_contact].filter(Boolean).join(" · ")}
               </div>
             )}
               </>
@@ -957,7 +957,7 @@ function PropertiesTab({
                     {PROPERTY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
                   </select>
                   <select value={draft.sport_category} onChange={(e) => setDraft({ ...draft, sport_category: e.target.value as PropertySportCategory | "" })} className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white">
-                    <option value="">â€” sport â€”</option>
+                    <option value="">— sport —</option>
                     {SPORT_CATEGORIES.map((s) => <option key={s} value={s}>{s}</option>)}
                   </select>
                   <input value={draft.geography} onChange={(e) => setDraft({ ...draft, geography: e.target.value })} placeholder="Geography" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
