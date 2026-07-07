@@ -83,6 +83,34 @@ interface EntityBadgeDTO {
 }
 type EntityBadgesMap = Record<string, EntityBadgeDTO[]>;
 
+function getErrorMessage(e: unknown, fallback: string): string {
+  return e instanceof Error && e.message ? e.message : fallback;
+}
+
+function ErrorState({
+  title,
+  message,
+  onRetry,
+}: {
+  title: string;
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+      <div className="font-display text-sm tracking-widest text-red-200">{title}</div>
+      <div className="mt-1 text-xs text-red-100/80">{message}</div>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-3 text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10 transition-colors"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
 interface BriefingResponse {
   user: { id: string; name: string; role: string };
   generated_at: string;
@@ -102,6 +130,13 @@ function timeAgo(iso: string): string {
   if (h < 24) return `${h} hr ago`;
   const d = Math.floor(h / 24);
   return `${d}d ago`;
+}
+
+function timeOfDayGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "GOOD MORNING";
+  if (hour < 17) return "GOOD AFTERNOON";
+  return "GOOD EVENING";
 }
 
 function SourceBadge({ source }: { source: string }) {
@@ -224,7 +259,7 @@ function ItemCard({
 }: {
   item: Item;
   compact?: boolean;
-  onFeedback?: (action: string) => void;
+  onFeedback?: (action: string) => Promise<void> | void;
   onOwnerCorrect?: (correctedUserId: string) => void;
   viewerPersona?: string;
   salesContext?: SalesContext;
@@ -234,6 +269,12 @@ function ItemCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [correctedJustNow, setCorrectedJustNow] = useState(false);
+  const [feedbackPending, setFeedbackPending] = useState<string | null>(null);
+  const [feedbackStatus, setFeedbackStatus] = useState<{
+    action: string;
+    ok: boolean;
+    message: string;
+  } | null>(null);
   // Pick which persona's action to display:
   //  - if a viewerPersona is set (My Briefing), prefer their action
   //  - else fall back to the primary persona's action (first in persona_relevance)
@@ -248,6 +289,30 @@ function ItemCard({
   const showAttributionLabel = displayPersonaId && (!viewerPersona || displayPersonaId !== viewerPersona);
   const attributionName = displayPersonaId ? PERSONAS.find((p) => p.id === displayPersonaId)?.name.split(" ")[0] : null;
   const sevSpec = SEVERITY[item.severity] || SEVERITY.low;
+  const handleFeedback = async (action: string) => {
+    if (!onFeedback || feedbackPending) return;
+    setFeedbackPending(action);
+    setFeedbackStatus(null);
+    try {
+      await onFeedback(action);
+      setFeedbackStatus({
+        action,
+        ok: true,
+        message: action === "save" ? "Saved." : "Feedback noted.",
+      });
+      window.setTimeout(() => {
+        setFeedbackStatus((cur) => (cur?.action === action && cur.ok ? null : cur));
+      }, 2500);
+    } catch (e) {
+      setFeedbackStatus({
+        action,
+        ok: false,
+        message: getErrorMessage(e, "Could not save feedback."),
+      });
+    } finally {
+      setFeedbackPending(null);
+    }
+  };
   return (
     <div className={`bg-stadium-panel border border-stadium-border rounded-xl p-4 hover:bg-stadium-panelHover hover:border-accent-blue/40 transition-all ${item.severity === "critical" ? `ring-1 ring-red-500/40 ${sevSpec.glow}` : ""}`}>
       <div className="flex items-center gap-2 flex-wrap mb-2">
@@ -339,9 +404,39 @@ function ItemCard({
               {expanded ? "Hide action" : "Show action"}
             </button>
           )}
-          <button onClick={() => onFeedback?.("thumbs_up")} className="text-xs px-2 py-1 text-stadium-muted hover:text-emerald-400 hover:bg-stadium-bg rounded transition-colors">👍</button>
-          <button onClick={() => onFeedback?.("thumbs_down")} className="text-xs px-2 py-1 text-stadium-muted hover:text-red-400 hover:bg-stadium-bg rounded transition-colors">👎</button>
-          <button onClick={() => onFeedback?.("save")} className="text-[10px] uppercase tracking-wider px-2 py-1 text-stadium-muted hover:text-accent-blue hover:bg-stadium-bg rounded transition-colors">Save</button>
+          {feedbackStatus && (
+            <span
+              className={`text-[10px] uppercase tracking-wider ${
+                feedbackStatus.ok ? "text-emerald-300" : "text-red-300"
+              }`}
+            >
+              {feedbackStatus.message}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={!!feedbackPending || !onFeedback}
+            onClick={() => handleFeedback("thumbs_up")}
+            className="text-xs px-2 py-1 text-stadium-muted hover:text-emerald-400 hover:bg-stadium-bg rounded transition-colors disabled:opacity-40"
+          >
+            👍
+          </button>
+          <button
+            type="button"
+            disabled={!!feedbackPending || !onFeedback}
+            onClick={() => handleFeedback("thumbs_down")}
+            className="text-xs px-2 py-1 text-stadium-muted hover:text-red-400 hover:bg-stadium-bg rounded transition-colors disabled:opacity-40"
+          >
+            👎
+          </button>
+          <button
+            type="button"
+            disabled={!!feedbackPending || !onFeedback}
+            onClick={() => handleFeedback("save")}
+            className="text-[10px] uppercase tracking-wider px-2 py-1 text-stadium-muted hover:text-accent-blue hover:bg-stadium-bg rounded transition-colors disabled:opacity-40"
+          >
+            {feedbackPending === "save" ? "Saving" : "Save"}
+          </button>
         </div>
       </div>
     </div>
@@ -382,21 +477,46 @@ function UserBadge({ userId, userName, userRole }: { userId: string; userName: s
 function MyBriefing({ personaId }: { personaId: string }) {
   const [data, setData] = useState<BriefingResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setError(null);
     fetch(`/api/briefing/${personaId}`)
-      .then((r) => r.json())
-      .then((j) => { setData(j); setLoading(false); })
-      .catch(() => setLoading(false));
-  }, [personaId]);
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${r.status}`);
+        return j as BriefingResponse;
+      })
+      .then((j) => {
+        if (!active) return;
+        setData(j);
+      })
+      .catch((e) => {
+        if (!active) return;
+        setError(getErrorMessage(e, "Could not load your briefing."));
+        setData(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [personaId, retryNonce]);
 
-  const sendFeedback = (item_id: string, action: string) => {
-    fetch("/api/feedback", {
+  const sendFeedback = async (item_id: string, action: string) => {
+    const res = await fetch("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ user_id: personaId, item_id, action }),
-    }).catch(() => {});
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+    }
   };
 
   const sendOwnerCorrection = (item_id: string, corrected_user_id: string) => {
@@ -413,7 +533,16 @@ function MyBriefing({ personaId }: { personaId: string }) {
   };
 
   if (loading) return <div className="text-center py-12 text-stadium-muted">Loading briefing…</div>;
-  if (!data || !data.user) return <div className="text-center py-12 text-stadium-muted">No briefing yet. Run the cron to fetch sources.</div>;
+  if (error) {
+    return (
+      <ErrorState
+        title="Briefing unavailable"
+        message={error}
+        onRetry={() => setRetryNonce((n) => n + 1)}
+      />
+    );
+  }
+  if (!data || !data.user) return <div className="text-center py-12 text-stadium-muted">No briefing is available yet. New source signals will appear here once they are ready.</div>;
 
   const sectionKeys = Object.keys(data.sections || {}).sort(
     (a, b) => Object.keys(SOURCES).indexOf(a) - Object.keys(SOURCES).indexOf(b)
@@ -426,7 +555,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
         <div className="absolute -right-16 -top-16 w-64 h-64 bg-accent-blue/10 rounded-full blur-3xl"></div>
         <div className="relative">
           <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">{new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
-          <h1 className="font-display text-4xl tracking-wide text-white mb-3">GOOD MORNING, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
+          <h1 className="font-display text-4xl tracking-wide text-white mb-3">{timeOfDayGreeting()}, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
           {data.morning_brief ? (
             <div className="mt-2 pl-3 border-l-2 border-accent-blue">
               <p className="text-stadium-text leading-relaxed italic">{data.morning_brief}</p>
@@ -484,20 +613,52 @@ function TeamFeed() {
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("severity");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setError(null);
     const params = new URLSearchParams({ source: filter, sort });
     fetch(`/api/feed?${params}`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${r.status}`);
+        return j;
+      })
       .then((j) => {
+        if (!active) return;
         setItems(j.items || []);
         setSalesContext(j.sales_context || {});
         setEntityBadges(j.entity_badges || {});
-        setLoading(false);
       })
-      .catch(() => setLoading(false));
-  }, [filter, sort]);
+      .catch((e) => {
+        if (!active) return;
+        setError(getErrorMessage(e, "Could not load the team feed."));
+        setItems([]);
+        setSalesContext({});
+        setEntityBadges({});
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [filter, sort, retryNonce]);
+
+  const sendFeedback = async (item_id: string, action: string) => {
+    const res = await fetch("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ item_id, action }),
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -530,14 +691,15 @@ function TeamFeed() {
         </div>
       </div>
       {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
-        : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter, or run the cron to fetch sources.</div>
+        : error ? <ErrorState title="Feed unavailable" message={error} onRetry={() => setRetryNonce((n) => n + 1)} />
+        : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter or check back after the next source refresh.</div>
         : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} entityBadges={entityBadges[it.id]} onOwnerCorrect={(uid) => {
             fetch("/api/feedback", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ item_id: it.id, action: "thumbs_down", owner_correct: false, corrected_user_id: uid }),
             }).catch(() => {});
-          }} />)}</div>}
+          }} onFeedback={(a) => sendFeedback(it.id, a)} />)}</div>}
     </div>
   );
 }
@@ -694,6 +856,7 @@ function Search() {
   const [respMode, setRespMode] = useState<string>("");
   const [showDropped, setShowDropped] = useState(false);
   const [drawerCorpusId, setDrawerCorpusId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   // Search runs on explicit submit (Enter / button / suggestion click) — NOT
   // on every keystroke. Each call hits OpenAI's embeddings API; per-keystroke
@@ -704,13 +867,15 @@ function Search() {
     setHasSearched(true);
     setShowDropped(false);
     setDrawerCorpusId(null);
+    setError(null);
     try {
       const res = await fetch("/api/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query, mode }),
       });
-      const j = await res.json();
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
       setRespMode(j.mode || "");
       setCurator(j.curator || null);
       setCuratorStatus(j.curator_status || "");
@@ -723,6 +888,14 @@ function Search() {
         setKbItems([]);
         setSynthesis(null);
       }
+    } catch (e) {
+      setError(getErrorMessage(e, "Search failed."));
+      setResults([]);
+      setKbItems([]);
+      setSynthesis(null);
+      setCurator(null);
+      setCuratorStatus("");
+      setRespMode("");
     } finally { setLoading(false); }
   };
 
@@ -839,8 +1012,16 @@ function Search() {
         )}
       </div>
 
+      {hasSearched && error && !loading && (
+        <ErrorState
+          title={askMode === "knowledge_base" ? "Knowledge Base unavailable" : "Search unavailable"}
+          message={error}
+          onRetry={() => run(q, askMode)}
+        />
+      )}
+
       {/* Knowledge Base mode rendering */}
-      {hasSearched && askMode === "knowledge_base" && (loading
+      {hasSearched && !error && askMode === "knowledge_base" && (loading
         ? <div className="text-center py-12 text-stadium-muted">Asking the Knowledge Base…</div>
         : (() => {
             const citedSet = new Set((synthesis?.citations ?? []).filter((c) => c.cited_in_answer).map((c) => c.corpus_id));
@@ -905,7 +1086,7 @@ function Search() {
                   </div>
                   {kbItems.length === 0 ? (
                     <div className="text-center py-8 text-stadium-muted">
-                      No corpus rows matched. Ingest reference content via /knowledge-admin to surface this question.
+                      No Knowledge Base sources matched. Add reference material in Knowledge Admin to surface this question.
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -975,7 +1156,7 @@ function Search() {
       )}
 
       {/* Feed mode rendering — unchanged from v0.1 */}
-      {hasSearched && askMode === "feed" && (loading
+      {hasSearched && !error && askMode === "feed" && (loading
         ? <div className="text-center py-12 text-stadium-muted">Searching…</div>
         : (() => {
             const itemsById = new Map(results.map((r) => [r.id, r]));
@@ -1134,7 +1315,7 @@ function DealOpsCard({ card, tone, onMark }: { card: DealCard; tone: "renewal" |
             onClick={() => onMark(card.task_id!)}
             className="text-[10px] uppercase tracking-wider px-3 py-1.5 rounded border border-accent-blue/40 text-accent-blue hover:bg-accent-blue hover:text-stadium-bg transition-colors"
           >
-            Mark followed up
+            Record follow-up
           </button>
           {card.task_due_date && (
             <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">task due {card.task_due_date}</span>
@@ -1149,31 +1330,66 @@ function DealOps() {
   const [data, setData] = useState<MaintenanceDashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setError(null);
     fetch("/api/deals/maintenance/dashboard")
-      .then((r) => r.json())
-      .then((j) => {
-        setData(j);
-        setLoading(false);
+      .then(async (r) => {
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${r.status}`);
+        return j as MaintenanceDashboardResponse;
       })
-      .catch(() => setLoading(false));
+      .then((j) => {
+        if (!active) return;
+        setData(j);
+      })
+      .catch((e) => {
+        if (!active) return;
+        setError(getErrorMessage(e, "Could not load deal ops."));
+        setData(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [refreshNonce]);
 
   const markFollowup = async (taskId: string) => {
+    let shouldRefresh = false;
     try {
-      await fetch(`/api/tasks/${taskId}/mark-followup`, {
+      const res = await fetch(`/api/tasks/${taskId}/mark-followup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ completed: false }),
+        body: JSON.stringify({ note: "Follow-up recorded from Deal Ops." }),
       });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+      }
+      setError(null);
+      shouldRefresh = true;
+    } catch (e) {
+      setError(getErrorMessage(e, "Could not mark the task followed up."));
     } finally {
-      setRefreshNonce((n) => n + 1);
+      if (shouldRefresh) setRefreshNonce((n) => n + 1);
     }
   };
 
   if (loading) return <div className="text-center py-12 text-stadium-muted">Loading deal ops…</div>;
+  if (error && !data) {
+    return (
+      <ErrorState
+        title="Deal Ops unavailable"
+        message={error}
+        onRetry={() => setRefreshNonce((n) => n + 1)}
+      />
+    );
+  }
   if (!data) return <div className="text-center py-12 text-stadium-muted">No deal data yet.</div>;
 
   const empty =
@@ -1190,9 +1406,17 @@ function DealOps() {
         </p>
       </div>
 
+      {error && (
+        <ErrorState
+          title="Deal Ops action failed"
+          message={error}
+          onRetry={() => setRefreshNonce((n) => n + 1)}
+        />
+      )}
+
       {empty && (
         <div className="text-center py-12 text-stadium-muted">
-          No deals tracked yet. Run the demo seed migration or POST to /api/deals/upsert to populate.
+          No deals are tracked yet. Renewal and follow-up work will appear here once deals are added.
         </div>
       )}
 
