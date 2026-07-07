@@ -16,7 +16,7 @@
 // row state rolls back on failure.
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type {
   Brand,
@@ -68,6 +68,46 @@ const SPORT_CATEGORIES: PropertySportCategory[] = [
 
 type Tab = "queue" | "brands" | "properties";
 
+interface BrandDraft {
+  canonical_name: string;
+  aliasesRaw: string;
+  vertical: BrandVertical | "";
+  country: string;
+  region: string;
+  aor_name: string;
+  aor_contact: string;
+}
+
+interface PropertyDraft {
+  canonical_name: string;
+  aliasesRaw: string;
+  property_kind: PropertyKind;
+  sport_category: PropertySportCategory | "";
+  geography: string;
+}
+
+function brandToDraft(b: Brand): BrandDraft {
+  return {
+    canonical_name: b.canonical_name,
+    aliasesRaw: b.aliases.join(", "),
+    vertical: b.vertical ?? "",
+    country: b.country ?? "",
+    region: b.region ?? "",
+    aor_name: b.aor_name ?? "",
+    aor_contact: b.aor_contact ?? "",
+  };
+}
+
+function propertyToDraft(p: Property): PropertyDraft {
+  return {
+    canonical_name: p.canonical_name,
+    aliasesRaw: p.aliases.join(", "),
+    property_kind: p.property_kind,
+    sport_category: p.sport_category ?? "",
+    geography: p.geography ?? "",
+  };
+}
+
 function fmtConfidence(c: number | null): string {
   if (c === null || c === undefined) return "—";
   return `${(c * 100).toFixed(0)}%`;
@@ -108,11 +148,13 @@ function ReviewQueueTab({
   setRows,
   brands,
   properties,
+  onCreateBrandFromCandidate,
 }: {
   rows: HydratedReviewRow[];
   setRows: (rows: HydratedReviewRow[]) => void;
   brands: Brand[];
   properties: Property[];
+  onCreateBrandFromCandidate: (name: string) => void;
 }) {
   const [working, setWorking] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -279,6 +321,15 @@ function ReviewQueueTab({
                   {fmtConfidence(r.brand_match_confidence)}{" "}
                   {r.resolver_used_llm ? "· LLM" : "· heuristic"}
                 </div>
+                {r.candidate_new_brand_name && !r.candidate_brand_id && (
+                  <button
+                    type="button"
+                    onClick={() => onCreateBrandFromCandidate(r.candidate_new_brand_name!)}
+                    className="mt-2 text-[10px] uppercase tracking-widest font-display px-2.5 py-1 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10"
+                  >
+                    Create brand
+                  </button>
+                )}
                 {r.llm_rationale_brand && (
                   <div className="text-stadium-text/60 italic mt-1">
                     {r.llm_rationale_brand}
@@ -399,16 +450,32 @@ function ReviewQueueTab({
 function BrandsTab({
   brands,
   setBrands,
+  prefillName,
+  onPrefillUsed,
 }: {
   brands: Brand[];
   setBrands: (b: Brand[]) => void;
+  prefillName: string | null;
+  onPrefillUsed: () => void;
 }) {
   const [name, setName] = useState("");
   const [aliasesRaw, setAliasesRaw] = useState("");
   const [vertical, setVertical] = useState<BrandVertical | "">("");
   const [country, setCountry] = useState("");
+  const [region, setRegion] = useState("");
+  const [aorName, setAorName] = useState("");
+  const [aorContact, setAorContact] = useState("");
   const [working, setWorking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<BrandDraft | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!prefillName) return;
+    setName(prefillName);
+    onPrefillUsed();
+  }, [prefillName, onPrefillUsed]);
 
   const onCreate = async () => {
     if (name.trim().length === 0) return;
@@ -423,6 +490,9 @@ function BrandsTab({
           aliases: parseAliases(aliasesRaw),
           vertical: vertical || null,
           country: country.trim() || null,
+          region: region.trim() || null,
+          aor_name: aorName.trim() || null,
+          aor_contact: aorContact.trim() || null,
         }),
       });
       const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -441,7 +511,76 @@ function BrandsTab({
       setAliasesRaw("");
       setVertical("");
       setCountry("");
+      setRegion("");
+      setAorName("");
+      setAorContact("");
     } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const saveEdit = async (brand: Brand) => {
+    if (!draft || draft.canonical_name.trim().length === 0) return;
+    const previous = brands;
+    const optimistic: Brand = {
+      ...brand,
+      canonical_name: draft.canonical_name.trim(),
+      aliases: parseAliases(draft.aliasesRaw),
+      vertical: draft.vertical || null,
+      country: draft.country.trim() || null,
+      region: draft.region.trim() || null,
+      aor_name: draft.aor_name.trim() || null,
+      aor_contact: draft.aor_contact.trim() || null,
+    };
+    setWorking(true);
+    setErr(null);
+    setBrands(previous.map((b) => (b.id === brand.id ? optimistic : b)));
+    try {
+      const res = await fetch(`/api/entity-admin/brands/${brand.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          canonical_name: optimistic.canonical_name,
+          aliases: optimistic.aliases,
+          vertical: optimistic.vertical,
+          country: optimistic.country,
+          region: optimistic.region,
+          aor_name: optimistic.aor_name,
+          aor_contact: optimistic.aor_contact,
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+      const saved = j.brand as Brand;
+      setBrands(previous.map((b) => (b.id === brand.id ? saved : b)).sort((a, b) => a.canonical_name.localeCompare(b.canonical_name)));
+      setEditingId(null);
+      setDraft(null);
+    } catch (e) {
+      setBrands(previous);
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const deleteBrand = async (brand: Brand) => {
+    const previous = brands;
+    setWorking(true);
+    setErr(null);
+    setBrands(previous.filter((b) => b.id !== brand.id));
+    try {
+      const res = await fetch(`/api/entity-admin/brands/${brand.id}`, { method: "DELETE" });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+      setDeleteConfirmId(null);
+      if (editingId === brand.id) {
+        setEditingId(null);
+        setDraft(null);
+      }
+    } catch (e) {
+      setBrands(previous);
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
       setWorking(false);
@@ -489,6 +628,29 @@ function BrandsTab({
             className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
           />
         </div>
+        <div className="grid grid-cols-3 gap-2">
+          <input
+            type="text"
+            value={region}
+            onChange={(e) => setRegion(e.target.value)}
+            placeholder="Region"
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+          />
+          <input
+            type="text"
+            value={aorName}
+            onChange={(e) => setAorName(e.target.value)}
+            placeholder="AOR name"
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+          />
+          <input
+            type="text"
+            value={aorContact}
+            onChange={(e) => setAorContact(e.target.value)}
+            placeholder="AOR contact"
+            className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white placeholder:text-stadium-text/30"
+          />
+        </div>
         <button
           onClick={onCreate}
           disabled={working || name.trim().length === 0}
@@ -514,8 +676,46 @@ function BrandsTab({
         {brands.map((b) => (
           <div
             key={b.id}
-            className="rounded-lg border border-stadium-border bg-stadium-panel/40 px-3 py-2 text-sm"
+            onClick={() => {
+              if (editingId === b.id) return;
+              setEditingId(b.id);
+              setDraft(brandToDraft(b));
+              setDeleteConfirmId(null);
+              setErr(null);
+            }}
+            className="rounded-lg border border-stadium-border bg-stadium-panel/40 px-3 py-2 text-sm cursor-pointer hover:border-accent-blue/40"
           >
+            {editingId === b.id && draft ? (
+              <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+                <input value={draft.canonical_name} onChange={(e) => setDraft({ ...draft, canonical_name: e.target.value })} className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                <input value={draft.aliasesRaw} onChange={(e) => setDraft({ ...draft, aliasesRaw: e.target.value })} className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                <div className="grid grid-cols-3 gap-2">
+                  <select value={draft.vertical} onChange={(e) => setDraft({ ...draft, vertical: e.target.value as BrandVertical | "" })} className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white">
+                    <option value="">— vertical —</option>
+                    {BRAND_VERTICALS.map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                  <input value={draft.country} onChange={(e) => setDraft({ ...draft, country: e.target.value })} placeholder="Country" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                  <input value={draft.region} onChange={(e) => setDraft({ ...draft, region: e.target.value })} placeholder="Region" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input value={draft.aor_name} onChange={(e) => setDraft({ ...draft, aor_name: e.target.value })} placeholder="AOR name" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                  <input value={draft.aor_contact} onChange={(e) => setDraft({ ...draft, aor_contact: e.target.value })} placeholder="AOR contact" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                </div>
+                <div className="flex gap-2 flex-wrap">
+                  <button onClick={() => saveEdit(b)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-accent-blue/20 border border-accent-blue/50 text-accent-blue disabled:opacity-50">Save</button>
+                  <button onClick={() => { setEditingId(null); setDraft(null); setDeleteConfirmId(null); }} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 disabled:opacity-50">Cancel</button>
+                  {deleteConfirmId === b.id ? (
+                    <>
+                      <button onClick={() => deleteBrand(b)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 disabled:opacity-50">Confirm delete</button>
+                      <button onClick={() => setDeleteConfirmId(null)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 disabled:opacity-50">Keep</button>
+                    </>
+                  ) : (
+                    <button onClick={() => setDeleteConfirmId(b.id)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-red-500/30 text-red-300 disabled:opacity-50">Delete</button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
             <div className="flex items-baseline justify-between gap-3">
               <span className="text-white font-medium">{b.canonical_name}</span>
               <span className="text-xs text-stadium-text/50">
@@ -526,6 +726,13 @@ function BrandsTab({
               <div className="text-xs text-stadium-text/60 mt-0.5">
                 aliases: {b.aliases.join(", ")}
               </div>
+            )}
+            {(b.aor_name || b.aor_contact) && (
+              <div className="text-xs text-stadium-text/50 mt-0.5">
+                AOR: {[b.aor_name, b.aor_contact].filter(Boolean).join(" · ")}
+              </div>
+            )}
+              </>
             )}
           </div>
         ))}
@@ -552,6 +759,9 @@ function PropertiesTab({
   const [geography, setGeography] = useState("");
   const [working, setWorking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<PropertyDraft | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const onCreate = async () => {
     if (name.trim().length === 0) return;
@@ -585,6 +795,68 @@ function PropertiesTab({
       setSport("");
       setGeography("");
     } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const saveEdit = async (property: Property) => {
+    if (!draft || draft.canonical_name.trim().length === 0) return;
+    const previous = properties;
+    const optimistic: Property = {
+      ...property,
+      canonical_name: draft.canonical_name.trim(),
+      aliases: parseAliases(draft.aliasesRaw),
+      property_kind: draft.property_kind,
+      sport_category: draft.sport_category || null,
+      geography: draft.geography.trim() || null,
+    };
+    setWorking(true);
+    setErr(null);
+    setProperties(previous.map((p) => (p.id === property.id ? optimistic : p)));
+    try {
+      const res = await fetch(`/api/entity-admin/properties/${property.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          canonical_name: optimistic.canonical_name,
+          aliases: optimistic.aliases,
+          property_kind: optimistic.property_kind,
+          sport_category: optimistic.sport_category,
+          geography: optimistic.geography,
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+      const saved = j.property as Property;
+      setProperties(previous.map((p) => (p.id === property.id ? saved : p)).sort((a, b) => a.canonical_name.localeCompare(b.canonical_name)));
+      setEditingId(null);
+      setDraft(null);
+    } catch (e) {
+      setProperties(previous);
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const deleteProperty = async (property: Property) => {
+    const previous = properties;
+    setWorking(true);
+    setErr(null);
+    setProperties(previous.filter((p) => p.id !== property.id));
+    try {
+      const res = await fetch(`/api/entity-admin/properties/${property.id}`, { method: "DELETE" });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+      setDeleteConfirmId(null);
+      if (editingId === property.id) {
+        setEditingId(null);
+        setDraft(null);
+      }
+    } catch (e) {
+      setProperties(previous);
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
       setWorking(false);
@@ -667,8 +939,44 @@ function PropertiesTab({
         {properties.map((p) => (
           <div
             key={p.id}
-            className="rounded-lg border border-stadium-border bg-stadium-panel/40 px-3 py-2 text-sm"
+            onClick={() => {
+              if (editingId === p.id) return;
+              setEditingId(p.id);
+              setDraft(propertyToDraft(p));
+              setDeleteConfirmId(null);
+              setErr(null);
+            }}
+            className="rounded-lg border border-stadium-border bg-stadium-panel/40 px-3 py-2 text-sm cursor-pointer hover:border-accent-blue/40"
           >
+            {editingId === p.id && draft ? (
+              <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+                <input value={draft.canonical_name} onChange={(e) => setDraft({ ...draft, canonical_name: e.target.value })} className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                <input value={draft.aliasesRaw} onChange={(e) => setDraft({ ...draft, aliasesRaw: e.target.value })} className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                <div className="grid grid-cols-3 gap-2">
+                  <select value={draft.property_kind} onChange={(e) => setDraft({ ...draft, property_kind: e.target.value as PropertyKind })} className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white">
+                    {PROPERTY_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+                  </select>
+                  <select value={draft.sport_category} onChange={(e) => setDraft({ ...draft, sport_category: e.target.value as PropertySportCategory | "" })} className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white">
+                    <option value="">— sport —</option>
+                    {SPORT_CATEGORIES.map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                  <input value={draft.geography} onChange={(e) => setDraft({ ...draft, geography: e.target.value })} placeholder="Geography" className="bg-stadium-bg border border-stadium-border rounded-lg px-3 py-2 text-sm text-white" />
+                </div>
+                <div className="flex gap-2 flex-wrap">
+                  <button onClick={() => saveEdit(p)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-accent-blue/20 border border-accent-blue/50 text-accent-blue disabled:opacity-50">Save</button>
+                  <button onClick={() => { setEditingId(null); setDraft(null); setDeleteConfirmId(null); }} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 disabled:opacity-50">Cancel</button>
+                  {deleteConfirmId === p.id ? (
+                    <>
+                      <button onClick={() => deleteProperty(p)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 disabled:opacity-50">Confirm delete</button>
+                      <button onClick={() => setDeleteConfirmId(null)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 disabled:opacity-50">Keep</button>
+                    </>
+                  ) : (
+                    <button onClick={() => setDeleteConfirmId(p.id)} disabled={working} className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-red-500/30 text-red-300 disabled:opacity-50">Delete</button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <>
             <div className="flex items-baseline justify-between gap-3">
               <span className="text-white font-medium">{p.canonical_name}</span>
               <span className="text-xs text-stadium-text/50">
@@ -680,6 +988,8 @@ function PropertiesTab({
               <div className="text-xs text-stadium-text/60 mt-0.5">
                 aliases: {p.aliases.join(", ")}
               </div>
+            )}
+              </>
             )}
           </div>
         ))}
@@ -702,6 +1012,37 @@ export default function EntityAdmin({
   const [brands, setBrands] = useState<Brand[]>(initialBrands);
   const [properties, setProperties] = useState<Property[]>(initialProperties);
   const [queue, setQueue] = useState<HydratedReviewRow[]>(initialQueue);
+  const [brandPrefill, setBrandPrefill] = useState<string | null>(null);
+  const [tabLoading, setTabLoading] = useState<Tab | null>(null);
+  const [tabErr, setTabErr] = useState<string | null>(null);
+
+  const refetchTab = async (next: Tab) => {
+    setTabLoading(next);
+    setTabErr(null);
+    try {
+      const url =
+        next === "queue"
+          ? "/api/entity-admin/review-queue?status=pending"
+          : next === "brands"
+            ? "/api/entity-admin/brands"
+            : "/api/entity-admin/properties";
+      const res = await fetch(url);
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+      if (next === "queue") setQueue((j.entries as HydratedReviewRow[]) || []);
+      if (next === "brands") setBrands((j.brands as Brand[]) || []);
+      if (next === "properties") setProperties((j.properties as Property[]) || []);
+    } catch (e) {
+      setTabErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTabLoading(null);
+    }
+  };
+
+  const activateTab = (next: Tab) => {
+    setTab(next);
+    void refetchTab(next);
+  };
 
   return (
     <main className="min-h-screen bg-stadium-bg text-stadium-text px-6 py-8">
@@ -735,7 +1076,7 @@ export default function EntityAdmin({
           ).map((t) => (
             <button
               key={t.id}
-              onClick={() => setTab(t.id)}
+              onClick={() => activateTab(t.id)}
               className={`px-4 py-2 text-xs uppercase tracking-widest font-display border-b-2 -mb-px transition-colors ${
                 tab === t.id
                   ? "border-accent-blue text-accent-blue"
@@ -747,16 +1088,34 @@ export default function EntityAdmin({
           ))}
         </div>
 
+        {tabErr && (
+          <div className="mb-4 rounded-lg bg-red-500/10 border border-red-500/40 text-red-300 text-xs px-3 py-2">
+            {tabErr}
+          </div>
+        )}
+        {tabLoading === tab && (
+          <div className="mb-4 text-xs text-stadium-text/50 italic">Refreshing…</div>
+        )}
+
         {tab === "queue" && (
           <ReviewQueueTab
             rows={queue}
             setRows={setQueue}
             brands={brands}
             properties={properties}
+            onCreateBrandFromCandidate={(candidateName) => {
+              setBrandPrefill(candidateName);
+              activateTab("brands");
+            }}
           />
         )}
         {tab === "brands" && (
-          <BrandsTab brands={brands} setBrands={setBrands} />
+          <BrandsTab
+            brands={brands}
+            setBrands={setBrands}
+            prefillName={brandPrefill}
+            onPrefillUsed={() => setBrandPrefill(null)}
+          />
         )}
         {tab === "properties" && (
           <PropertiesTab
