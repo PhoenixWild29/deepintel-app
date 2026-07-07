@@ -229,15 +229,6 @@ export default function RevenueEngine() {
   const [prospectsError, setProspectsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Strategy state and fetch are intentionally retained even though
-  // the pane is not rendered — keeps the data path warm for an easy
-  // re-enable. The setters are still called by the fetch effect below.
-  /* eslint-disable @typescript-eslint/no-unused-vars */
-  const [_strategy, setStrategy] = useState<string | null>(null);
-  const [_strategyLoading, setStrategyLoading] = useState(true);
-  const [_strategyError, setStrategyError] = useState<string | null>(null);
-  /* eslint-enable @typescript-eslint/no-unused-vars */
-
   // Per-item Implementation.md results. Cache by item_id so re-picking
   // the same prospect doesn't re-fire the LLM call. inFlight tracks
   // which item_ids currently have an outstanding POST so rapid clicks
@@ -331,20 +322,6 @@ export default function RevenueEngine() {
       })
       .catch((e) => setProspectsError(e instanceof Error ? e.message : String(e)))
       .finally(() => setProspectsLoading(false));
-
-    setStrategyLoading(true);
-    fetch("/api/revenue-engine/strategy")
-      .then(async (r) => {
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-        return j;
-      })
-      .then((j) => {
-        setStrategy(j.markdown || "");
-        setStrategyError(null);
-      })
-      .catch((e) => setStrategyError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setStrategyLoading(false));
   }, []);
 
   // Kick off Implementation.md generation when a prospect gets selected.
@@ -1167,11 +1144,9 @@ export default function RevenueEngine() {
         </div>
       )}
 
-      {/* Two panes — Implementation + Outreach. Strategy state and
-          fetch are kept intact above (server-side generation still
-          grounds in Strategy.md), but the pane itself is intentionally
-          not rendered: end users (Dave/Steve) don't need to see the
-          internal strategic positioning document. */}
+      {/* Two panes — Implementation + Outreach. Server-side generation
+          still grounds in Strategy.md, but the strategy document itself
+          is intentionally not rendered for end users. */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <MarkdownPane
           title="IMPLEMENTATION"
@@ -1298,12 +1273,14 @@ export default function RevenueEngine() {
         </div>
       </div>
 
-      {/* SO-2: Oversight flag panel.
-          Per Spec_Order_2 §4 the pane only renders when there are open
-          flags. Resolved flags slide out (SO-3 will move resolved rows
-          to a separate view). Buttons are visually disabled placeholders
-          here — handlers ship in SO-3 along with the High-flag block on
-          the approval gate. */}
+      {selected && cascadeMessage && (
+        <div className="px-3 py-2 rounded-lg border border-accent-blue/40 bg-accent-blue/10 text-xs text-accent-blue">
+          {cascadeMessage}
+        </div>
+      )}
+
+      {/* SO-2: Oversight flag panel. The pane only renders when there
+          are open flags; resolved flags slide out of this view. */}
       {selected && oversightLoading && !currentOversight && (
         <div className="bg-stadium-panel border border-stadium-border rounded-xl p-4 text-stadium-muted text-xs italic">
           Checking for oversight flags…
@@ -1334,13 +1311,6 @@ export default function RevenueEngine() {
               )}
             </div>
           </div>
-
-          {cascadeMessage && (
-            <div className="mb-3 px-3 py-2 rounded-lg border border-accent-blue/40 bg-accent-blue/10 text-xs text-accent-blue">
-              {cascadeMessage}
-            </div>
-          )}
-
           <div className="space-y-3">
             {currentOversight.entries.map((flag: OversightFlag) => {
               const sevColor =
