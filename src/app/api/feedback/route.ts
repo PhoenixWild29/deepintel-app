@@ -27,7 +27,7 @@ export const dynamic = "force-dynamic";
 
 const VALID_ACTIONS = new Set(["open", "dismiss", "forward", "thumbs_up", "thumbs_down", "save"]);
 const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
   // B4b: derive user_id from the Supabase session's app_metadata, not
