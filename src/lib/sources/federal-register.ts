@@ -32,7 +32,19 @@ async function fetchOne(q: string, agency: string, tag: string): Promise<RawItem
   params.set("order", "newest");
 
   const url = `${ROOT}?${params.toString()}`;
-  const res = await fetch(url, { headers: { "User-Agent": "DeepIntel-bot" } });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { "User-Agent": "DeepIntel-bot" },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+      console.warn("[federal-register] fetch timeout after 10000ms");
+      return [];
+    }
+    throw e;
+  }
   if (!res.ok) {
     console.warn(`[federal-register] ${q}: HTTP ${res.status}`);
     return [];

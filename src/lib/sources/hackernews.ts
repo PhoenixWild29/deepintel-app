@@ -56,7 +56,19 @@ async function fetchOne(topic: Topic): Promise<RawItem[]> {
     numericFilters: `points>=${MIN_POINTS}`,
   });
   const url = `${ROOT}?${params.toString()}`;
-  const res = await fetch(url, { headers: { "User-Agent": UA } });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { "User-Agent": UA },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+      console.warn(`[hackernews] ${topic.query}: timeout after 10000ms`);
+      return [];
+    }
+    throw e;
+  }
   if (!res.ok) {
     console.warn(`[hackernews] ${topic.query}: HTTP ${res.status}`);
     return [];

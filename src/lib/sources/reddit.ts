@@ -47,7 +47,19 @@ interface AtomEntry {
 
 async function fetchOne(target: SubredditTarget): Promise<RawItem[]> {
   const url = `https://www.reddit.com/r/${encodeURIComponent(target.sub)}/new.rss?limit=${PER_SUB_LIMIT}`;
-  const res = await fetch(url, { headers: { "User-Agent": UA } });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { "User-Agent": UA },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+      console.warn(`[reddit] r/${target.sub}: timeout after 10000ms`);
+      return [];
+    }
+    throw e;
+  }
   if (!res.ok) {
     console.warn(`[reddit] r/${target.sub}: HTTP ${res.status}`);
     return [];

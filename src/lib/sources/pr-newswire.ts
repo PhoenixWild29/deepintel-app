@@ -51,7 +51,19 @@ interface RssItem {
 }
 
 async function fetchOne(feed: Feed): Promise<RawItem[]> {
-  const res = await fetch(feed.url, { headers: { "User-Agent": UA } });
+  let res: Response;
+  try {
+    res = await fetch(feed.url, {
+      headers: { "User-Agent": UA },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+      console.warn(`[pr-newswire] ${feed.url}: timeout after 10000ms`);
+      return [];
+    }
+    throw e;
+  }
   if (!res.ok) {
     console.warn(`[pr-newswire] ${feed.url}: HTTP ${res.status}`);
     return [];

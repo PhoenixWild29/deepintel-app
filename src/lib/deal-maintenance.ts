@@ -167,7 +167,12 @@ export async function runDealMaintenance(
         status: "sent",
         sent_at: new Date().toISOString(),
       });
-      if (!revErr) stats.reminders_inserted++;
+      if (revErr) {
+        console.warn(`[deal-maintenance] renewal reminder insert error for deal ${deal.id}: ${revErr.message}`);
+        stats.errors++;
+      } else {
+        stats.reminders_inserted++;
+      }
     }
   }
 
@@ -192,7 +197,7 @@ export async function runDealMaintenance(
       .eq("id", row.id);
     if (!updErr) {
       stats.overdue_marked++;
-      await supa.from("reminder_events").insert({
+      const { error: reminderErr } = await supa.from("reminder_events").insert({
         deal_id: row.deal_id,
         task_id: row.id,
         user_id: row.assigned_user_id,
@@ -202,7 +207,12 @@ export async function runDealMaintenance(
         status: "sent",
         sent_at: new Date().toISOString(),
       });
-      stats.reminders_inserted++;
+      if (reminderErr) {
+        console.warn(`[deal-maintenance] overdue reminder insert error for task ${row.id}: ${reminderErr.message}`);
+        stats.errors++;
+      } else {
+        stats.reminders_inserted++;
+      }
     }
   }
 
@@ -213,11 +223,15 @@ export async function runDealMaintenance(
   ageCutoff.setUTCDate(ageCutoff.getUTCDate() - ESCALATION_AGE_DAYS);
   const ageIso = ageCutoff.toISOString();
 
-  const { data: agedRows } = await supa
+  const { data: agedRows, error: agedErr } = await supa
     .from("deal_tasks")
     .select("id, deal_id, assigned_user_id, last_follow_up_at, escalation_state, created_at")
     .eq("status", "open")
     .neq("escalation_state", "aged");
+  if (agedErr) {
+    console.warn("[deal-maintenance] aged task fetch error:", agedErr.message);
+    stats.errors++;
+  }
   const aged = (agedRows as DealTaskRow[] | null) || [];
   for (const t of aged) {
     const lastTouch = t.last_follow_up_at || (t as DealTaskRow & { created_at?: string }).created_at;
@@ -228,7 +242,7 @@ export async function runDealMaintenance(
       .eq("id", t.id);
     if (!updErr) {
       stats.escalations++;
-      await supa.from("reminder_events").insert({
+      const { error: reminderErr } = await supa.from("reminder_events").insert({
         deal_id: t.deal_id,
         task_id: t.id,
         user_id: t.assigned_user_id,
@@ -238,7 +252,12 @@ export async function runDealMaintenance(
         status: "sent",
         sent_at: new Date().toISOString(),
       });
-      stats.reminders_inserted++;
+      if (reminderErr) {
+        console.warn(`[deal-maintenance] escalation reminder insert error for task ${t.id}: ${reminderErr.message}`);
+        stats.errors++;
+      } else {
+        stats.reminders_inserted++;
+      }
     }
   }
 
