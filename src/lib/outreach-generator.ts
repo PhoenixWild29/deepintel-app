@@ -433,28 +433,36 @@ export async function generateOutreach(input: OutreachInput): Promise<OutreachRu
     systemBlocks.push({ type: "text" as const, text: OUTREACH_COMMS_HISTORY_RULE });
   }
 
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+
   const callPromise = claude.messages
-    .create({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      system: systemBlocks,
-      messages: [{ role: "user", content: userText }],
-    })
+    .create(
+      {
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        system: systemBlocks,
+        messages: [{ role: "user", content: userText }],
+      },
+      { signal: abortController.signal }
+    )
     .then((r) => ({ ok: true as const, response: r }))
     .catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
-      console.warn("[revenue_engine_outreach] claude error:", msg);
-      return { ok: false as const, error: msg };
+      const isAbort =
+        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
+        abortController.signal.aborted;
+      if (!isAbort) {
+        console.warn("[revenue_engine_outreach] claude error:", msg);
+      }
+      return { ok: false as const, error: msg, isAbort };
     });
 
-  const timeoutPromise = new Promise<{ ok: false; timedOut: true }>((resolve) =>
-    setTimeout(() => resolve({ ok: false as const, timedOut: true }), TIMEOUT_MS)
-  );
-
-  const race = await Promise.race([callPromise, timeoutPromise]);
+  const race = await callPromise;
+  clearTimeout(timeoutHandle);
 
   if (!race.ok) {
-    const status: OutreachStatus = "timedOut" in race ? "timeout" : "error";
+    const status: OutreachStatus = race.isAbort ? "timeout" : "error";
     return { ...empty, status, duration_ms: Date.now() - t0 };
   }
 

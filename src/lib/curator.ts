@@ -246,31 +246,39 @@ export async function curateSearchResults(
   const inputIds = new Set(items.map((i) => i.id));
   const userText = userPrompt(query, items);
 
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+
   const callPromise = claude.messages
-    .create({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      system: [
-        { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
-        { type: "text", text: CURATOR_SYSTEM_BLOCK },
-      ],
-      messages: [{ role: "user", content: userText }],
-    })
+    .create(
+      {
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        system: [
+          { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
+          { type: "text", text: CURATOR_SYSTEM_BLOCK },
+        ],
+        messages: [{ role: "user", content: userText }],
+      },
+      { signal: abortController.signal }
+    )
     .then((r) => ({ ok: true as const, response: r }))
     .catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
-      console.warn("[ask_curator] claude call error:", msg);
-      return { ok: false as const, error: msg };
+      const isAbort =
+        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
+        abortController.signal.aborted;
+      if (!isAbort) {
+        console.warn("[ask_curator] claude call error:", msg);
+      }
+      return { ok: false as const, error: msg, isAbort };
     });
 
-  const timeoutPromise = new Promise<{ ok: false; timedOut: true }>((resolve) =>
-    setTimeout(() => resolve({ ok: false as const, timedOut: true }), TIMEOUT_MS)
-  );
-
-  const race = await Promise.race([callPromise, timeoutPromise]);
+  const race = await callPromise;
+  clearTimeout(timeoutHandle);
 
   if (!race.ok) {
-    const status: CuratorStatus = "timedOut" in race ? "timeout" : "error";
+    const status: CuratorStatus = race.isAbort ? "timeout" : "error";
     return { ...empty, status, duration_ms: Date.now() - t0 };
   }
 

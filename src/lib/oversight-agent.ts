@@ -359,11 +359,15 @@ export async function runOversightAgent(input: OversightAgentInput): Promise<Ove
 
   const userText = buildUserPrompt(input, entity.block);
 
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+
   const callPromise = claude.messages
-    .create({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      system: [
+    .create(
+      {
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        system: [
         // Cached SportsBiz domain context (cache-read pricing). Same
         // shared cached prefix as every other Revenue Engine agent.
         { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
@@ -371,24 +375,28 @@ export async function runOversightAgent(input: OversightAgentInput): Promise<Ove
         { type: "text", text: OVERSIGHT_VERBATIM_SYSTEM_PROMPT },
         // Additive task-scoping block — JSON-only output format.
         { type: "text", text: OVERSIGHT_TASK_SCOPING_BLOCK },
-      ],
-      messages: [{ role: "user", content: userText }],
-    })
+        ],
+        messages: [{ role: "user", content: userText }],
+      },
+      { signal: abortController.signal }
+    )
     .then((r) => ({ ok: true as const, response: r }))
     .catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
-      console.warn("[oversight_agent] claude error:", msg);
-      return { ok: false as const, error: msg };
+      const isAbort =
+        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
+        abortController.signal.aborted;
+      if (!isAbort) {
+        console.warn("[oversight_agent] claude error:", msg);
+      }
+      return { ok: false as const, error: msg, isAbort };
     });
 
-  const timeoutPromise = new Promise<{ ok: false; timedOut: true }>((resolve) =>
-    setTimeout(() => resolve({ ok: false as const, timedOut: true }), TIMEOUT_MS)
-  );
-
-  const race = await Promise.race([callPromise, timeoutPromise]);
+  const race = await callPromise;
+  clearTimeout(timeoutHandle);
 
   if (!race.ok) {
-    const status: OversightAgentStatus = "timedOut" in race ? "timeout" : "error";
+    const status: OversightAgentStatus = race.isAbort ? "timeout" : "error";
     return { ...empty, status, duration_ms: Date.now() - t0 };
   }
 
