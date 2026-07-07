@@ -198,35 +198,43 @@ export async function runStrategyDevAgent(
 
   const userText = buildUserPrompt(input);
 
+  const abortController = new AbortController();
+  const timeoutHandle = setTimeout(() => abortController.abort(), TIMEOUT_MS);
+
   const callPromise = claude.messages
-    .create({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      system: [
+    .create(
+      {
+        model: MODEL,
+        max_tokens: MAX_TOKENS,
+        system: [
         // Cached SportsBiz domain context (cache-read pricing).
         { type: "text", text: SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
         // Verbatim §3 spec prompt — the policy.
         { type: "text", text: STRATEGY_DEV_VERBATIM_SYSTEM_PROMPT },
         // Additive task-scoping — heading shape + length cap.
         { type: "text", text: STRATEGY_DEV_TASK_SCOPING_BLOCK },
-      ],
-      messages: [{ role: "user", content: userText }],
-    })
+        ],
+        messages: [{ role: "user", content: userText }],
+      },
+      { signal: abortController.signal }
+    )
     .then((r) => ({ ok: true as const, response: r }))
     .catch((e: unknown) => {
       const msg = e instanceof Error ? e.message : String(e);
-      console.warn("[strategy_dev_agent] claude error:", msg);
-      return { ok: false as const, error: msg };
+      const isAbort =
+        (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) ||
+        abortController.signal.aborted;
+      if (!isAbort) {
+        console.warn("[strategy_dev_agent] claude error:", msg);
+      }
+      return { ok: false as const, error: msg, isAbort };
     });
 
-  const timeoutPromise = new Promise<{ ok: false; timedOut: true }>((resolve) =>
-    setTimeout(() => resolve({ ok: false as const, timedOut: true }), TIMEOUT_MS)
-  );
-
-  const race = await Promise.race([callPromise, timeoutPromise]);
+  const race = await callPromise;
+  clearTimeout(timeoutHandle);
 
   if (!race.ok) {
-    const status: StrategyDevAgentStatus = "timedOut" in race ? "timeout" : "error";
+    const status: StrategyDevAgentStatus = race.isAbort ? "timeout" : "error";
     return { ...empty, status, duration_ms: Date.now() - t0 };
   }
 
