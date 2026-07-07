@@ -78,11 +78,21 @@ interface RssItem {
 
 async function fetchOne(query: Query, perQueryLimit = 5): Promise<RawItem[]> {
   const url = buildUrl(query.q);
-  const res = await fetch(url, {
-    // Set a UA — Google can return empty without one.
-    headers: { "User-Agent": "Mozilla/5.0 (DeepIntel-bot)" },
-    // 10s timeout via AbortController if you want; basic for v0.1.
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      // Set a UA — Google can return empty without one.
+      headers: { "User-Agent": "Mozilla/5.0 (DeepIntel-bot)" },
+      signal: AbortSignal.timeout(10_000),
+      // 10s timeout via AbortController if you want; basic for v0.1.
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+      console.warn("[google-news] fetch timeout after 10000ms");
+      return [];
+    }
+    throw e;
+  }
   if (!res.ok) {
     console.warn(`[google-news] ${query.q}: HTTP ${res.status}`);
     return [];

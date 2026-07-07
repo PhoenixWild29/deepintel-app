@@ -218,6 +218,7 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
   const response = await claude.messages.create({
     model: MODEL,
     max_tokens: 600,
+    temperature: 0.2,
     system: [
       {
         type: "text",

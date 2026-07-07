@@ -13,7 +13,7 @@ const COMPANIES: { name: string; cik: string; tag: string }[] = [
 ];
 
 // EDGAR requires a User-Agent with contact info per their fair-use policy.
-const UA = "DeepIntel research-prototype contact@example.com";
+const UA = "DeepIntel/0.1 (SportsBiz research; sshamber01@gmail.com)";
 
 interface Recent {
   accessionNumber: string[];
@@ -26,7 +26,19 @@ interface Recent {
 
 async function fetchSubmissions(cik: string): Promise<Recent | null> {
   const url = `https://data.sec.gov/submissions/CIK${cik}.json`;
-  const res = await fetch(url, { headers: { "User-Agent": UA } });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { "User-Agent": UA },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e: unknown) {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+      console.warn(`[sec-edgar] ${cik}: timeout after 10000ms`);
+      return null;
+    }
+    throw e;
+  }
   if (!res.ok) {
     console.warn(`[sec-edgar] ${cik}: HTTP ${res.status}`);
     return null;

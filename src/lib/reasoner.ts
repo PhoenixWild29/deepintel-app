@@ -25,6 +25,7 @@ export interface ReasonResult {
   // exhaustion, expired key, retired model) is diagnosable from the response
   // alone, without digging through Vercel logs.
   sample_error?: string;
+  dedup_errors?: string[];
 }
 
 /**
@@ -46,7 +47,11 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
   const externalIds = rawItems.map((i) => i.external_id);
   const existingSet = new Set<string>();
   const DEDUP_BATCH = 20;
+  let dedupChunks = 0;
+  let dedupFailures = 0;
+  const dedupErrors: string[] = [];
   for (let i = 0; i < externalIds.length; i += DEDUP_BATCH) {
+    dedupChunks++;
     const chunk = externalIds.slice(i, i + DEDUP_BATCH);
     const { data, error } = await supa
       .from("items")
@@ -54,11 +59,20 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
       .in("external_id", chunk);
     if (error) {
       console.warn(`[reasoner] dedup chunk ${i}: ${error.message}`);
+      dedupFailures++;
+      dedupErrors.push(`dedup chunk ${i}: ${error.message}`.slice(0, 300));
       continue;
     }
     for (const row of (data as { external_id: string }[] | null) || []) {
       existingSet.add(row.external_id);
     }
+  }
+  if (dedupChunks > 0 && dedupFailures === dedupChunks) {
+    result.errors = dedupFailures;
+    result.dedup_errors = dedupErrors;
+    result.sample_error = dedupErrors[0];
+    console.warn(`[reasoner] all ${dedupChunks} dedup chunks failed; aborting scoring phase`);
+    return result;
   }
   const newItems = rawItems.filter((i) => !existingSet.has(i.external_id));
   result.skipped_existing = rawItems.length - newItems.length;

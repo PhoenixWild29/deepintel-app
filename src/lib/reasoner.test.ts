@@ -165,4 +165,16 @@ describe("reasonAndStore", () => {
     expect(upsertedRows).toHaveLength(2);
     expect(upsertedRows.every((r) => (r as { embedding: unknown }).embedding === null)).toBe(true);
   });
+
+  it("(e) aborts scoring if every dedup chunk fails", async () => {
+    makeSupaStub({
+      selectIn: () => ({ data: null, error: { message: "dedup unavailable" } }),
+    });
+    const res = await reasonAndStore([rawItem("a"), rawItem("b")]);
+    expect(scoreItemMock).not.toHaveBeenCalled();
+    expect(res.errors).toBe(1);
+    expect(res.inserted).toBe(0);
+    expect(res.sample_error).toContain("dedup unavailable");
+    expect(res.dedup_errors).toEqual(["dedup chunk 0: dedup unavailable"]);
+  });
 });

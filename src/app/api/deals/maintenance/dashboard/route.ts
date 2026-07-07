@@ -88,6 +88,9 @@ export async function GET() {
   const supa = getServiceClient();
   const today = todayUtc();
   const horizon = daysFromNow(RENEWAL_WINDOW_DAYS);
+  let upcomingRenewalsError: string | null = null;
+  let overdueFollowupsError: string | null = null;
+  let escalationsError: string | null = null;
 
   // 1) Upcoming renewals — deals with renewal_target_date within window.
   const { data: dealsRows, error: dealsErr } = await supa
@@ -97,22 +100,30 @@ export async function GET() {
     .gte("renewal_target_date", today)
     .lte("renewal_target_date", horizon)
     .order("renewal_target_date", { ascending: true });
-  if (dealsErr) return NextResponse.json({ error: dealsErr.message }, { status: 500 });
-  const deals = (dealsRows as DealJoinRow[] | null) || [];
+  if (dealsErr) {
+    console.warn("[deals-dashboard] upcoming renewals query error:", dealsErr.message);
+    upcomingRenewalsError = dealsErr.message;
+  }
+  const deals = dealsErr ? [] : (dealsRows as DealJoinRow[] | null) || [];
   const dealIds = deals.map((d) => d.id);
 
   // Pull tasks + assignee profile for these deals.
   const tasksByDeal = new Map<string, TaskJoinRow>();
   if (dealIds.length > 0) {
-    const { data: taskRows } = await supa
+    const { data: taskRows, error: taskErr } = await supa
       .from("deal_tasks")
       .select("id, deal_id, due_date, status, escalation_state, assigned_user_id, profiles:assigned_user_id(name)")
       .eq("task_type", "renewal_outreach")
       .in("deal_id", dealIds)
       .order("created_at", { ascending: false });
-    for (const t of (taskRows as TaskJoinRow[] | null) || []) {
-      // Keep newest first; only one row per deal.
-      if (!tasksByDeal.has(t.deal_id)) tasksByDeal.set(t.deal_id, t);
+    if (taskErr) {
+      console.warn("[deals-dashboard] upcoming tasks query error:", taskErr.message);
+      upcomingRenewalsError = taskErr.message;
+    } else {
+      for (const t of (taskRows as TaskJoinRow[] | null) || []) {
+        // Keep newest first; only one row per deal.
+        if (!tasksByDeal.has(t.deal_id)) tasksByDeal.set(t.deal_id, t);
+      }
     }
   }
 
@@ -141,13 +152,18 @@ export async function GET() {
 
   // 2) Overdue follow-ups — open tasks past due.
   const overdueDealsByTaskId = new Map<string, TaskJoinRow>();
-  const { data: overdueTasks } = await supa
+  const { data: overdueTasks, error: overdueErr } = await supa
     .from("deal_tasks")
     .select("id, deal_id, due_date, status, escalation_state, assigned_user_id, deals(id, deal_name, end_date, renewal_target_date, amount, currency, notes, account_id, accounts(canonical_name)), profiles:assigned_user_id(name)")
     .eq("status", "overdue")
     .order("due_date", { ascending: true });
-  for (const t of (overdueTasks as TaskJoinRow[] | null) || []) {
-    overdueDealsByTaskId.set(t.id, t);
+  if (overdueErr) {
+    console.warn("[deals-dashboard] overdue followups query error:", overdueErr.message);
+    overdueFollowupsError = overdueErr.message;
+  } else {
+    for (const t of (overdueTasks as TaskJoinRow[] | null) || []) {
+      overdueDealsByTaskId.set(t.id, t);
+    }
   }
 
   const overdue: DashboardCard[] = Array.from(overdueDealsByTaskId.values())
@@ -177,13 +193,17 @@ export async function GET() {
     .filter((c): c is DashboardCard => c !== null);
 
   // 3) Escalations — open tasks with escalation_state = 'aged'.
-  const { data: agedTasks } = await supa
+  const { data: agedTasks, error: agedErr } = await supa
     .from("deal_tasks")
     .select("id, deal_id, due_date, status, escalation_state, assigned_user_id, deals(id, deal_name, end_date, renewal_target_date, amount, currency, notes, account_id, accounts(canonical_name)), profiles:assigned_user_id(name)")
     .eq("escalation_state", "aged")
     .neq("status", "done");
+  if (agedErr) {
+    console.warn("[deals-dashboard] escalations query error:", agedErr.message);
+    escalationsError = agedErr.message;
+  }
 
-  const escalations: DashboardCard[] = ((agedTasks as TaskJoinRow[] | null) || [])
+  const escalations: DashboardCard[] = (agedErr ? [] : (agedTasks as TaskJoinRow[] | null) || [])
     .map((t): DashboardCard | null => {
       const dealRow = pickOne(t.deals);
       if (!dealRow) return null;
@@ -211,8 +231,11 @@ export async function GET() {
 
   return NextResponse.json({
     upcoming_renewals: upcoming,
+    upcoming_renewals_error: upcomingRenewalsError,
     overdue_followups: overdue,
+    overdue_followups_error: overdueFollowupsError,
     escalations,
+    escalations_error: escalationsError,
     generated_at: new Date().toISOString(),
   });
 }

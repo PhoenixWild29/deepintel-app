@@ -29,6 +29,14 @@ export interface SalesContext {
   recommended_owner: SalesContextOwner | null;
 }
 
+function emptySalesContext(itemId: string): SalesContext {
+  return { item_id: itemId, accounts: [], recommended_owner: null };
+}
+
+function emptySalesContextBulk(itemIds: string[]): Record<string, SalesContext> {
+  return Object.fromEntries(itemIds.map((id) => [id, emptySalesContext(id)]));
+}
+
 interface LinkRow {
   account_id: string;
   link_type: string;
@@ -73,6 +81,12 @@ export async function getSalesContext(
       .maybeSingle(),
   ]);
 
+  if (linksRes.error || recRes.error) {
+    const msg = linksRes.error?.message || recRes.error?.message || "unknown query error";
+    console.warn(`[sales-context] item ${itemId} context query error: ${msg}`);
+    return emptySalesContext(itemId);
+  }
+
   const accounts: SalesContextAccount[] = ((linksRes.data as LinkRow[] | null) || [])
     .map((r) => {
       const name = pickAccountName(r.accounts);
@@ -89,11 +103,15 @@ export async function getSalesContext(
   let recommendedOwner: SalesContextOwner | null = null;
   const rec = recRes.data as RecRow | null;
   if (rec?.recommended_user_id) {
-    const { data: profile } = await supa
+    const { data: profile, error: profileErr } = await supa
       .from("profiles")
       .select("user_id, name")
       .eq("user_id", rec.recommended_user_id)
       .maybeSingle();
+    if (profileErr) {
+      console.warn(`[sales-context] item ${itemId} profile query error: ${profileErr.message}`);
+      return emptySalesContext(itemId);
+    }
     const profileRow = profile as ProfileRow | null;
     recommendedOwner = {
       user_id: rec.recommended_user_id,
@@ -140,6 +158,11 @@ export async function getSalesContextBulk(
         .select("item_id, recommended_user_id, recommended_owner_source, confidence, reason")
         .in("item_id", chunk),
     ]);
+    if (linksRes.error || recsRes.error) {
+      const msg = linksRes.error?.message || recsRes.error?.message || "unknown query error";
+      console.warn(`[sales-context] bulk context query error: ${msg}`);
+      return emptySalesContextBulk(itemIds);
+    }
     for (const r of (linksRes.data as (LinkRow & { item_id: string })[] | null) || []) {
       allLinks.push(r);
     }
@@ -154,10 +177,14 @@ export async function getSalesContextBulk(
   }
   const profileMap = new Map<PersonaId, string>();
   if (personaIds.size > 0) {
-    const { data: profiles } = await supa
+    const { data: profiles, error: profilesErr } = await supa
       .from("profiles")
       .select("user_id, name")
       .in("user_id", Array.from(personaIds));
+    if (profilesErr) {
+      console.warn(`[sales-context] bulk profile query error: ${profilesErr.message}`);
+      return emptySalesContextBulk(itemIds);
+    }
     for (const p of (profiles as ProfileRow[] | null) || []) {
       profileMap.set(p.user_id, p.name);
     }
