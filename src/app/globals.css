@@ -18,3 +18,77 @@ body {
 .scrollbar::-webkit-scrollbar-thumb { background: #1B2F44; border-radius: 3px; }
 .scrollbar::-webkit-scrollbar-thumb:hover { background: #2C3F58; }
 .scrollbar::-webkit-scrollbar-track { background: transparent; }
+
+@layer components {
+  .markdown-body {
+    @apply text-stadium-text leading-relaxed;
+  }
+
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4 {
+    @apply font-display tracking-widest text-white;
+  }
+
+  .markdown-body h1 {
+    @apply mt-5 mb-3 text-2xl;
+  }
+
+  .markdown-body h2 {
+    @apply mt-5 mb-2 text-xl text-accent-blue;
+  }
+
+  .markdown-body h3 {
+    @apply mt-4 mb-2 text-lg text-accent-gold;
+  }
+
+  .markdown-body h4 {
+    @apply mt-3 mb-1 text-base text-stadium-text;
+  }
+
+  .markdown-body p {
+    @apply my-2;
+  }
+
+  .markdown-body ul,
+  .markdown-body ol {
+    @apply my-3 pl-5 space-y-1;
+  }
+
+  .markdown-body ul {
+    @apply list-disc;
+  }
+
+  .markdown-body ol {
+    @apply list-decimal;
+  }
+
+  .markdown-body li {
+    @apply pl-1;
+  }
+
+  .markdown-body strong {
+    @apply font-semibold text-white;
+  }
+
+  .markdown-body code {
+    @apply rounded border border-stadium-border bg-stadium-bg px-1 py-0.5 font-mono text-[0.85em] text-accent-gold;
+  }
+
+  .markdown-body pre {
+    @apply my-3 overflow-x-auto rounded-lg border border-stadium-border bg-stadium-bg p-3;
+  }
+
+  .markdown-body pre code {
+    @apply border-0 bg-transparent p-0 text-stadium-text;
+  }
+
+  .markdown-body blockquote {
+    @apply my-3 border-l-2 border-accent-blue bg-stadium-bg/60 py-2 pl-3 pr-2 text-stadium-text/80 italic;
+  }
+
+  .markdown-body hr {
+    @apply my-5 border-0 border-t border-stadium-border;
+  }
+}
