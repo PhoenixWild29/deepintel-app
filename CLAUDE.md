@@ -15,16 +15,18 @@ GitHub: `https://github.com/PhoenixWild29/deepintel-app`
 - Tailwind CSS v3 — utility classes only, no inline `<style>`, no separate CSS files except `globals.css`. **Stadium-dark theme** (custom `stadium.*` and `accent.*` colors in `tailwind.config.ts`; Inter for body, Bebas Neue for display fonts). When adding UI, use these tokens — don't reach for raw Tailwind colors.
 - Supabase (Postgres + Auth)
 - Anthropic SDK (`@anthropic-ai/sdk` ^0.92) — model: `claude-sonnet-4-6`
+- OpenAI embeddings (`OPENAI_API_KEY`) for semantic search, with keyword fallback when unset
 - Vercel for hosting + Cron (every 4 hours: `0 */4 * * *`)
 - `fast-xml-parser` ^5.7 for RSS feeds
 - ESLint flat config v9 (lint script is `eslint .`, not `next lint`)
+- Vitest for unit tests (`npm run test:run`); CI/review gates should run type-check, lint, build, and tests
 
 ## Repo layout (memorize this)
 
 ```
 src/
 ├── app/
-│   ├── api/                          ← all backend routes (30 route.ts files as of 0016)
+│   ├── api/                          ← all backend routes (auth, cron, admin, SRE, KB, entities)
 │   │   ├── auth/{login,logout}/route.ts
 │   │   ├── briefing/[userId]/route.ts
 │   │   ├── feed/route.ts
@@ -74,7 +76,7 @@ src/
 │   ├── strategy-versions-store.ts    ← SD-2/3 read/write helpers + approval RPC
 │   ├── strategy-dev-agent.ts         ← Strategy Dev Agent (§3 verbatim prompt)
 │   ├── strategy-roles.ts             ← admin / reviewer persona config
-│   ├── comms-history-store.ts        ← CH-1 reader
+│   ├── comms-history.ts              ← CH-1 reader
 │   ├── oversight-*.ts                ← Strategy Oversight Agent + flag store
 │   ├── knowledge-base-agent.ts       ← Order 4 KB synthesis agent
 │   ├── knowledge-base-verifier.ts    ← Order 4.5 second-pass LLM verifier
@@ -95,7 +97,7 @@ src/
 ├── types/
 │   └── index.ts                      ← shared types
 supabase/
-└── migrations/                       ← 22 migrations, run all of them in order:
+└── migrations/                       ← 23 migrations, run all of them in order:
     ├── 0001_init.sql                 ← base schema + 4 seeded personas
     ├── 0002 → 0011                   ← per-persona actions, pgvector, brief,
     │                                    sales/deal-ops, RLS, owner overrides
@@ -111,7 +113,8 @@ supabase/
     │                                                  + partial-unique invariants
     ├── 0020_admin_approve_review_row.sql ← BP-3 atomic approval + reject RPCs
     ├── 0021_bp6_deal_candidates.sql  ← BP-6 candidate_deal_id + per-deal unique
-    └── 0022_bp6_approve_deal_candidates.sql ← BP-6 deal-aware approve RPC + XOR CHECK
+    ├── 0022_bp6_approve_deal_candidates.sql ← BP-6 deal-aware approve RPC + XOR CHECK
+    └── 0023_cron_runs.sql            ← cron_runs log table for /api/health
 ```
 
 ## Hard rules
@@ -149,10 +152,11 @@ A change is good if:
 1. It builds (`npm run build` succeeds).
 2. Type-check passes (`npm run type-check`).
 3. Lint passes (`npm run lint`).
-4. The relevant route or page renders without console errors.
-5. If it's a new source agent: dedup works, rate-limit respected, error path tested by manually breaking the network.
-6. If it's a UI change: screenshot in the PR.
-7. The diff is under ~400 lines.
-8. There's a one-sentence "why" in the commit message body.
+4. Tests pass (`npm run test:run`).
+5. The relevant route or page renders without console errors.
+6. If it's a new source agent: dedup works, rate-limit respected, error path tested by manually breaking the network.
+7. If it's a UI change: screenshot in the PR.
+8. The diff is under ~400 lines.
+9. There's a one-sentence "why" in the commit message body.
 
 If the user asks you to make a change that violates these, push back briefly — don't just do it.

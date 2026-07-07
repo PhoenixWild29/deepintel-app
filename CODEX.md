@@ -18,6 +18,10 @@ This is the same review chain pattern that took CompoundIQ from a 28% QA false-p
 - Builders have "I just did this so I think it's right" bias. Reviewers don't.
 - Structured findings (blocking / non-blocking / nice-to-have) make decisions fast.
 
+## Freshness check
+
+This briefing is current to migration `0023_cron_runs.sql`: Strategic Revenue Engine Orders 1-5, Knowledge Base admin, Brand/Property entity admin, `/api/health`, Vitest, and `eslint .` are live. If another doc conflicts, trust the sprint prompt first, then `CLAUDE.md`, then `CONTRIBUTING.md`.
+
 ## Your review checklist (apply to every PR)
 
 Always check these, in order:

@@ -74,7 +74,7 @@ The PR template auto-fills the structure. Fill it in.
 
 ## Schema changes
 
-1. Create `supabase/migrations/<timestamp>_<name>.sql`.
+1. Create `supabase/migrations/<four-digit-sequence>_<name>.sql` using the next zero-padded sequence number (for example, `0024_new_table.sql`).
 2. Apply locally first via Supabase SQL editor.
 3. Update TypeScript types in `src/types/index.ts` to match.
 4. PR description must include the SQL — anyone reviewing can see exactly what changed.
@@ -92,7 +92,8 @@ Never commit `.env.local` or any file containing real keys. The `.gitignore` alr
 
 - TypeScript strict mode is on. No `any` unless commented why.
 - `noEmit: true` — `tsc` only type-checks. Run `npm run type-check` before pushing.
-- ESLint via `next lint`. Fix warnings before merging.
+- ESLint via `eslint .` (`npm run lint`). Fix warnings before merging.
+- Vitest covers focused unit tests. Run `npm run test:run` before pushing; `npm test` is the watch mode.
 - Tailwind only — no inline `<style>` and no separate CSS files except `globals.css`.
 
 ## Security
