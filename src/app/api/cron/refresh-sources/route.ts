@@ -21,6 +21,7 @@ import { NextRequest } from "next/server";
 import { fetchAllSources } from "@/lib/sources";
 import { reasonAndStore } from "@/lib/reasoner";
 import { finalizeCronRun } from "@/lib/cron-runs";
+import { requireCronSecret } from "@/lib/request-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,15 +37,8 @@ export async function POST(req: NextRequest) {
 }
 
 function handle(req: NextRequest) {
-  const auth = req.headers.get("authorization");
-  const expected = `Bearer ${process.env.CRON_SECRET}`;
-  // Vercel Cron sets the same header automatically when CRON_SECRET is set.
-  if (process.env.CRON_SECRET && auth !== expected) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
-  }
+  const unauthorized = requireCronSecret(req);
+  if (unauthorized) return unauthorized;
 
   const t0 = Date.now();
   const encoder = new TextEncoder();

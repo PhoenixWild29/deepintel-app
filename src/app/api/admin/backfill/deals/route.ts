@@ -21,17 +21,15 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { backfillDealsBatch } from "@/lib/bp6-backfill";
+import { requireCronSecret } from "@/lib/request-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
-  const auth = req.headers.get("authorization");
-  const expected = `Bearer ${process.env.CRON_SECRET}`;
-  if (process.env.CRON_SECRET && auth !== expected) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const unauthorized = requireCronSecret(req);
+  if (unauthorized) return unauthorized;
 
   const body = await req.json().catch(() => ({}));
   const requestedBatch = Number.isFinite(body?.batch_size) ? Math.floor(body.batch_size) : undefined;
