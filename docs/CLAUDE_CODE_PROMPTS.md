@@ -6,6 +6,8 @@ Copy-paste prompts for Claude Code in VS Code (or any Claude-Code-compatible edi
 
 > **Status note (May 13, 2026 — main `81184fe`):** Of the Phase B prompts below, **B1 (PR Newswire), B2 (HackerNews), B4 (Supabase Auth), and B5 (pgvector)** all shipped. B3 (Slack alerts) is still pending workspace access. B6 (Goose orchestrator) is still v0.2. A new Phase D section near the end of this file covers the prompt patterns used for the Strategic Revenue Engine work (Orders 1–3 — Comms History, Strategy Oversight Agent, Strategy Dev Agent) that landed after the original Phase B was written.
 
+> **Addendum (July 7, 2026 — main `2d8fdca`):** Strategic Revenue Engine Orders 4-5, migration `0023_cron_runs.sql`, and `/api/health` have shipped. Older prompt examples are retained as history; when they conflict with current reality, follow `CLAUDE.md`, `CONTRIBUTING.md`, and the latest sprint prompt.
+
 ---
 
 ## Phase A — Initial setup (do these once)
@@ -57,7 +59,7 @@ Set up DeepIntel for local dev:
    - ANTHROPIC_API_KEY
    - CRON_SECRET (suggest a random 32-char string)
 3. Once .env.local is filled, run `npm run type-check` and `npm run lint` and fix anything broken.
-4. Print the manual steps I need to do in the Supabase dashboard (create project, run 0001_init.sql in the SQL editor) — do NOT try to do these for me.
+4. Print the manual steps I need to do in the Supabase dashboard (create project, run every migration from `0001_init.sql` through `0023_cron_runs.sql` in order, then run `node scripts/seed-auth-users.mjs`) — do NOT try to do these for me.
 5. Run `npm run dev` in a background terminal so I can keep the chat open. Tell me when localhost:3000 is up.
 6. After I confirm Supabase is provisioned, give me the curl command to manually trigger the cron and seed the first batch:
    curl http://localhost:3000/api/cron/refresh-sources -H "Authorization: Bearer $CRON_SECRET"
@@ -329,7 +331,7 @@ Constraints (apply to every sub-PR in the Revenue Engine):
 - Every audit row is metadata only (no raw generated content); content goes to its purpose-built table (comms_history, regenerated_artifacts, strategy_versions, etc.).
 - Send the diff to Codex Cloud for plan-only review before merge. Apply any tighteners as a follow-up commit on the same branch.
 
-Smoke test pattern after merge: use /api/auth/login with a seeded demo persona (steve/steve2026 etc.), -c/-b cookie jar, replay against the new auth-gated route. Migration SQL is handed off inline in chat in a fenced ```sql block — never as a "go read this file" pointer.
+Smoke test pattern after merge: seed Supabase Auth users with `node scripts/seed-auth-users.mjs`, use the seeded personas from that script for `/api/auth/login`, then replay against the new auth-gated route with a cookie jar. Migration SQL is handed off inline in chat in a fenced ```sql block — never as a "go read this file" pointer.
 ```
 
 ### D2. Pattern: refreshing the SRE doc set after a sub-PR merges

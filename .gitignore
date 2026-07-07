@@ -13,6 +13,8 @@ build/
 
 # production
 *.log
+*.patch
+*.diff
 
 # misc
 .DS_Store
@@ -33,7 +35,6 @@ next-env.d.ts
 
 # personal working notes — keep local, never publish
 Sportsbiz.docx
-.vercel
 
 # planning / demo artifacts kept locally, not committed
 # (these accumulate from script-generated docs and shouldn't pollute the repo)
