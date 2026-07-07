@@ -96,8 +96,7 @@ export default async function PropertyDetailPage({
           </h2>
           {sponsorships.length === 0 ? (
             <div className="text-sm text-stadium-text/60 py-4 text-center rounded-lg border border-stadium-border bg-stadium-panel/40">
-              No sponsorships recorded for this property. The resolver
-              auto-links new sponsorship signals as they arrive.
+              No sponsorships recorded for this property yet.
             </div>
           ) : (
             <div className="space-y-2">
@@ -136,10 +135,7 @@ export default async function PropertyDetailPage({
             Activation assets
           </h2>
           <div className="text-xs text-stadium-text/50 py-4 text-center rounded-lg border border-dashed border-stadium-border bg-stadium-panel/20">
-            Per Spec §2.6, activation assets (TV spots, in-venue signage,
-            digital campaigns, merchandise) render in a thumbnail grid
-            here. Admin curation UI for the sponsorship_activations
-            table ships in a follow-up; BP-4 v0.1 reserves the surface.
+            No activation assets recorded yet.
           </div>
         </section>
 

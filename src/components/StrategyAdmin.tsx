@@ -295,7 +295,7 @@ export default function StrategyAdmin({
             <div className="font-display text-lg tracking-widest text-white">
               DRAFT SUBMITTED
             </div>
-            <div>Pending Reviewer approval. SD-3 will surface the version-history list where a Reviewer picks one to set canonical.</div>
+            <div>Pending Reviewer approval. Open the History tab to review submitted versions and set the canonical strategy.</div>
             <div className="text-xs uppercase tracking-wider text-emerald-300/80 font-mono pt-1 space-y-0.5">
               <div>draft id: {submitted.draftId}</div>
               <div>correlation id: {submitted.correlationId}</div>

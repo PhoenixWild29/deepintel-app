@@ -104,6 +104,13 @@ function timeAgo(iso: string): string {
   return `${d}d ago`;
 }
 
+function timeOfDayGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "GOOD MORNING";
+  if (hour < 17) return "GOOD AFTERNOON";
+  return "GOOD EVENING";
+}
+
 function SourceBadge({ source }: { source: string }) {
   const s = SOURCES[source] || SOURCES.news;
   return (
@@ -413,7 +420,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
   };
 
   if (loading) return <div className="text-center py-12 text-stadium-muted">Loading briefing…</div>;
-  if (!data || !data.user) return <div className="text-center py-12 text-stadium-muted">No briefing yet. Run the cron to fetch sources.</div>;
+  if (!data || !data.user) return <div className="text-center py-12 text-stadium-muted">No briefing is available yet. New source signals will appear here once they are ready.</div>;
 
   const sectionKeys = Object.keys(data.sections || {}).sort(
     (a, b) => Object.keys(SOURCES).indexOf(a) - Object.keys(SOURCES).indexOf(b)
@@ -426,7 +433,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
         <div className="absolute -right-16 -top-16 w-64 h-64 bg-accent-blue/10 rounded-full blur-3xl"></div>
         <div className="relative">
           <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">{new Date().toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
-          <h1 className="font-display text-4xl tracking-wide text-white mb-3">GOOD MORNING, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
+          <h1 className="font-display text-4xl tracking-wide text-white mb-3">{timeOfDayGreeting()}, {data.user.name.split(" ")[0].toUpperCase()}.</h1>
           {data.morning_brief ? (
             <div className="mt-2 pl-3 border-l-2 border-accent-blue">
               <p className="text-stadium-text leading-relaxed italic">{data.morning_brief}</p>
@@ -530,7 +537,7 @@ function TeamFeed() {
         </div>
       </div>
       {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
-        : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter, or run the cron to fetch sources.</div>
+        : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter or check back after the next source refresh.</div>
         : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} entityBadges={entityBadges[it.id]} onOwnerCorrect={(uid) => {
             fetch("/api/feedback", {
               method: "POST",
@@ -905,7 +912,7 @@ function Search() {
                   </div>
                   {kbItems.length === 0 ? (
                     <div className="text-center py-8 text-stadium-muted">
-                      No corpus rows matched. Ingest reference content via /knowledge-admin to surface this question.
+                      No Knowledge Base sources matched. Add reference material in Knowledge Admin to surface this question.
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -1134,7 +1141,7 @@ function DealOpsCard({ card, tone, onMark }: { card: DealCard; tone: "renewal" |
             onClick={() => onMark(card.task_id!)}
             className="text-[10px] uppercase tracking-wider px-3 py-1.5 rounded border border-accent-blue/40 text-accent-blue hover:bg-accent-blue hover:text-stadium-bg transition-colors"
           >
-            Mark followed up
+            Record follow-up
           </button>
           {card.task_due_date && (
             <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">task due {card.task_due_date}</span>
@@ -1166,7 +1173,7 @@ function DealOps() {
       await fetch(`/api/tasks/${taskId}/mark-followup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ completed: false }),
+        body: JSON.stringify({ note: "Follow-up recorded from Deal Ops." }),
       });
     } finally {
       setRefreshNonce((n) => n + 1);
@@ -1192,7 +1199,7 @@ function DealOps() {
 
       {empty && (
         <div className="text-center py-12 text-stadium-muted">
-          No deals tracked yet. Run the demo seed migration or POST to /api/deals/upsert to populate.
+          No deals are tracked yet. Renewal and follow-up work will appear here once deals are added.
         </div>
       )}
 
