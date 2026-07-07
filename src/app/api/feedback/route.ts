@@ -27,6 +27,7 @@ export const dynamic = "force-dynamic";
 
 const VALID_ACTIONS = new Set(["open", "dismiss", "forward", "thumbs_up", "thumbs_down", "save"]);
 const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
   // B4b: derive user_id from the Supabase session's app_metadata, not
@@ -40,6 +41,9 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   if (!body.item_id || !VALID_ACTIONS.has(body.action)) {
     return NextResponse.json({ error: "invalid payload" }, { status: 400 });
+  }
+  if (typeof body.item_id !== "string" || !UUID_RE.test(body.item_id)) {
+    return NextResponse.json({ error: "item_id must be a UUID" }, { status: 400 });
   }
 
   // Owner-correctness coherence (defense-in-depth alongside the DB

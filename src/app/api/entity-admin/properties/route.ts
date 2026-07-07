@@ -19,6 +19,23 @@ const VALID_KINDS: readonly PropertyKind[] = [
   "league", "team", "venue", "event", "athlete",
   "media_property", "tour", "conference", "league_subproperty",
 ];
+const NAME_MAX = 280;
+const ALIAS_MAX = 280;
+const ALIASES_MAX = 50;
+
+function parseAliases(value: unknown): { aliases: string[]; error: string | null } {
+  if (value === undefined || value === null) return { aliases: [], error: null };
+  if (!Array.isArray(value)) return { aliases: [], error: null };
+  if (value.length > ALIASES_MAX) return { aliases: [], error: `aliases max ${ALIASES_MAX}` };
+  const aliases: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const alias = entry.trim();
+    if (alias.length > ALIAS_MAX) return { aliases: [], error: `aliases entries max ${ALIAS_MAX} chars` };
+    if (alias.length > 0) aliases.push(alias);
+  }
+  return { aliases, error: null };
+}
 
 export async function GET() {
   const persona = await getSessionPersona();
@@ -44,15 +61,20 @@ export async function POST(req: NextRequest) {
   if (canonicalName.length === 0) {
     return NextResponse.json({ error: "canonical_name required" }, { status: 400 });
   }
+  if (canonicalName.length > NAME_MAX) {
+    return NextResponse.json({ error: `canonical_name exceeds ${NAME_MAX} chars` }, { status: 400 });
+  }
   if (typeof kind !== "string" || !VALID_KINDS.includes(kind as PropertyKind)) {
     return NextResponse.json(
       { error: `property_kind required; one of ${VALID_KINDS.join(", ")}` },
       { status: 400 }
     );
   }
+  const aliases = parseAliases(body?.aliases);
+  if (aliases.error) return NextResponse.json({ error: aliases.error }, { status: 400 });
   const input: CreatePropertyInput = {
     canonical_name: canonicalName,
-    aliases: Array.isArray(body?.aliases) ? body.aliases.filter((x: unknown) => typeof x === "string") : [],
+    aliases: aliases.aliases,
     parent_property_id: typeof body?.parent_property_id === "string" ? body.parent_property_id : null,
     property_kind: kind as PropertyKind,
     sport_category: typeof body?.sport_category === "string" ? body.sport_category : null,

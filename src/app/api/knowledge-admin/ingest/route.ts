@@ -208,7 +208,28 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (trimmed.length > 0) sourceUrl = trimmed;
+    if (trimmed.length > 0) {
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        audit.outcome = "bad_source_url";
+        await writeAudit(audit, "invalid URL");
+        return NextResponse.json(
+          { error: "source_url must be a valid http(s) URL" },
+          { status: 400 }
+        );
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        audit.outcome = "bad_source_url";
+        await writeAudit(audit, `protocol=${parsed.protocol}`);
+        return NextResponse.json(
+          { error: "source_url must be a valid http(s) URL" },
+          { status: 400 }
+        );
+      }
+      sourceUrl = trimmed;
+    }
   }
 
   let internalDocTag: string | null = null;

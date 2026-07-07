@@ -3,6 +3,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
+import { getSessionPersona } from "@/lib/auth";
 import { getSalesContextBulk } from "@/lib/sales-context";
 import { getEntityBadgesBulk } from "@/lib/brand-property-store";
 import { SEVERITY_RANK, type Item } from "@/types";
@@ -11,11 +12,23 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  const session = await getSessionPersona();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const { searchParams } = new URL(req.url);
   const source = searchParams.get("source"); // source_category filter
   const sort = searchParams.get("sort") || "severity";
   const sinceParam = searchParams.get("since");
-  const since = sinceParam || new Date(Date.now() - 72 * 3600 * 1000).toISOString();
+  let since = new Date(Date.now() - 72 * 3600 * 1000).toISOString();
+  if (sinceParam) {
+    const parsed = Date.parse(sinceParam);
+    if (!Number.isFinite(parsed)) {
+      return NextResponse.json({ error: "since must be a valid date" }, { status: 400 });
+    }
+    since = new Date(parsed).toISOString();
+  }
 
   const supa = getServiceClient();
   let q = supa.from("items").select("*").gte("published_at", since).limit(200);
