@@ -91,6 +91,28 @@ describe("people-admin review queue action route", () => {
     });
   });
 
+  it("calls the needs-more-evidence RPC", async () => {
+    const res = await POST(
+      req({ action: "needs_more_evidence", reason: "need primary source" }),
+      params
+    );
+
+    expect(res.status).toBe(200);
+    expect(rpcMock).toHaveBeenCalledWith("admin_relationship_review_needs_more_evidence", {
+      p_queue_id: uuid,
+      p_reviewer_persona_id: "steve",
+      p_reason: "need primary source",
+    });
+  });
+
+  it("maps not-pending RPC responses to 409", async () => {
+    rpcMock.mockResolvedValueOnce({ data: false, error: null });
+
+    const res = await POST(req({ action: "reject", reason: "already handled" }), params);
+
+    expect(res.status).toBe(409);
+  });
+
   it("maps unique conflicts to 409", async () => {
     rpcMock.mockResolvedValueOnce({
       data: null,

@@ -67,6 +67,12 @@ declare
   v_confidence numeric;
   v_person_requested boolean;
   v_edge_requested boolean;
+  v_subject_profile_status text;
+  v_object_profile_status text;
+  v_person_rows_changed integer;
+  v_overrode_person boolean;
+  v_overrode_account boolean;
+  v_overrode_edge boolean;
 begin
   if p_action not in ('approve_person', 'approve_edge', 'approve_both') then
     raise exception 'admin_approve_relationship_review_row: invalid action %', p_action
@@ -102,6 +108,59 @@ begin
       p_queue_id
       using errcode = '22023';
   end if;
+
+  v_overrode_person :=
+    (
+      p_override_person_id is not null
+      and p_override_person_id is distinct from v_row.candidate_person_id
+    )
+    or (
+      p_override_full_name is not null
+      and p_override_full_name is distinct from v_row.candidate_full_name
+    )
+    or (
+      p_override_title is not null
+      and p_override_title is distinct from v_row.candidate_title
+    )
+    or (
+      p_override_public_profile_url is not null
+      and p_override_public_profile_url is distinct from coalesce(
+        v_row.candidate_public_profile_url,
+        v_row.candidate_linkedin_url
+      )
+    );
+  v_overrode_account :=
+    p_override_account_id is not null
+    and p_override_account_id is distinct from coalesce(
+      v_row.candidate_account_person_account_id,
+      v_row.candidate_account_id,
+      v_row.candidate_object_account_id
+    );
+  v_overrode_edge :=
+    (
+      p_override_relationship_kind is not null
+      and p_override_relationship_kind is distinct from v_row.candidate_relationship_kind
+    )
+    or (
+      p_override_subject_person_id is not null
+      and p_override_subject_person_id is distinct from v_row.candidate_subject_person_id
+    )
+    or (
+      p_override_object_person_id is not null
+      and p_override_object_person_id is distinct from v_row.candidate_object_person_id
+    )
+    or (
+      p_override_object_account_id is not null
+      and p_override_object_account_id is distinct from v_row.candidate_object_account_id
+    )
+    or (
+      p_override_object_brand_id is not null
+      and p_override_object_brand_id is distinct from v_row.candidate_object_brand_id
+    )
+    or (
+      p_override_object_property_id is not null
+      and p_override_object_property_id is distinct from v_row.candidate_object_property_id
+    );
 
   if p_override_person_id is not null then
     perform 1
@@ -152,63 +211,79 @@ begin
           using errcode = '23503';
       end if;
 
-      insert into account_people (
-        account_id,
-        full_name,
-        title,
-        current_title,
-        linkedin_url,
-        source_url,
-        source_confidence,
-        pii_level,
-        profile_status,
-        resolution_status,
-        primary_source_url,
-        primary_source_label,
-        primary_source_accessed_at,
-        last_verified_at,
-        verified_by_persona_id,
-        is_deleted
-      )
-      values (
-        v_person_account_id,
-        v_person_name,
-        v_person_title,
-        v_person_title,
-        v_public_profile_url,
-        v_row.source_url,
-        coalesce(v_row.candidate_person_confidence, 0.70),
-        'public_profile_only',
-        'canonical',
-        'auto_resolved_approved',
-        v_row.source_url,
-        v_row.source_label,
-        v_row.source_accessed_at,
-        now(),
-        p_reviewer_persona_id,
-        false
-      )
-      returning id into v_person_id;
+      begin
+        insert into account_people (
+          account_id,
+          full_name,
+          title,
+          current_title,
+          linkedin_url,
+          source_url,
+          source_confidence,
+          pii_level,
+          profile_status,
+          resolution_status,
+          primary_source_url,
+          primary_source_label,
+          primary_source_accessed_at,
+          last_verified_at,
+          verified_by_persona_id,
+          is_deleted
+        )
+        values (
+          v_person_account_id,
+          v_person_name,
+          v_person_title,
+          v_person_title,
+          v_public_profile_url,
+          v_row.source_url,
+          coalesce(v_row.candidate_person_confidence, 0.70),
+          'public_profile_only',
+          'canonical',
+          'auto_resolved_approved',
+          v_row.source_url,
+          v_row.source_label,
+          v_row.source_accessed_at,
+          now(),
+          p_reviewer_persona_id,
+          false
+        )
+        returning id into v_person_id;
+      exception
+        when unique_violation then
+          raise exception
+            'a canonical person with this name already exists in this account - approve with p_override_person_id to update them instead'
+            using errcode = '23505';
+      end;
     else
-      update account_people
-      set
-        full_name = coalesce(v_person_name, full_name),
-        title = coalesce(v_person_title, title),
-        current_title = coalesce(v_person_title, current_title, title),
-        linkedin_url = coalesce(v_public_profile_url, linkedin_url),
-        source_url = coalesce(v_row.source_url, source_url),
-        source_confidence = coalesce(v_row.candidate_person_confidence, source_confidence),
-        profile_status = 'canonical',
-        resolution_status = 'auto_resolved_approved',
-        primary_source_url = v_row.source_url,
-        primary_source_label = v_row.source_label,
-        primary_source_accessed_at = v_row.source_accessed_at,
-        last_verified_at = now(),
-        verified_by_persona_id = p_reviewer_persona_id
-      where id = v_person_id
-        and is_deleted = false;
+      v_person_rows_changed := 0;
+      begin
+        update account_people
+        set
+          full_name = coalesce(v_person_name, full_name),
+          title = coalesce(v_person_title, title),
+          current_title = coalesce(v_person_title, current_title, title),
+          linkedin_url = coalesce(v_public_profile_url, linkedin_url),
+          source_url = coalesce(v_row.source_url, source_url),
+          source_confidence = coalesce(v_row.candidate_person_confidence, source_confidence),
+          profile_status = 'canonical',
+          resolution_status = 'auto_resolved_approved',
+          primary_source_url = v_row.source_url,
+          primary_source_label = v_row.source_label,
+          primary_source_accessed_at = v_row.source_accessed_at,
+          last_verified_at = now(),
+          verified_by_persona_id = p_reviewer_persona_id
+        where id = v_person_id
+          and is_deleted = false;
+        get diagnostics v_person_rows_changed = row_count;
+      exception
+        when unique_violation then
+          raise exception
+            'a canonical person with this name already exists in this account - approve with p_override_person_id to update them instead'
+            using errcode = '23505';
+      end;
 
-      if not found then
+      if v_person_rows_changed = 0 then
         raise exception
           'admin_approve_relationship_review_row: person % is missing or soft-deleted',
           v_person_id
@@ -251,7 +326,8 @@ begin
         using errcode = '22023';
     end if;
 
-    perform 1
+    select profile_status
+    into v_subject_profile_status
     from account_people
     where id = v_subject_person_id and is_deleted = false
     for share;
@@ -260,6 +336,12 @@ begin
         'admin_approve_relationship_review_row: subject person % is missing or soft-deleted',
         v_subject_person_id
         using errcode = '23503';
+    end if;
+    if v_subject_profile_status is distinct from 'canonical' then
+      raise exception
+        'subject person % is not canonical; use approve_both or approve the person first',
+        v_subject_person_id
+        using errcode = '22023';
     end if;
 
     v_object_person_id := coalesce(p_override_object_person_id, v_row.candidate_object_person_id);
@@ -293,7 +375,8 @@ begin
           v_kind
           using errcode = '22023';
       end if;
-      perform 1
+      select profile_status
+      into v_object_profile_status
       from account_people
       where id = v_object_person_id and is_deleted = false
       for share;
@@ -302,6 +385,12 @@ begin
           'admin_approve_relationship_review_row: object person % is missing or soft-deleted',
           v_object_person_id
           using errcode = '23503';
+      end if;
+      if v_object_profile_status is distinct from 'canonical' then
+        raise exception
+          'object person % is not canonical; approve the person first',
+          v_object_person_id
+          using errcode = '22023';
       end if;
     else
       if v_kind in (
@@ -349,57 +438,64 @@ begin
       0.70
     );
 
-    insert into relationships (
-      relationship_kind,
-      subject_person_id,
-      object_person_id,
-      object_account_id,
-      object_brand_id,
-      object_property_id,
-      direction,
-      status,
-      resolution_status,
-      relationship_strength,
-      source_url,
-      source_label,
-      source_published_at,
-      source_accessed_at,
-      source_quote,
-      source_hash,
-      confidence,
-      resolver_used_llm,
-      resolver_correlation_id,
-      created_by_persona_id,
-      reviewed_by_persona_id,
-      reviewed_at,
-      is_deleted
-    )
-    values (
-      v_kind,
-      v_subject_person_id,
-      v_object_person_id,
-      v_object_account_id,
-      v_object_brand_id,
-      v_object_property_id,
-      v_direction,
-      'canonical',
-      'auto_resolved_approved',
-      order6_relationship_strength(v_confidence),
-      v_row.source_url,
-      v_row.source_label,
-      v_row.source_published_at,
-      v_row.source_accessed_at,
-      v_row.candidate_evidence_snippet,
-      v_row.source_hash,
-      v_confidence,
-      v_row.resolver_used_llm,
-      v_row.resolver_correlation_id,
-      p_reviewer_persona_id,
-      p_reviewer_persona_id,
-      now(),
-      false
-    )
-    returning id into v_relationship_id;
+    begin
+      insert into relationships (
+        relationship_kind,
+        subject_person_id,
+        object_person_id,
+        object_account_id,
+        object_brand_id,
+        object_property_id,
+        direction,
+        status,
+        resolution_status,
+        relationship_strength,
+        source_url,
+        source_label,
+        source_published_at,
+        source_accessed_at,
+        source_quote,
+        source_hash,
+        confidence,
+        resolver_used_llm,
+        resolver_correlation_id,
+        created_by_persona_id,
+        reviewed_by_persona_id,
+        reviewed_at,
+        is_deleted
+      )
+      values (
+        v_kind,
+        v_subject_person_id,
+        v_object_person_id,
+        v_object_account_id,
+        v_object_brand_id,
+        v_object_property_id,
+        v_direction,
+        'canonical',
+        'auto_resolved_approved',
+        order6_relationship_strength(v_confidence),
+        v_row.source_url,
+        v_row.source_label,
+        v_row.source_published_at,
+        v_row.source_accessed_at,
+        v_row.candidate_evidence_snippet,
+        v_row.source_hash,
+        v_confidence,
+        v_row.resolver_used_llm,
+        v_row.resolver_correlation_id,
+        p_reviewer_persona_id,
+        p_reviewer_persona_id,
+        now(),
+        false
+      )
+      returning id into v_relationship_id;
+    exception
+      when unique_violation then
+        raise exception
+          'a canonical relationship for this subject, target, kind, and source already exists - reject or resolve the queued row instead'
+          using errcode = '23505';
+    end;
   end if;
 
   update relationship_review_queue
@@ -443,15 +539,9 @@ begin
       'person_id', v_person_id,
       'relationship_id', v_relationship_id,
       'relationship_kind', v_kind,
-      'overrode_person', p_override_person_id is not null,
-      'overrode_account', p_override_account_id is not null,
-      'overrode_edge',
-        p_override_relationship_kind is not null
-        or p_override_subject_person_id is not null
-        or p_override_object_person_id is not null
-        or p_override_object_account_id is not null
-        or p_override_object_brand_id is not null
-        or p_override_object_property_id is not null
+      'overrode_person', v_overrode_person,
+      'overrode_account', v_overrode_account,
+      'overrode_edge', v_overrode_edge
     ),
     '{}'::text[]
   );

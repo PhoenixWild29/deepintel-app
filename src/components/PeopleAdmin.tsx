@@ -51,7 +51,7 @@ interface PeopleAdminProps {
 }
 
 type Tab = "queue" | "people";
-type QueueStatus = "pending" | "all" | "rejected";
+type QueueStatus = "pending" | "all" | "rejected" | "needs_more_evidence";
 
 const RELATIONSHIP_KINDS: RelationshipKind[] = [
   "worked_with",
@@ -416,7 +416,7 @@ export default function PeopleAdmin({
         {tab === "queue" && (
           <div className="space-y-4">
             <div className="flex gap-2">
-              {(["pending", "all", "rejected"] as const).map((status) => (
+              {(["pending", "all", "rejected", "needs_more_evidence"] as const).map((status) => (
                 <button
                   key={status}
                   onClick={() => changeQueueStatus(status)}
