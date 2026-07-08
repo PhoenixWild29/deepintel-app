@@ -10,6 +10,7 @@ import { resolveAccountsForItems } from "./account-resolver";
 import { recommendOwnersForItems } from "./owner-recommender";
 import { mirrorPrNewswireToCorpus } from "./knowledge-pr-newswire-mirror";
 import { resolveSponsorshipEntities } from "./sponsorship-resolver";
+import { resolveRelationshipCandidates } from "./relationship-resolver";
 import type { RawItem, PersonaId } from "@/types";
 
 const PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
@@ -233,6 +234,28 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e);
           console.warn(`[sponsorship_resolver] threw:`, msg);
+        }
+
+        // Order 6 P6-2: resolve public people / relationship candidates
+        // for newly inserted items. Strictly queue-only: the resolver
+        // never writes canonical account_people or relationships rows.
+        try {
+          const resolved = await resolveRelationshipCandidates(newIds, supa);
+          if (resolved.scanned > 0) {
+            console.log(
+              `[relationship_resolver] scanned=${resolved.scanned} ` +
+              `queued_pending=${resolved.queued_pending} ` +
+              `audit_only_matches=${resolved.audit_only_matches} ` +
+              `llm_invoked=${resolved.llm_invoked} ` +
+              `skipped_personless=${resolved.skipped_personless} ` +
+              `skipped_seniority=${resolved.skipped_seniority} ` +
+              `skipped_existing_queue=${resolved.skipped_existing_queue} ` +
+              `errors=${resolved.errors}`
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[relationship_resolver] threw:`, msg);
         }
       }
     }
