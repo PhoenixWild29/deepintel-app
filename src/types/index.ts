@@ -726,6 +726,204 @@ export interface ResolverReviewQueueEntry {
   created_at: string;
 }
 
+// ============================================================================
+// Order 6 - People and Relationship Intelligence Layer (P6-1 schema + types).
+// These unions mirror supabase/migrations/0024-0025. D2 keeps manager,
+// contractor, and other in the schema; automated ingestion filters them out in
+// later resolver work.
+// ============================================================================
+
+export type PersonDepartment =
+  | "marketing"
+  | "partnerships"
+  | "sponsorships"
+  | "brand"
+  | "media"
+  | "procurement"
+  | "executive"
+  | "agency"
+  | "investor_relations"
+  | "other";
+
+export type PersonSeniority =
+  | "c_suite"
+  | "evp_svp"
+  | "vp"
+  | "director"
+  | "manager"
+  | "advisor"
+  | "board"
+  | "contractor"
+  | "other";
+
+export type PersonProfileStatus =
+  | "draft_candidate"
+  | "review_pending"
+  | "canonical"
+  | "rejected"
+  | "archived";
+
+export type PersonResolutionStatus =
+  | "admin_curated"
+  | "auto_resolved_pending_review"
+  | "auto_resolved_approved"
+  | "manual_imported"
+  | "rejected";
+
+export interface AccountPerson {
+  id: string;
+  account_id: string;
+  full_name: string;
+  title: string | null;
+  linkedin_url: string | null;
+  source_url: string | null;
+  source_confidence: number | null;
+  pii_level: string | null;
+  normalized_full_name: string;
+  aliases: string[];
+  current_title: string | null;
+  department: PersonDepartment | null;
+  seniority: PersonSeniority | null;
+  public_city: string | null;
+  public_region: string | null;
+  profile_status: PersonProfileStatus;
+  resolution_status: PersonResolutionStatus;
+  primary_source_url: string | null;
+  primary_source_label: string | null;
+  primary_source_accessed_at: string | null;
+  last_verified_at: string | null;
+  verified_by_persona_id: PersonaId | null;
+  is_deleted: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type RelationshipKind =
+  | "worked_with"
+  | "reports_to"
+  | "former_colleague"
+  | "board_overlap"
+  | "advisor_to"
+  | "introduced_by"
+  | "public_event_overlap"
+  | "current_employee"
+  | "former_employee"
+  | "board_member"
+  | "advisor"
+  | "contractor"
+  | "agency_of_record_contact"
+  | "investor"
+  | "public_spokesperson"
+  | "decision_maker_for";
+
+export type RelationshipDirection = "directed" | "undirected";
+
+export type RelationshipStatus =
+  | "review_pending"
+  | "canonical"
+  | "rejected"
+  | "archived";
+
+export type RelationshipResolutionStatus = PersonResolutionStatus;
+
+export type RelationshipStrength = "explicit" | "strong_public" | "weak_public";
+
+export interface Relationship {
+  id: string;
+  relationship_kind: RelationshipKind;
+  subject_person_id: string;
+  object_person_id: string | null;
+  object_account_id: string | null;
+  object_brand_id: string | null;
+  object_property_id: string | null;
+  direction: RelationshipDirection;
+  status: RelationshipStatus;
+  resolution_status: RelationshipResolutionStatus;
+  relationship_strength: RelationshipStrength;
+  start_date: string | null;
+  end_date: string | null;
+  is_current: boolean | null;
+  source_url: string | null;
+  source_label: string | null;
+  source_published_at: string | null;
+  source_accessed_at: string | null;
+  source_quote: string | null;
+  source_hash: string | null;
+  confidence: number | null;
+  resolver_used_llm: boolean;
+  resolver_correlation_id: string | null;
+  created_by_persona_id: PersonaId | null;
+  reviewed_by_persona_id: PersonaId | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  is_deleted: boolean;
+}
+
+export interface RelationshipSource {
+  id: string;
+  relationship_id: string;
+  source_url: string;
+  source_label: string;
+  source_published_at: string | null;
+  source_accessed_at: string;
+  source_quote: string | null;
+  source_hash: string;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+}
+
+export type RelationshipReviewStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "needs_more_evidence"
+  | "auto_linked_audit_only";
+
+export type RelationshipConfidenceBand = "high" | "medium" | "low" | "refuse";
+
+export interface RelationshipReviewQueueRow {
+  id: string;
+  source_item_id: string | null;
+  candidate_deal_id: string | null;
+  candidate_brand_id: string | null;
+  candidate_account_id: string | null;
+  manual_upload_id: string | null;
+  candidate_person_id: string | null;
+  candidate_full_name: string | null;
+  candidate_title: string | null;
+  candidate_account_person_account_id: string | null;
+  candidate_linkedin_url: string | null;
+  candidate_public_profile_url: string | null;
+  candidate_profile_claims: Record<string, unknown>;
+  candidate_person_confidence: number | null;
+  candidate_subject_person_id: string | null;
+  candidate_object_person_id: string | null;
+  candidate_object_account_id: string | null;
+  candidate_object_brand_id: string | null;
+  candidate_object_property_id: string | null;
+  candidate_relationship_kind: RelationshipKind | null;
+  candidate_evidence_snippet: string | null;
+  candidate_relationship_confidence: number | null;
+  source_url: string | null;
+  source_label: string | null;
+  source_published_at: string | null;
+  source_accessed_at: string | null;
+  source_hash: string | null;
+  resolver_used_llm: boolean;
+  llm_rationale: string | null;
+  refusal_reason: string | null;
+  candidate_ids_considered: unknown[];
+  confidence_band: RelationshipConfidenceBand | null;
+  resolver_correlation_id: string;
+  review_status: RelationshipReviewStatus;
+  reviewed_by_persona_id: PersonaId | null;
+  reviewed_at: string | null;
+  rejected_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // SO-3b: read-side shape for regenerated_artifacts rows. Only used by
 // future forensic queries; SO-3b itself doesn't expose a reader, but
 // the type lives here so SO-3b consumers and any future reader API
