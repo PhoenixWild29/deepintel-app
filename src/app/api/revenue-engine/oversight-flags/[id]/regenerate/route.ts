@@ -373,7 +373,7 @@ export async function POST(
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     relationshipContextReadStatus = "error";
-    relationshipContextError = msg.length > 240 ? msg.slice(0, 240) + "â€¦" : msg;
+    relationshipContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
     console.warn(
       `[revenue_engine_oversight_regenerate] correlation_id=${regenerationCorrelationId} relationship_context read failed:`,
       msg
