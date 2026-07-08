@@ -1,10 +1,10 @@
-DRAFT — AWAITING SAM'S APPROVAL
+APPROVED (Sam, 2026-07-07)
 
 # Strategic Revenue Engine: People and Relationship Intelligence Layer
 
 **Order:** 6 of N (build after Order 5 Brand and Property Entity Layer is live)
 **Author:** Sam Shamber
-**Date:** May 19, 2026
+**Date:** July 7, 2026 (original draft: May 19, 2026)
 **Purpose:** Promote public decision-maker and warm-path intelligence from loose notes into a reviewed relationship graph that can help SportsBiz identify the right person, the right angle, and the right introduction path for a sponsorship prospect without inventing private or unsupported relationships.
 
 This is a product spec. It describes what to build. Engineering decisions are the engineer's call.
@@ -53,7 +53,7 @@ Today `account_people` exists, but it is a minimal table: account, full name, ti
 
 This layer introduces a reviewed relationship graph for public relationship intelligence:
 
-- **Person profile assembly:** public career, city, education, board/advisor/contractor roles, and current role metadata for known `account_people`.
+- **Person profile assembly:** public current role metadata, public city or region when source-stated, board/advisor roles, and manual-admin contractor role metadata for known `account_people`.
 - **Relationship edges:** person-to-person and person-to-company edges with explicit source provenance per edge.
 - **Matcher agent:** walks `account_people` and public source snippets to resolve prospect signals to named decision-makers.
 - **Warm-path surfaces:** a "Warm paths to this prospect" panel in Revenue Engine and on Brand detail pages.
@@ -65,7 +65,7 @@ Out of scope for v1:
 - Contact-detail enrichment beyond public profile URLs and public role metadata.
 - Autonomous writing of canonical people rows from the LLM.
 - Relationship strength scoring based on private communications volume.
-- LinkedIn scraping if it violates LinkedIn terms of service. LinkedIn-style public data is a product need; the permitted source path is an open question for Sam.
+- Automated LinkedIn collection, vendor data, and user-provided exports. Admin-typed public LinkedIn profile URLs already stored on `account_people.linkedin_url` are allowed as pointers.
 
 ---
 
@@ -82,13 +82,11 @@ Extend the existing `account_people` table rather than replacing it. Required ne
 - `current_title` separate from the existing `title` if the migration keeps `title` as a backward-compatible display field.
 - `department` / functional area enum: `marketing`, `partnerships`, `sponsorships`, `brand`, `media`, `procurement`, `executive`, `agency`, `investor_relations`, `other`.
 - `seniority` enum: `c_suite`, `evp_svp`, `vp`, `director`, `manager`, `advisor`, `board`, `contractor`, `other`.
-- `public_city` and `public_region` nullable, only when published on a public source.
-- `public_education` as structured reviewed claims, not freeform unsourced prose. If implemented as columns, each value needs source provenance; if multiple entries are expected, use a sibling profile-claims table instead.
-- `career_history` as structured reviewed claims, not freeform unsourced prose. Each role claim must carry employer, title, start/end dates when public, source URL, source label, and confidence.
+- `public_city` and `public_region` nullable, only when explicitly stated in the cited public source.
 - `profile_status` enum: `draft_candidate`, `review_pending`, `canonical`, `rejected`, `archived`.
 - `resolution_status` enum: `admin_curated`, `auto_resolved_pending_review`, `auto_resolved_approved`, `manual_imported`, `rejected`.
 - `primary_source_url` and `primary_source_label` separate from raw `source_url` so the UI can show a human-readable provenance line.
-- `last_verified_at` timestamp, nullable.
+- `last_verified_at` timestamp, nullable. Canonical rows are expected to be re-verified every 12 months.
 - `verified_by_persona_id` nullable FK to `profiles(user_id)`.
 - `is_deleted` soft-delete flag.
 
@@ -102,14 +100,15 @@ Required concepts:
 
 - Stable relationship ID.
 - `relationship_kind` enum with v1 values:
-  - Person-person: `worked_with`, `reports_to`, `former_colleague`, `board_overlap`, `advisor_to`, `contractor_to`, `agency_contact_for`, `introduced_by`, `education_overlap`, `public_event_overlap`.
-  - Person-company: `current_employee`, `former_employee`, `board_member`, `advisor`, `contractor`, `agency_of_record_contact`, `investor`, `public_spokesperson`, `decision_maker_for`, `alumni_of`.
+  - Person-person: `worked_with`, `reports_to`, `former_colleague`, `board_overlap`, `advisor_to`, `introduced_by`, `public_event_overlap`.
+  - Person-company: `current_employee`, `former_employee`, `board_member`, `advisor`, `contractor`, `agency_of_record_contact`, `investor`, `public_spokesperson`, `decision_maker_for`.
+  - Deferred from v1: `education_overlap`, `alumni_of`, `contractor_to`, and `agency_contact_for`.
 - `subject_person_id` required FK to `account_people`.
 - Exactly one object target:
   - `object_person_id` for person-person edges, or
   - `object_account_id` for person-company edges against `accounts`, with optional `object_brand_id` when the account maps to an Order 5 `brands` row.
 - Optional `object_property_id` only when the person relationship is to a sports property rather than a brand account, e.g. board member of a team or advisor to a league property.
-- `direction` enum: `directed`, `undirected`. `reports_to`, `advisor_to`, `contractor_to`, and `decision_maker_for` are directed. `former_colleague`, `board_overlap`, `education_overlap`, and `public_event_overlap` are undirected.
+- `direction` enum: `directed`, `undirected`. `reports_to`, `advisor_to`, and `decision_maker_for` are directed. `former_colleague`, `board_overlap`, and `public_event_overlap` are undirected.
 - `status` enum: `review_pending`, `canonical`, `rejected`, `archived`.
 - `resolution_status` enum: `admin_curated`, `auto_resolved_pending_review`, `auto_resolved_approved`, `manual_imported`, `rejected`.
 - `relationship_strength` enum or score, but only as a source-grounded descriptor: `explicit`, `strong_public`, `weak_public`. No private inferred strength in v1.
@@ -203,6 +202,8 @@ Inputs include:
 - Public source snippets gathered by deterministic source adapters that have passed ToS review.
 - Admin-curated CRM context when available and explicitly marked as CRM-sourced.
 
+Automated ingestion admits only employees at director-and-up seniority plus board and advisor roles: `c_suite`, `evp_svp`, `vp`, `director`, `board`, and `advisor`. Manager, contractor, and other seniority values are manual-admin only in v1.
+
 ### 3.2 Heuristic pass
 
 Before any LLM call, the resolver:
@@ -212,6 +213,7 @@ Before any LLM call, the resolver:
 - Alias-matches known people by public profile URL and normalized name.
 - Matches public role language against controlled relationship kinds.
 - Looks for explicit decision-maker phrases, e.g. "Chief Marketing Officer", "SVP Partnerships", "Head of Sponsorships", "agency of record", "board member", "advisor".
+- Applies the v1 seniority filter before queueing machine-generated candidates: director-and-up employees plus board and advisor roles only.
 - Drops weak signals where the source only says a company did something and names no person.
 
 High-confidence deterministic matches write only to the audit surface in v1 unless they are already canonical rows being re-linked to a source. New people or new relationships still require admin review.
@@ -275,6 +277,7 @@ Panel rules:
 - Every displayed path must show source provenance for each edge.
 - Paths are ranked by explicitness first, recency second, and relationship strength third.
 - The panel is read-only for non-admins.
+- Reviewed CRM context may render only through fixed templates, never free text from private notes.
 - The Implementation and Outreach generators may receive reviewed warm-path context as structured input, but the Outreach generator must not state a relationship in the email unless the reviewer approves the draft and the relationship is source-grounded.
 
 ### 4.2 Brand detail page
@@ -284,6 +287,7 @@ Add a "People and warm paths" section to `/brand/[id]`:
 - Known decision-makers tied to the Brand / Account.
 - Board members, advisors, contractors, and AOR contacts in v1 only if public and reviewed.
 - Warm paths from SportsBiz personas or known CRM owners when those relationships are admin-curated.
+- CRM-labeled relationships render through fixed templates only; any `source_quote` on a CRM-labeled edge must be admin-written.
 - Recent unresolved candidates for admins.
 
 The Brand page must not become a contact database. It is a provenance-first relationship intelligence view.
@@ -303,13 +307,15 @@ Canonical `account_people` writes are gated:
 ## 5. Hard rules
 
 - **Public information only.** Store public profile information, public role metadata, public source URLs, and explicitly admin-curated CRM relationship context. Do not store private emails, personal phone numbers, home addresses, family data, private social handles, or sensitive personal information.
+- **Allowed sources for v1.** Use manual admin entry, company or official pages (leadership pages, press releases, bios), SEC filings, reputable press already ingested by source agents, and conference or speaker pages. Do not use automated LinkedIn collection, vendor data, or user-provided exports. Admin-typed public LinkedIn profile URLs already stored on `account_people.linkedin_url` are allowed as pointers.
 - **Explicit per-source provenance on every claim.** Every profile claim and every relationship edge must point to a source URL / source label / accessed timestamp. A person row's source does not prove a separate relationship edge.
 - **No inference of relationships not present in source data.** Shared employer, school, city, conference, brand, property, or sponsorship category is not a relationship by itself. The source must state the connection or role.
-- **Admin approval before canonical writes.** Automated systems can propose, queue, and audit. Canonical `account_people` and `relationships` writes require admin approval in v1.
+- **Admin approval before canonical writes.** Automated systems can propose, queue, and audit. Canonical `account_people` and `relationships` writes require admin-role approval in v1; reviewer-role users can read and flag only.
 - **No contact-detail enrichment in v1.** Public profile URLs are allowed. Email, phone, and direct-message handles are out of scope unless Sam approves a separate privacy and retention spec.
-- **No LinkedIn scraping without ToS clearance.** If LinkedIn is used, it must be through a permitted API, manual admin-curated entry, user-provided export with rights to use, or another reviewed path.
+- **No automated LinkedIn collection.** Admin-typed public LinkedIn profile URLs already stored on `account_people.linkedin_url` are allowed as pointers; automated LinkedIn collection, vendor data, and user-provided exports are out of scope for v1.
 - **No silent overwrites.** New evidence appends provenance or creates a new reviewed claim. It does not erase older evidence without audit.
-- **Deletion is rare and gated.** Soft-delete canonical people and relationships. Source items, audit rows, and review rows survive.
+- **Retention and deletion.** Store the minimum public data needed: name, title or role, organization links, source URL / label / accessed timestamp, evidence quotes capped at 300 characters, and public city / region only when stated in the cited source. Rejected queue rows purge PII after 90 days while retaining a non-PII tombstone of `source_hash` plus correlation ID. Canonical rows track `last_verified_at` and are expected to be re-verified every 12 months. Admins can hard-delete people or relationships at any time; edges cascade and audit keeps metadata only.
+- **EU-person review.** Any EU-person ingestion requires counsel review or a US-scoped implementation before launch.
 - **Fail closed on ambiguity.** If a matcher cannot tell which person or relationship is supported, queue it or refuse it. Do not guess.
 
 ---
@@ -437,15 +443,15 @@ Gate:
 
 ---
 
-## 8. Open questions for Sam
+## 8. Resolved decisions (Sam, 2026-07-07)
 
-1. What public relationship data sources are allowed for v1 given LinkedIn terms of service: permitted API, manual admin entry, user-provided exports, company leadership pages, press releases, conference speaker pages, SEC filings, CRM-only curated entries, or a vendor?
-2. Are contractors, advisors, board members, agency contacts, and AOR contacts all in v1 scope, or should v1 start with employees and board/advisor roles only?
-3. What is the PII retention and deletion policy for public profile metadata, especially city, education, career history, source snippets, and rejected candidates?
-4. Should public education overlap ever surface as a warm path, or is it too weak / too personal unless an admin explicitly curates it?
-5. Can reviewed CRM context appear in warm paths, and if yes, what wording is allowed so the UI does not expose private notes?
-6. Who is the accountable reviewer for relationship approvals: admin only, reviewer role, or a new data-steward role?
+1. **Allowed sources.** v1 allows manual admin entry; company or official pages such as leadership pages, press releases, and bios; SEC filings; reputable press already ingested by source agents; and conference or speaker pages. Automated LinkedIn collection, vendor data, and user-provided exports are not allowed. Admin-typed public LinkedIn profile URLs in existing `account_people.linkedin_url` are allowed as pointers.
+2. **Role scope.** v1 includes employees at director-and-up seniority plus board members and advisors. Automated ingestion admits only `c_suite`, `evp_svp`, `vp`, `director`, `board`, and `advisor`. Manager, contractor, and other roles are manual-admin only. `contractor_to` and `agency_contact_for` are deferred relationship kinds; AOR remains entity-level on brands.
+3. **PII retention and deletion.** v1 stores minimum public data only: name, title or role, organization links, source URL / label / accessed timestamp, evidence quotes capped at 300 characters, and public city / region only when stated in the cited source. Rejected queue rows purge PII after 90 days and retain only a non-PII tombstone of `source_hash` plus correlation ID. Canonical rows track `last_verified_at` with a 12-month re-verification expectation. Admin hard-delete is allowed anytime, cascades edges, and leaves audit metadata only.
+4. **Education and career history.** `public_education` and `career_history` are removed from `account_people` v1. `education_overlap` and `alumni_of` are removed from the v1 `relationship_kind` set. School-rooted relationships can appear only as explicit admin-curated edges of other allowed kinds.
+5. **CRM context.** v1 CRM means internal tables only: `comms_history`, `deals`, and owner recommendations. HubSpot waits until Order 9. CRM edges render with fixed templates only, never free text from notes. `source_quote` on CRM-labeled edges must be admin-written, and CRM edges pass through the same review queue.
+6. **Approver.** Admin-role users approve or reject canonical people and relationships in v1. Reviewer-role users can read and flag. A data-steward role is deferred until the Order 7 persona expansion.
 
 ---
 
-*End of draft spec. Build after Order 5 is live and after Sam approves the public-source and PII retention posture.*
+*End of approved spec. Build after Order 5 is live and under the resolved public-source and PII retention posture above.*
