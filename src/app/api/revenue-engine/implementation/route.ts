@@ -27,6 +27,10 @@ import {
 } from "@/lib/revenue-engine";
 import { generateImplementation } from "@/lib/implementation-generator";
 import { getEntityContextForItem, type ItemEntityContext } from "@/lib/entity-context";
+import {
+  getRelationshipContextForSignal,
+  type RelationshipContext,
+} from "@/lib/relationship-context";
 import { runOversightAgent } from "@/lib/oversight-agent";
 import { writeOversightFlags } from "@/lib/oversight-flag-store";
 import { sha16 } from "@/lib/hashes";
@@ -75,13 +79,20 @@ export async function POST(req: NextRequest) {
   let entityContext: ItemEntityContext | null = null;
   let entityContextReadStatus: "ok" | "error" = "ok";
   let entityContextError: string | null = null;
+  let relationshipContext: RelationshipContext | null = null;
+  let relationshipContextReadStatus: "ok" | "error" = "ok";
+  let relationshipContextError: string | null = null;
 
-  const [strategyResult, entityResult] = await Promise.all([
+  const [strategyResult, entityResult, relationshipResult] = await Promise.all([
     getStrategyMarkdown().then(
       (v) => ({ ok: true as const, value: v }),
       (e: unknown) => ({ ok: false as const, err: e })
     ),
     getEntityContextForItem(itemId).then(
+      (v) => ({ ok: true as const, value: v }),
+      (e: unknown) => ({ ok: false as const, err: e })
+    ),
+    getRelationshipContextForSignal(signal).then(
       (v) => ({ ok: true as const, value: v }),
       (e: unknown) => ({ ok: false as const, err: e })
     ),
@@ -106,7 +117,24 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const run = await generateImplementation({ strategyMd, signal, entityContext });
+  if (relationshipResult.ok) {
+    relationshipContext = relationshipResult.value;
+  } else {
+    const msg = relationshipResult.err instanceof Error ? relationshipResult.err.message : String(relationshipResult.err);
+    relationshipContextReadStatus = "error";
+    relationshipContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_implementation] correlation_id=${correlationId} relationship_context read failed:`,
+      msg
+    );
+  }
+
+  const run = await generateImplementation({
+    strategyMd,
+    signal,
+    entityContext,
+    relationshipContext,
+  });
 
   // RE-3a: build the final response payload FIRST. Compute the hash
   // exactly once over `responseMarkdown` (the same string that will
@@ -159,6 +187,11 @@ export async function POST(req: NextRequest) {
   let oversightEntityBrandCount = 0;
   let oversightEntityPropertyCount = 0;
   let oversightEntityRenderedSponsorshipIds: string[] = [];
+  let oversightRelationshipContextEngaged = false;
+  let oversightRelationshipPathCount = 0;
+  let oversightRelationshipPathIds: string[] = [];
+  let oversightRelationshipEdgeIds: string[] = [];
+  let oversightRelationshipCapEngaged = false;
 
   if (run.status === "ok" && responseMarkdown && resultHash) {
     try {
@@ -173,6 +206,7 @@ export async function POST(req: NextRequest) {
         // drift if the resolver wrote a new sponsorship row between
         // generation and oversight).
         entityContext,
+        relationshipContext,
       });
       oversightStatus = oversightRun.status;
       oversightDurationMs = oversightRun.duration_ms;
@@ -188,6 +222,11 @@ export async function POST(req: NextRequest) {
       oversightEntityBrandCount = oversightRun.entity_context_brand_count;
       oversightEntityPropertyCount = oversightRun.entity_context_property_count;
       oversightEntityRenderedSponsorshipIds = oversightRun.entity_context_rendered_sponsorship_ids;
+      oversightRelationshipContextEngaged = oversightRun.relationship_context_engaged;
+      oversightRelationshipPathCount = oversightRun.relationship_context_path_count;
+      oversightRelationshipPathIds = oversightRun.relationship_context_path_ids;
+      oversightRelationshipEdgeIds = oversightRun.relationship_context_edge_ids;
+      oversightRelationshipCapEngaged = oversightRun.relationship_context_cap_engaged;
 
       if (oversightRun.status === "ok") {
         // Tally severity histogram from the parsed flags before
@@ -253,6 +292,9 @@ export async function POST(req: NextRequest) {
     `entity_context_brand_count=${run.entity_context_brand_count} ` +
     `entity_context_property_count=${run.entity_context_property_count} ` +
     `entity_context_rule_applied=${run.entity_context_rule_applied} ` +
+    `relationship_context_read=${relationshipContextReadStatus} ` +
+    `relationship_context_path_count=${run.relationship_context_path_count} ` +
+    `relationship_context_engaged=${run.relationship_context_engaged} ` +
     `oversight_status=${oversightStatus} ` +
     `oversight_correlation_id=${oversightCorrelationId} ` +
     `oversight_flag_count_total=${oversightFlagCountTotal} ` +
@@ -304,6 +346,13 @@ export async function POST(req: NextRequest) {
           run.entity_context_portfolio_entries_rendered,
         entity_context_portfolio_cap_engaged:
           run.entity_context_portfolio_cap_engaged,
+        relationship_context_read_status: relationshipContextReadStatus,
+        relationship_context_error: relationshipContextError,
+        relationship_context_engaged: run.relationship_context_engaged,
+        relationship_context_path_count: run.relationship_context_path_count,
+        relationship_context_path_ids: run.relationship_context_path_ids,
+        relationship_context_edge_ids: run.relationship_context_edge_ids,
+        relationship_context_cap_engaged: run.relationship_context_cap_engaged,
         // SO-1 oversight metadata. oversight_source_artifact is fixed
         // at 'implementation' here; SO-2 will stamp the Outreach pass
         // onto the Outreach route's audit row with 'outreach'.
@@ -330,6 +379,11 @@ export async function POST(req: NextRequest) {
         oversight_entity_context_property_count: oversightEntityPropertyCount,
         oversight_entity_context_rendered_sponsorship_ids:
           oversightEntityRenderedSponsorshipIds,
+        oversight_relationship_context_engaged: oversightRelationshipContextEngaged,
+        oversight_relationship_context_path_count: oversightRelationshipPathCount,
+        oversight_relationship_context_path_ids: oversightRelationshipPathIds,
+        oversight_relationship_context_edge_ids: oversightRelationshipEdgeIds,
+        oversight_relationship_context_cap_engaged: oversightRelationshipCapEngaged,
       },
       result_hash: resultHash,
       security_flags: [],
