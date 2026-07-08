@@ -1482,9 +1482,12 @@ interface DeepIntelAppProps {
   // Brand/Property/Sponsorship are admin-curated only; the resolver
   // never creates canonical Brand or Property rows).
   canSeeEntityAdmin: boolean;
+  // Server-resolved from isStrategyAdmin alone (Spec_Order_6 §8 D6:
+  // only admin-role users approve canonical people and relationships).
+  canSeePeopleAdmin: boolean;
 }
 
-export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin, canSeeKnowledgeAdmin, canSeeEntityAdmin }: DeepIntelAppProps) {
+export default function DeepIntelApp({ userId, userName, userRole, canSeeStrategyAdmin, canSeeKnowledgeAdmin, canSeeEntityAdmin, canSeePeopleAdmin }: DeepIntelAppProps) {
   const [view, setView] = useState("briefing");
 
   const VIEWS = [
@@ -1546,6 +1549,16 @@ export default function DeepIntelApp({ userId, userName, userRole, canSeeStrateg
                 title="Open the admin surface for Brand / Property / Sponsorship entities and the resolver review queue (admin role)"
               >
                 Entity Admin
+                <span aria-hidden="true">→</span>
+              </a>
+            )}
+            {canSeePeopleAdmin && (
+              <a
+                href="/people-admin"
+                className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-accent-blue/40 text-accent-blue hover:bg-accent-blue/10 transition-colors"
+                title="Open the admin surface for people and relationship review (admin role)"
+              >
+                People Admin
                 <span aria-hidden="true">→</span>
               </a>
             )}

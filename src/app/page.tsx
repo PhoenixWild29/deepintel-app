@@ -27,6 +27,9 @@ export default async function Page() {
   // Entity Admin (Spec_Order_5 §3 admin-curated only) also gates on
   // isStrategyAdmin. /entity-admin and /api/entity-admin/* re-enforce.
   const canSeeEntityAdmin = isStrategyAdmin(persona);
+  // People Admin (Spec_Order_6 §8 D6) is admin-only; reviewers can
+  // read/flag later but cannot approve canonical people or relationships.
+  const canSeePeopleAdmin = isStrategyAdmin(persona);
   return (
     <DeepIntelApp
       userId={persona}
@@ -35,6 +38,7 @@ export default async function Page() {
       canSeeStrategyAdmin={canSeeStrategyAdmin}
       canSeeKnowledgeAdmin={canSeeKnowledgeAdmin}
       canSeeEntityAdmin={canSeeEntityAdmin}
+      canSeePeopleAdmin={canSeePeopleAdmin}
     />
   );
 }
