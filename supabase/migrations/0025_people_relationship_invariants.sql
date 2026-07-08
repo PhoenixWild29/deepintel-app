@@ -60,7 +60,8 @@ update account_people
 set
   normalized_full_name = order6_normalize_name(full_name),
   aliases = order6_normalize_text_array(aliases),
-  current_title = coalesce(current_title, title);
+  current_title = coalesce(current_title, title)
+where is_deleted = false;
 
 alter table account_people
   alter column normalized_full_name set not null;
@@ -475,6 +476,10 @@ alter table relationship_review_queue
 
 alter table relationship_review_queue
   drop constraint if exists relationship_review_queue_has_source_context_check;
+-- Source-context FKs in 0024 are ON DELETE SET NULL so review history can
+-- survive parent cleanup. This check intentionally blocks deleting the sole
+-- source-context row while a queue row still depends on it; admins must reject
+-- or otherwise resolve the queue row first.
 alter table relationship_review_queue
   add constraint relationship_review_queue_has_source_context_check
   check (
