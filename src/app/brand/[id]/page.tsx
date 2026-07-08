@@ -8,7 +8,12 @@ import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 
 import { getSessionPersona } from "@/lib/auth";
-import { getBrandDetail } from "@/lib/brand-property-store";
+import {
+  getBrandDetail,
+  getBrandPeopleSection,
+  type EntityPeopleSection,
+} from "@/lib/brand-property-store";
+import { isStrategyAdmin, isStrategyReviewer } from "@/lib/strategy-roles";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +46,106 @@ function fmtTimestamp(ts: string | null): string {
   }
 }
 
+function fmtKind(value: string): string {
+  return value.replace(/_/g, " ");
+}
+
+function PeopleWarmPathsSection({
+  data,
+  showPending,
+}: {
+  data: EntityPeopleSection;
+  showPending: boolean;
+}) {
+  const hasRows = data.people.length > 0 || data.relationships.length > 0;
+  return (
+    <section className="mb-8">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70">
+          People and warm paths
+        </h2>
+        {showPending && data.pending_candidate_count > 0 && (
+          <span className="text-[10px] uppercase tracking-widest text-yellow-200 border border-yellow-400/40 rounded px-2 py-0.5">
+            {data.pending_candidate_count} pending
+          </span>
+        )}
+      </div>
+      {!hasRows ? (
+        <div className="text-sm text-stadium-text/60 py-4 text-center rounded-lg border border-stadium-border bg-stadium-panel/40">
+          No public decision-maker paths are recorded for this brand yet.
+        </div>
+      ) : (
+        <div className="grid md:grid-cols-2 gap-3">
+          <div className="rounded-lg border border-stadium-border bg-stadium-panel/50 p-3">
+            <div className="text-[10px] uppercase tracking-widest text-stadium-text/40 mb-2">
+              Known decision-makers
+            </div>
+            {data.people.length === 0 ? (
+              <div className="text-xs text-stadium-text/50">No canonical people yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {data.people.map((person) => (
+                  <div key={person.id} className="border-b border-stadium-border/60 last:border-b-0 pb-2 last:pb-0">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="text-sm text-white">{person.full_name}</div>
+                      {person.seniority && (
+                        <span className="text-[10px] uppercase tracking-widest text-accent-blue">
+                          {person.seniority}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-stadium-text/60">
+                      {person.title ?? "Role on file"}
+                    </div>
+                    {(person.primary_source_label || person.primary_source_url) && (
+                      <div className="text-[10px] text-stadium-text/40 break-words mt-1">
+                        Source: {person.primary_source_label ?? "profile source"}
+                        {person.primary_source_url ? ` (${person.primary_source_url})` : ""}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-stadium-border bg-stadium-panel/50 p-3">
+            <div className="text-[10px] uppercase tracking-widest text-stadium-text/40 mb-2">
+              Reviewed relationships
+            </div>
+            {data.relationships.length === 0 ? (
+              <div className="text-xs text-stadium-text/50">No reviewed relationship edges yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {data.relationships.map((rel) => (
+                  <div key={rel.id} className="border-b border-stadium-border/60 last:border-b-0 pb-2 last:pb-0">
+                    <div className="text-sm text-white">
+                      {rel.person_name}{" -> "}{rel.target_label}
+                    </div>
+                    <div className="text-xs text-stadium-text/60">
+                      {fmtKind(rel.relationship_kind)} - {rel.relationship_strength}
+                    </div>
+                    {rel.source_quote && (
+                      <div className="text-xs text-stadium-text/70 mt-1">
+                        Evidence: {rel.source_quote}
+                      </div>
+                    )}
+                    <div className="text-[10px] text-stadium-text/40 break-words mt-1">
+                      Source: {rel.source_label ?? "relationship source"}
+                      {rel.source_url ? ` (${rel.source_url})` : ""}
+                      {rel.source_accessed_at ? ` - ${fmtTimestamp(rel.source_accessed_at)}` : ""}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default async function BrandDetailPage({
   params,
 }: {
@@ -63,6 +168,10 @@ export default async function BrandDetailPage({
   if (!detail) notFound();
 
   const { brand, sponsorships, recent_signals } = detail;
+  const showPendingPeople = isStrategyAdmin(persona) || isStrategyReviewer(persona);
+  const peopleSection = await getBrandPeopleSection(id, {
+    includePendingCount: showPendingPeople,
+  });
   const activeCount = sponsorships.filter((s) => s.status === "active").length;
   const rumoredCount = sponsorships.filter((s) => s.status === "rumored").length;
 
@@ -132,6 +241,11 @@ export default async function BrandDetailPage({
             </div>
           )}
         </section>
+
+        <PeopleWarmPathsSection
+          data={peopleSection}
+          showPending={showPendingPeople}
+        />
 
         <section className="mb-8">
           <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
