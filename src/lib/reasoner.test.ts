@@ -33,6 +33,9 @@ vi.mock("@/lib/knowledge-pr-newswire-mirror", () => ({
 vi.mock("@/lib/sponsorship-resolver", () => ({
   resolveSponsorshipEntities: vi.fn(async () => ({ scanned: 0 })),
 }));
+vi.mock("@/lib/relationship-resolver", () => ({
+  resolveRelationshipCandidates: vi.fn(async () => ({ scanned: 0 })),
+}));
 
 import { reasonAndStore } from "@/lib/reasoner";
 
