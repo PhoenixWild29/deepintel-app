@@ -66,6 +66,10 @@ import { generateImplementation } from "@/lib/implementation-generator";
 import { generateOutreach } from "@/lib/outreach-generator";
 import { getCommsHistoryForProspect } from "@/lib/comms-history";
 import { getEntityContextForItem, type ItemEntityContext } from "@/lib/entity-context";
+import {
+  getRelationshipContextForSignal,
+  type RelationshipContext,
+} from "@/lib/relationship-context";
 import { runOversightAgent } from "@/lib/oversight-agent";
 import {
   archiveOriginalArtifact,
@@ -358,6 +362,24 @@ export async function POST(
     );
   }
 
+  // P6-7: fetch reviewed relationship context for the same prospect.
+  // As with entity context, read failure is non-blocking and the
+  // generator/oversight prompts omit the block entirely.
+  let relationshipContext: RelationshipContext | null = null;
+  let relationshipContextReadStatus: "ok" | "error" = "ok";
+  let relationshipContextError: string | null = null;
+  try {
+    relationshipContext = await getRelationshipContextForSignal(signal);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    relationshipContextReadStatus = "error";
+    relationshipContextError = msg.length > 240 ? msg.slice(0, 240) + "…" : msg;
+    console.warn(
+      `[revenue_engine_oversight_regenerate] correlation_id=${regenerationCorrelationId} relationship_context read failed:`,
+      msg
+    );
+  }
+
   // 5. Archive the original. Idempotency boundary: the unique partial
   //    index on regenerated_artifacts(triggering_flag_id) makes a
   //    concurrent second regenerate fail with a unique violation.
@@ -425,10 +447,20 @@ export async function POST(
   let generationEntityRenderedSponsorshipIds: string[] = [];
   let generationEntityPortfolioEntriesRendered = 0;
   let generationEntityPortfolioCapEngaged = false;
+  let generationRelationshipContextEngaged = false;
+  let generationRelationshipPathCount = 0;
+  let generationRelationshipPathIds: string[] = [];
+  let generationRelationshipEdgeIds: string[] = [];
+  let generationRelationshipCapEngaged = false;
 
   try {
     if (flag.source_artifact === "implementation") {
-      const implRun = await generateImplementation({ strategyMd, signal, entityContext });
+      const implRun = await generateImplementation({
+        strategyMd,
+        signal,
+        entityContext,
+        relationshipContext,
+      });
       generationStatus = implRun.status;
       generationDurationMs = implRun.duration_ms;
       generationTokensIn = implRun.tokens_in;
@@ -445,6 +477,11 @@ export async function POST(
       generationEntityRenderedSponsorshipIds = implRun.entity_context_rendered_sponsorship_ids;
       generationEntityPortfolioEntriesRendered = implRun.entity_context_portfolio_entries_rendered;
       generationEntityPortfolioCapEngaged = implRun.entity_context_portfolio_cap_engaged;
+      generationRelationshipContextEngaged = implRun.relationship_context_engaged;
+      generationRelationshipPathCount = implRun.relationship_context_path_count;
+      generationRelationshipPathIds = implRun.relationship_context_path_ids;
+      generationRelationshipEdgeIds = implRun.relationship_context_edge_ids;
+      generationRelationshipCapEngaged = implRun.relationship_context_cap_engaged;
     } else {
       const outRun = await generateOutreach({
         strategyMd,
@@ -452,6 +489,7 @@ export async function POST(
         signal,
         commsHistory,
         entityContext,
+        relationshipContext,
       });
       generationStatus = outRun.status;
       generationDurationMs = outRun.duration_ms;
@@ -470,6 +508,11 @@ export async function POST(
       generationEntityRenderedSponsorshipIds = outRun.entity_context_rendered_sponsorship_ids;
       generationEntityPortfolioEntriesRendered = outRun.entity_context_portfolio_entries_rendered;
       generationEntityPortfolioCapEngaged = outRun.entity_context_portfolio_cap_engaged;
+      generationRelationshipContextEngaged = outRun.relationship_context_engaged;
+      generationRelationshipPathCount = outRun.relationship_context_path_count;
+      generationRelationshipPathIds = outRun.relationship_context_path_ids;
+      generationRelationshipEdgeIds = outRun.relationship_context_edge_ids;
+      generationRelationshipCapEngaged = outRun.relationship_context_cap_engaged;
     }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -533,6 +576,11 @@ export async function POST(
   let oversightEntityBrandCount = 0;
   let oversightEntityPropertyCount = 0;
   let oversightEntityRenderedSponsorshipIds: string[] = [];
+  let oversightRelationshipContextEngaged = false;
+  let oversightRelationshipPathCount = 0;
+  let oversightRelationshipPathIds: string[] = [];
+  let oversightRelationshipEdgeIds: string[] = [];
+  let oversightRelationshipCapEngaged = false;
 
   try {
     const oversightRun = await runOversightAgent({
@@ -546,6 +594,7 @@ export async function POST(
       // regenerate flow for the generator call) so the post-regen
       // oversight pass grades against the same portfolio.
       entityContext,
+      relationshipContext,
     });
     oversightStatus = oversightRun.status;
     oversightDurationMs = oversightRun.duration_ms;
@@ -558,6 +607,11 @@ export async function POST(
     oversightEntityBrandCount = oversightRun.entity_context_brand_count;
     oversightEntityPropertyCount = oversightRun.entity_context_property_count;
     oversightEntityRenderedSponsorshipIds = oversightRun.entity_context_rendered_sponsorship_ids;
+    oversightRelationshipContextEngaged = oversightRun.relationship_context_engaged;
+    oversightRelationshipPathCount = oversightRun.relationship_context_path_count;
+    oversightRelationshipPathIds = oversightRun.relationship_context_path_ids;
+    oversightRelationshipEdgeIds = oversightRun.relationship_context_edge_ids;
+    oversightRelationshipCapEngaged = oversightRun.relationship_context_cap_engaged;
 
     if (oversightRun.status === "ok") {
       for (const f of oversightRun.flags) {
@@ -726,6 +780,21 @@ export async function POST(
         entity_context_portfolio_entries_rendered:
           generationEntityPortfolioEntriesRendered,
         entity_context_portfolio_cap_engaged: generationEntityPortfolioCapEngaged,
+        // P6-7 relationship-context provenance. These fields come from
+        // the generator/oversight render results so they reflect exactly
+        // what was passed to the model after filtering and caps.
+        relationship_context_read_status: relationshipContextReadStatus,
+        relationship_context_error: relationshipContextError,
+        relationship_context_engaged: generationRelationshipContextEngaged,
+        relationship_context_path_count: generationRelationshipPathCount,
+        relationship_context_path_ids: generationRelationshipPathIds,
+        relationship_context_edge_ids: generationRelationshipEdgeIds,
+        relationship_context_cap_engaged: generationRelationshipCapEngaged,
+        oversight_relationship_context_engaged: oversightRelationshipContextEngaged,
+        oversight_relationship_context_path_count: oversightRelationshipPathCount,
+        oversight_relationship_context_path_ids: oversightRelationshipPathIds,
+        oversight_relationship_context_edge_ids: oversightRelationshipEdgeIds,
+        oversight_relationship_context_cap_engaged: oversightRelationshipCapEngaged,
       },
       result_hash: newResultHash,
       security_flags: [],

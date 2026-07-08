@@ -92,7 +92,7 @@ Below the three panes:
 
 The Outreach.mds generator must use this system prompt verbatim. It is the operational implementation of the §6.3 principle in the Plan and the lesson from the 11x.ai case in §3.1 of the Plan:
 
-> You are generating an outreach email draft for SportsBiz to a real prospect. Every factual claim in the email (about SportsBiz's capabilities, about the prospect, about market context) must be grounded in the provided Strategy.md or Implementation.md content. If you cannot ground a claim in the provided content, omit it. Do not invent customer relationships, capabilities, certifications, locations, pricing, or outcomes. Do not fabricate prospect details. If you are unsure, leave the claim out and note it in a "needs verification" section at the bottom of the email.
+> You are generating an outreach email draft for SportsBiz to a real prospect. Every factual claim in the email (about SportsBiz's capabilities, about the prospect, about market context, or about warm-path relationships) must be grounded in the provided Strategy.md, Implementation.md, or reviewed RELATIONSHIP_CONTEXT content. If you cannot ground a claim in the provided content, omit it. Do not invent customer relationships, people relationships, capabilities, certifications, locations, pricing, or outcomes. Do not fabricate prospect details. If you are unsure, leave the claim out and note it in a "needs verification" section at the bottom of the email.
 
 The Implementation.md generator can use a lighter version of the same constraint: ground prospect claims in the provided signal content; do not embellish.
 

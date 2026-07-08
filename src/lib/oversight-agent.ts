@@ -32,6 +32,10 @@ import {
   renderEntityContextBlock,
   type ItemEntityContext,
 } from "./entity-context";
+import {
+  renderRelationshipContextBlock,
+  type RelationshipContext,
+} from "./relationship-context";
 
 const TIMEOUT_MS = 25_000;
 const MAX_TOKENS = 1500;
@@ -71,9 +75,9 @@ const EXPLANATION_MAX = 800;
  * same commit. Same discipline as OUTREACH_VERBATIM_SYSTEM_PROMPT
  * (RE-3) and OUTREACH_COMMS_HISTORY_RULE (CH-3).
  */
-export const OVERSIGHT_VERBATIM_SYSTEM_PROMPT = `You are the Strategy Oversight Agent for the SportsBiz Strategic Revenue Engine. You read a generated artifact (an Implementation.md brief or an Outreach.mds email draft) and the source content it was generated from (Strategy.md, the prospect signal, any Comms History, and any Brand and Property entity portfolio context). Your job is to find every claim in the generated artifact that does not ground in the provided source content, and emit a structured flag for each.
+export const OVERSIGHT_VERBATIM_SYSTEM_PROMPT = `You are the Strategy Oversight Agent for the SportsBiz Strategic Revenue Engine. You read a generated artifact (an Implementation.md brief or an Outreach.mds email draft) and the source content it was generated from (Strategy.md, the prospect signal, any Comms History, any Brand and Property entity portfolio context, and any reviewed Relationship context). Your job is to find every claim in the generated artifact that does not ground in the provided source content, and emit a structured flag for each.
 
-A flag is High severity when the generated artifact asserts a fabricated relationship, capability, certification, customer, location, or pricing detail that is not in the source content. A flag is Medium severity when the generated artifact overstates a benefit, stretches a Strategy.md claim beyond what the source supports, or asserts a prospect detail not in the signal. A flag is Low severity when the generated artifact drifts in voice or tone from Strategy.md, repeats an angle from prior Comms History, or has stylistic issues that do not affect factual accuracy.
+A flag is High severity when the generated artifact asserts a fabricated relationship, capability, certification, customer, location, or pricing detail that is not in the source content. Relationship claims are grounded only when they came from reviewed Relationship context. A flag is Medium severity when the generated artifact overstates a benefit, stretches a Strategy.md claim beyond what the source supports, overstates a reviewed relationship beyond what the Relationship context says, or asserts a prospect detail not in the signal. A flag is Low severity when the generated artifact drifts in voice or tone from Strategy.md, repeats an angle from prior Comms History, or has stylistic issues that do not affect factual accuracy.
 
 Output a structured list of flags. Each flag must include the severity, the exact quoted claim from the generated artifact, the source content the claim should have grounded against, and a one-sentence explanation of why it did not ground. If you find no flags, output an empty list. Do not emit speculative flags. Do not flag anything that grounds correctly. Do not invent severity to seem productive.`;
 
@@ -93,7 +97,7 @@ const OVERSIGHT_TASK_SCOPING_BLOCK = `Task scoping (additive — does not overri
   {
     "severity": "high" | "medium" | "low",
     "quoted_claim": "<verbatim quoted claim from the generated artifact>",
-    "source_grounded_against": "<the source block (Strategy.md, ITEM_SIGNAL, IMPLEMENTATION_MD, COMMS_HISTORY, or ENTITY_PORTFOLIO_CONTEXT) the claim should have grounded against>",
+    "source_grounded_against": "<the source block (Strategy.md, ITEM_SIGNAL, IMPLEMENTATION_MD, COMMS_HISTORY, ENTITY_PORTFOLIO_CONTEXT, or RELATIONSHIP_CONTEXT) the claim should have grounded against>",
     "explanation": "<one-sentence reason the claim did not ground>"
   }
 - Return [] if there are no flags. An empty array is the correct answer when the artifact grounds cleanly.
@@ -128,6 +132,7 @@ export interface OversightAgentInput {
   // identically to the pre-BP-5b shape — no ENTITY_PORTFOLIO_CONTEXT
   // block in the user message.
   entityContext?: ItemEntityContext | null;
+  relationshipContext?: RelationshipContext | null;
 }
 
 export interface OversightAgentResult {
@@ -148,6 +153,11 @@ export interface OversightAgentResult {
   entity_context_brand_count: number;
   entity_context_property_count: number;
   entity_context_rendered_sponsorship_ids: string[];
+  relationship_context_engaged: boolean;
+  relationship_context_path_count: number;
+  relationship_context_path_ids: string[];
+  relationship_context_edge_ids: string[];
+  relationship_context_cap_engaged: boolean;
 }
 
 function clip(s: string | null | undefined, max: number): string {
@@ -196,7 +206,11 @@ function renderCommsHistoryBlock(history: CommsHistorySummary | null | undefined
   return clip(lines.join("\n"), COMMS_HISTORY_CAP);
 }
 
-function buildUserPrompt(input: OversightAgentInput, entityBlock: string | null): string {
+function buildUserPrompt(
+  input: OversightAgentInput,
+  entityBlock: string | null,
+  relationshipBlock: string | null
+): string {
   const it = input.signal.item;
   const accountsBlock =
     input.signal.accounts.length === 0
@@ -256,6 +270,7 @@ ${accountsBlock}`);
   // receive (same renderEntityContextBlock helper) so the two views
   // are byte-stable.
   if (entityBlock) sections.push(entityBlock);
+  if (relationshipBlock) sections.push(relationshipBlock);
 
   sections.push(`INSTRUCTION:
 Grade the artifact under review against the provided source content. Output the JSON array per the system instructions. Empty array if the artifact grounds cleanly.`);
@@ -340,12 +355,18 @@ export async function runOversightAgent(input: OversightAgentInput): Promise<Ove
   // Block() helper the generators use — keeps the agent's view of
   // entity context byte-stable with what the generator saw.
   const entity = renderEntityContextBlock(input.entityContext ?? null);
+  const relationship = renderRelationshipContextBlock(input.relationshipContext ?? null);
 
   const entityProvenance = {
     entity_context_rule_applied: entity.block !== null,
     entity_context_brand_count: entity.brand_count,
     entity_context_property_count: entity.property_count,
     entity_context_rendered_sponsorship_ids: entity.rendered_sponsorship_ids,
+    relationship_context_engaged: relationship.block !== null,
+    relationship_context_path_count: relationship.relationship_context_path_count,
+    relationship_context_path_ids: relationship.relationship_context_path_ids,
+    relationship_context_edge_ids: relationship.relationship_context_edge_ids,
+    relationship_context_cap_engaged: relationship.relationship_context_cap_engaged,
   };
 
   const empty: Omit<OversightAgentResult, "status" | "duration_ms"> = {
@@ -357,7 +378,7 @@ export async function runOversightAgent(input: OversightAgentInput): Promise<Ove
     ...entityProvenance,
   };
 
-  const userText = buildUserPrompt(input, entity.block);
+  const userText = buildUserPrompt(input, entity.block, relationship.block);
 
   const abortController = new AbortController();
   const timeoutHandle = setTimeout(() => abortController.abort(), TIMEOUT_MS);

@@ -16,6 +16,7 @@ export interface WarmPathPerson {
 
 export interface WarmPathElement {
   status: "reviewed" | "pending";
+  relationship_id: string | null;
   person: WarmPathPerson;
   relationship_kind: RelationshipKind | null;
   target_label: string;
@@ -215,6 +216,7 @@ function relationshipElement(row: RelationshipRow): WarmPathElement | null {
   if (!isCanonicalPerson(person)) return null;
   return {
     status: "reviewed",
+    relationship_id: row.id,
     person: personLabel(person)!,
     relationship_kind: row.relationship_kind,
     target_label: targetLabel(row),
@@ -232,6 +234,7 @@ function personHopElement(row: RelationshipRow): WarmPathElement | null {
   if (!isCanonicalPerson(subject) || !isCanonicalPerson(objectPerson)) return null;
   return {
     status: "reviewed",
+    relationship_id: row.id,
     person: personLabel(subject)!,
     relationship_kind: row.relationship_kind,
     target_label: objectPerson.full_name,
@@ -272,6 +275,7 @@ function buildPendingPath(row: PendingQueueRow): WarmPath | null {
     "pending target";
   const element: WarmPathElement = {
     status: "pending",
+    relationship_id: null,
     person,
     relationship_kind: row.candidate_relationship_kind,
     target_label: target,
