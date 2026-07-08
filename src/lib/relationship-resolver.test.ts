@@ -30,10 +30,12 @@ interface FixtureData {
   brands?: FixtureRow[];
   properties?: FixtureRow[];
   relationship_review_queue?: FixtureRow[];
+  insertErrors?: Record<string, Array<string | null>>;
 }
 
 function makeSupaFixture(data: FixtureData) {
   const inserts: Record<string, FixtureRow[]> = {};
+  const insertErrors = data.insertErrors ?? {};
   const tableData: Record<string, FixtureRow[]> = {
     items: data.items ?? [],
     item_account_links: data.item_account_links ?? [],
@@ -69,6 +71,13 @@ function makeSupaFixture(data: FixtureData) {
             return builder;
           },
           insert(rows: FixtureRow | FixtureRow[]) {
+            const nextError = insertErrors[table]?.shift();
+            if (nextError) {
+              return Promise.resolve({
+                data: null,
+                error: { message: nextError, code: "23514" },
+              });
+            }
             const batch = Array.isArray(rows) ? rows : [rows];
             inserts[table] = [...(inserts[table] ?? []), ...batch];
             return Promise.resolve({ data: null, error: null });
@@ -146,6 +155,14 @@ describe("relationshipResolverTestHooks", () => {
     expect(relationshipResolverTestHooks.normalizePersonName("  Jane   Q.   Smith  ")).toBe(
       "jane q. smith"
     );
+  });
+
+  it("classifies VP titles before the plain president pattern", () => {
+    expect(relationshipResolverTestHooks.parseSeniority("Senior Vice President, Partnerships")).toBe(
+      "evp_svp"
+    );
+    expect(relationshipResolverTestHooks.parseSeniority("Vice President Marketing")).toBe("vp");
+    expect(relationshipResolverTestHooks.parseSeniority("President")).toBe("c_suite");
   });
 });
 
@@ -308,5 +325,119 @@ describe("resolveRelationshipCandidates", () => {
     });
     expect(fixture.inserts.account_people).toBeUndefined();
     expect(fixture.inserts.relationships).toBeUndefined();
+  });
+
+  it("normalizes multi-target LLM edges to the highest-priority person target", async () => {
+    claudeCreateMock.mockResolvedValueOnce({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            person_match: {
+              person_id: "person-1",
+              candidate_name: null,
+              confidence: 0.91,
+              confidence_band: "high",
+              rationale: "Evidence names Jane Smith.",
+              source_url: "https://example.com/item-1",
+            },
+            relationship_edge: {
+              relationship_kind: "worked_with",
+              subject_person_id: "person-1",
+              object_person_id: "person-2",
+              object_account_id: "acct-1",
+              object_brand_id: "brand-1",
+              object_property_id: "prop-1",
+              confidence: 0.86,
+              confidence_band: "high",
+              rationale: "Evidence says Jane Smith worked with Jordan Lee.",
+              source_url: "https://example.com/item-1",
+              evidence_quote: "Jane Smith worked with Jordan Lee.",
+            },
+            refusal_reason: null,
+          }),
+        },
+      ],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    const fixture = makeSupaFixture(
+      commonFixture({
+        account_people: [
+          {
+            id: "person-1",
+            account_id: "acct-1",
+            full_name: "Jane Smith",
+            title: "Chief Marketing Officer",
+            current_title: "Chief Marketing Officer",
+            linkedin_url: null,
+            normalized_full_name: "jane smith",
+            aliases: [],
+            seniority: "c_suite",
+            profile_status: "canonical",
+            is_deleted: false,
+          },
+          {
+            id: "person-2",
+            account_id: "acct-1",
+            full_name: "Jane Smith",
+            title: "SVP Partnerships",
+            current_title: "SVP Partnerships",
+            linkedin_url: null,
+            normalized_full_name: "jane smith",
+            aliases: [],
+            seniority: "evp_svp",
+            profile_status: "canonical",
+            is_deleted: false,
+          },
+        ],
+        properties: [{ id: "prop-1", canonical_name: "Arena", aliases: [], is_deleted: false }],
+      })
+    );
+
+    const stats = await resolveRelationshipCandidates(["item-1"], fixture.client as never);
+
+    expect(stats.queued_pending).toBe(1);
+    const row = fixture.inserts.relationship_review_queue?.[0];
+    expect(row).toMatchObject({
+      resolver_used_llm: true,
+      candidate_subject_person_id: "person-1",
+      candidate_object_person_id: "person-2",
+      candidate_object_account_id: null,
+      candidate_object_brand_id: null,
+      candidate_object_property_id: null,
+    });
+  });
+
+  it("falls back to per-row queue inserts when the batch insert fails", async () => {
+    const fixture = makeSupaFixture(
+      commonFixture({
+        items: [
+          baseItem({
+            id: "item-1",
+            headline: "Capital One names Jane Smith Chief Marketing Officer",
+            raw_summary: "Jane Smith Chief Marketing Officer.",
+          }),
+          baseItem({
+            id: "item-2",
+            headline: "Capital One hires Casey Jones Senior Vice President Partnerships",
+            raw_summary: "Casey Jones Senior Vice President Partnerships.",
+            url: "https://example.com/item-2",
+          }),
+        ],
+        item_account_links: [
+          { item_id: "item-1", account_id: "acct-1" },
+          { item_id: "item-2", account_id: "acct-1" },
+        ],
+        insertErrors: {
+          relationship_review_queue: ["batch xor failure", null, "row failure"],
+        },
+      })
+    );
+
+    const stats = await resolveRelationshipCandidates(["item-1", "item-2"], fixture.client as never);
+
+    expect(stats.queued_pending).toBe(1);
+    expect(stats.errors).toBe(1);
+    expect(fixture.inserts.relationship_review_queue).toHaveLength(1);
   });
 });

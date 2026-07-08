@@ -316,9 +316,9 @@ function matchPeopleByProfileUrl(
 
 function parseSeniority(title: string | null): PersonSeniority | null {
   const t = (title ?? "").toLowerCase();
-  if (/\b(chief|cmo|ceo|cfo|coo|cto|cio|cdo|president)\b/.test(t)) return "c_suite";
   if (/\b(evp|executive vice president|svp|senior vice president)\b/.test(t)) return "evp_svp";
   if (/\b(vp|vice president)\b/.test(t)) return "vp";
+  if (/\b(chief|cmo|ceo|cfo|coo|cto|cio|cdo|president)\b/.test(t)) return "c_suite";
   if (/\b(head of|director)\b/.test(t)) return "director";
   if (/\b(board|director on the board)\b/.test(t)) return "board";
   if (/\badvisor\b/.test(t)) return "advisor";
@@ -423,6 +423,63 @@ function validateNullableId(value: unknown, allowed: Set<string>): string | null
   return typeof value === "string" && allowed.has(value) ? value : null;
 }
 
+function parseSingleObjectTarget(
+  edge: Record<string, unknown>,
+  ids: {
+    people: Set<string>;
+    accounts: Set<string>;
+    brands: Set<string>;
+    properties: Set<string>;
+  }
+): Pick<
+  LlmRelationshipResult,
+  "object_person_id" | "object_account_id" | "object_brand_id" | "object_property_id"
+> {
+  const objectPersonId = validateNullableId(edge.object_person_id, ids.people);
+  const objectAccountId = validateNullableId(edge.object_account_id, ids.accounts);
+  const objectBrandId = validateNullableId(edge.object_brand_id, ids.brands);
+  const objectPropertyId = validateNullableId(edge.object_property_id, ids.properties);
+
+  if (objectPersonId) {
+    return {
+      object_person_id: objectPersonId,
+      object_account_id: null,
+      object_brand_id: null,
+      object_property_id: null,
+    };
+  }
+  if (objectAccountId) {
+    return {
+      object_person_id: null,
+      object_account_id: objectAccountId,
+      object_brand_id: null,
+      object_property_id: null,
+    };
+  }
+  if (objectBrandId) {
+    return {
+      object_person_id: null,
+      object_account_id: null,
+      object_brand_id: objectBrandId,
+      object_property_id: null,
+    };
+  }
+  if (objectPropertyId) {
+    return {
+      object_person_id: null,
+      object_account_id: null,
+      object_brand_id: null,
+      object_property_id: objectPropertyId,
+    };
+  }
+  return {
+    object_person_id: null,
+    object_account_id: null,
+    object_brand_id: null,
+    object_property_id: null,
+  };
+}
+
 function parseLlmResponse(
   text: string,
   ids: {
@@ -465,6 +522,7 @@ function parseLlmResponse(
       : null;
   const personConfidence = clampConfidence(person.confidence);
   const edgeConfidence = clampConfidence(edge.confidence);
+  const objectTarget = parseSingleObjectTarget(edge, ids);
 
   return {
     status: "ok",
@@ -477,10 +535,10 @@ function parseLlmResponse(
     person_rationale: typeof person.rationale === "string" ? clip(person.rationale, 600) : null,
     relationship_kind: edgeKind,
     subject_person_id: validateNullableId(edge.subject_person_id, ids.people),
-    object_person_id: validateNullableId(edge.object_person_id, ids.people),
-    object_account_id: validateNullableId(edge.object_account_id, ids.accounts),
-    object_brand_id: validateNullableId(edge.object_brand_id, ids.brands),
-    object_property_id: validateNullableId(edge.object_property_id, ids.properties),
+    object_person_id: objectTarget.object_person_id,
+    object_account_id: objectTarget.object_account_id,
+    object_brand_id: objectTarget.object_brand_id,
+    object_property_id: objectTarget.object_property_id,
     relationship_confidence: edgeConfidence,
     relationship_confidence_band: isConfidenceBand(edge.confidence_band)
       ? edge.confidence_band
@@ -876,6 +934,42 @@ function buildLlmQueueRow(args: {
   };
 }
 
+async function insertPendingQueueRows(
+  supa: ServiceClient,
+  pendingRows: QueueInsertRow[],
+  stats: RelationshipResolverStats
+): Promise<void> {
+  if (pendingRows.length === 0) return;
+
+  try {
+    const { error } = await supa.from("relationship_review_queue").insert(pendingRows);
+    if (!error) {
+      stats.queued_pending += pendingRows.length;
+      return;
+    }
+    console.warn("[relationship_resolver] queue batch insert error:", error.message);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn("[relationship_resolver] queue batch insert threw:", msg.slice(0, 240));
+  }
+
+  for (const row of pendingRows) {
+    try {
+      const { error } = await supa.from("relationship_review_queue").insert(row);
+      if (error) {
+        stats.errors++;
+        console.warn("[relationship_resolver] queue row insert error:", error.message);
+        continue;
+      }
+      stats.queued_pending++;
+    } catch (e: unknown) {
+      stats.errors++;
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn("[relationship_resolver] queue row insert threw:", msg.slice(0, 240));
+    }
+  }
+}
+
 export async function resolveRelationshipCandidates(
   itemIds: string[],
   supa: ServiceClient = getServiceClient()
@@ -1102,15 +1196,7 @@ export async function resolveRelationshipCandidates(
     }
   }
 
-  if (pendingRows.length > 0) {
-    const { error } = await supa.from("relationship_review_queue").insert(pendingRows);
-    if (error) {
-      stats.errors += pendingRows.length;
-      console.warn("[relationship_resolver] queue insert error:", error.message);
-    } else {
-      stats.queued_pending = pendingRows.length;
-    }
-  }
+  await insertPendingQueueRows(supa, pendingRows, stats);
 
   await writeBatchAuditLog(
     supa,
