@@ -16,12 +16,15 @@
 
 import { getServiceClient } from "./supabase";
 import type {
+  AccountPerson,
   Brand,
   BrandVertical,
   PersonaId,
   Property,
   PropertyKind,
   PropertySportCategory,
+  RelationshipKind,
+  RelationshipStrength,
   ResolverReviewQueueEntry,
 } from "@/types";
 
@@ -532,7 +535,94 @@ export interface PropertyDetail {
   recent_signals: EntitySignalRow[];
 }
 
+export interface EntityPersonSummary {
+  id: string;
+  full_name: string;
+  title: string | null;
+  seniority: string | null;
+  primary_source_label: string | null;
+  primary_source_url: string | null;
+  primary_source_accessed_at: string | null;
+}
+
+export interface EntityRelationshipSummary {
+  id: string;
+  person_id: string;
+  person_name: string;
+  person_title: string | null;
+  relationship_kind: RelationshipKind;
+  target_label: string;
+  relationship_strength: RelationshipStrength;
+  source_label: string | null;
+  source_url: string | null;
+  source_accessed_at: string | null;
+  source_quote: string | null;
+}
+
+export interface EntityPeopleSection {
+  people: EntityPersonSummary[];
+  relationships: EntityRelationshipSummary[];
+  pending_candidate_count: number;
+}
+
 const RECENT_SIGNALS_CAP = 25;
+const PEOPLE_SECTION_CAP = 12;
+
+type RelationshipWithSubject = {
+  id: string;
+  relationship_kind: RelationshipKind;
+  relationship_strength: RelationshipStrength;
+  source_label: string | null;
+  source_url: string | null;
+  source_accessed_at: string | null;
+  source_quote: string | null;
+  subject_person: Pick<
+    AccountPerson,
+    "id" | "full_name" | "title" | "current_title" | "profile_status" | "is_deleted"
+  > | Pick<
+    AccountPerson,
+    "id" | "full_name" | "title" | "current_title" | "profile_status" | "is_deleted"
+  >[] | null;
+};
+
+function isRenderablePerson<T extends Pick<AccountPerson, "profile_status" | "is_deleted">>(
+  person: T | null | undefined
+): person is T {
+  return !!person && person.profile_status === "canonical" && person.is_deleted !== true;
+}
+
+function personSummary(person: AccountPerson): EntityPersonSummary {
+  return {
+    id: person.id,
+    full_name: person.full_name,
+    title: person.current_title ?? person.title,
+    seniority: person.seniority,
+    primary_source_label: person.primary_source_label,
+    primary_source_url: person.primary_source_url,
+    primary_source_accessed_at: person.primary_source_accessed_at,
+  };
+}
+
+function relationshipSummary(
+  row: RelationshipWithSubject,
+  targetLabel: string
+): EntityRelationshipSummary | null {
+  const person = pickEmbedded(row.subject_person);
+  if (!isRenderablePerson(person)) return null;
+  return {
+    id: row.id,
+    person_id: person.id,
+    person_name: person.full_name,
+    person_title: person.current_title ?? person.title,
+    relationship_kind: row.relationship_kind,
+    target_label: targetLabel,
+    relationship_strength: row.relationship_strength,
+    source_label: row.source_label,
+    source_url: row.source_url,
+    source_accessed_at: row.source_accessed_at,
+    source_quote: row.source_quote,
+  };
+}
 
 /**
  * Hydrate a Brand detail view: the canonical row + non-deleted
@@ -630,6 +720,122 @@ export async function getBrandDetail(
   return { brand, sponsorships, recent_signals };
 }
 
+async function countPendingForEntity(
+  filters: Array<{ column: string; value: string | null }>,
+  supa: ServiceClient
+): Promise<number> {
+  let total = 0;
+  for (const filter of filters) {
+    if (!filter.value) continue;
+    const { data, error } = await supa
+      .from("relationship_review_queue")
+      .select("id")
+      .eq("review_status", "pending")
+      .eq(filter.column, filter.value)
+      .limit(200);
+    if (error) throw new Error(`countPendingForEntity: ${error.message}`);
+    total += ((data as Array<{ id: string }> | null) ?? []).length;
+  }
+  return total;
+}
+
+async function listTargetRelationships(
+  column: "object_account_id" | "object_brand_id" | "object_property_id",
+  value: string | null,
+  targetLabel: string,
+  supa: ServiceClient,
+  kinds?: RelationshipKind[]
+): Promise<EntityRelationshipSummary[]> {
+  if (!value) return [];
+  let query = supa
+    .from("relationships")
+    .select(
+      `
+      id,
+      relationship_kind,
+      relationship_strength,
+      source_label,
+      source_url,
+      source_accessed_at,
+      source_quote,
+      subject_person:account_people!subject_person_id(
+        id, full_name, title, current_title, profile_status, is_deleted
+      )
+    `
+    )
+    .eq("status", "canonical")
+    .eq("is_deleted", false)
+    .eq(column, value)
+    .order("source_accessed_at", { ascending: false })
+    .limit(PEOPLE_SECTION_CAP);
+  if (kinds && kinds.length > 0) {
+    query = query.in("relationship_kind", kinds);
+  }
+  const { data, error } = await query;
+  if (error) throw new Error(`listTargetRelationships: ${error.message}`);
+  return ((data as RelationshipWithSubject[] | null) ?? [])
+    .map((row) => relationshipSummary(row, targetLabel))
+    .filter((row): row is EntityRelationshipSummary => row !== null);
+}
+
+export async function getBrandPeopleSection(
+  brandId: string,
+  options: { includePendingCount?: boolean; supa?: ServiceClient } = {}
+): Promise<EntityPeopleSection> {
+  const supa = options.supa ?? getServiceClient();
+  const brand = await getBrand(brandId, supa);
+  if (!brand || brand.is_deleted) {
+    return { people: [], relationships: [], pending_candidate_count: 0 };
+  }
+
+  let people: EntityPersonSummary[] = [];
+  if (brand.account_id) {
+    const { data, error } = await supa
+      .from("account_people")
+      .select("*")
+      .eq("account_id", brand.account_id)
+      .eq("profile_status", "canonical")
+      .eq("is_deleted", false)
+      .order("seniority", { ascending: true })
+      .order("full_name", { ascending: true })
+      .limit(PEOPLE_SECTION_CAP);
+    if (error) throw new Error(`getBrandPeopleSection people: ${error.message}`);
+    people = ((data as AccountPerson[] | null) ?? []).map(personSummary);
+  }
+
+  const relationshipRows = [
+    ...(await listTargetRelationships(
+      "object_brand_id",
+      brandId,
+      brand.canonical_name,
+      supa
+    )),
+    ...(await listTargetRelationships(
+      "object_account_id",
+      brand.account_id,
+      brand.canonical_name,
+      supa
+    )),
+  ];
+  const relationships = Array.from(
+    new Map(relationshipRows.map((row) => [row.id, row])).values()
+  ).slice(0, PEOPLE_SECTION_CAP);
+
+  const pending_candidate_count = options.includePendingCount
+    ? await countPendingForEntity(
+        [
+          { column: "candidate_brand_id", value: brandId },
+          { column: "candidate_object_brand_id", value: brandId },
+          { column: "candidate_account_id", value: brand.account_id },
+          { column: "candidate_object_account_id", value: brand.account_id },
+        ],
+        supa
+      )
+    : 0;
+
+  return { people, relationships, pending_candidate_count };
+}
+
 /** Mirror of getBrandDetail for the Property side. */
 export async function getPropertyDetail(
   propertyId: string,
@@ -711,6 +917,33 @@ export async function getPropertyDetail(
   return { property, sponsorships, recent_signals };
 }
 
+export async function getPropertyPeopleSection(
+  propertyId: string,
+  options: { includePendingCount?: boolean; supa?: ServiceClient } = {}
+): Promise<EntityPeopleSection> {
+  const supa = options.supa ?? getServiceClient();
+  const property = await getProperty(propertyId, supa);
+  if (!property || property.is_deleted) {
+    return { people: [], relationships: [], pending_candidate_count: 0 };
+  }
+
+  const relationships = await listTargetRelationships(
+    "object_property_id",
+    propertyId,
+    property.canonical_name,
+    supa,
+    ["board_member", "advisor"]
+  );
+  const pending_candidate_count = options.includePendingCount
+    ? await countPendingForEntity(
+        [{ column: "candidate_object_property_id", value: propertyId }],
+        supa
+      )
+    : 0;
+
+  return { people: [], relationships, pending_candidate_count };
+}
+
 /**
  * Defensive accessor for PostgREST embedded FK resources. supabase-js
  * sometimes returns the embed as a single object and sometimes as an
@@ -722,6 +955,10 @@ function pickEmbedded<T>(value: T | T[] | null | undefined): T | null {
   if (Array.isArray(value)) return (value[0] as T | undefined) ?? null;
   return value;
 }
+
+export const brandPropertyStoreTestHooks = {
+  isRenderablePerson,
+};
 
 /**
  * Hydrate item rows for the recent-signals panel and stamp the

@@ -5,7 +5,12 @@ import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 
 import { getSessionPersona } from "@/lib/auth";
-import { getPropertyDetail } from "@/lib/brand-property-store";
+import {
+  getPropertyDetail,
+  getPropertyPeopleSection,
+  type EntityPeopleSection,
+} from "@/lib/brand-property-store";
+import { isStrategyAdmin, isStrategyReviewer } from "@/lib/strategy-roles";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +43,69 @@ function fmtTimestamp(ts: string | null): string {
   }
 }
 
+function fmtKind(value: string): string {
+  return value.replace(/_/g, " ");
+}
+
+function PropertyPeopleSection({
+  data,
+  showPending,
+}: {
+  data: EntityPeopleSection;
+  showPending: boolean;
+}) {
+  return (
+    <section className="mb-8">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70">
+          People and warm paths
+        </h2>
+        {showPending && data.pending_candidate_count > 0 && (
+          <span className="text-[10px] uppercase tracking-widest text-yellow-200 border border-yellow-400/40 rounded px-2 py-0.5">
+            {data.pending_candidate_count} pending
+          </span>
+        )}
+      </div>
+      {data.relationships.length === 0 ? (
+        <div className="text-sm text-stadium-text/60 py-4 text-center rounded-lg border border-stadium-border bg-stadium-panel/40">
+          No public board or advisor paths are recorded for this property yet.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {data.relationships.map((rel) => (
+            <div
+              key={rel.id}
+              className="rounded-lg border border-stadium-border bg-stadium-panel/50 p-3"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="text-sm text-white">
+                  {rel.person_name}{" -> "}{rel.target_label}
+                </div>
+                <span className="text-[10px] uppercase tracking-widest text-accent-blue">
+                  {fmtKind(rel.relationship_kind)}
+                </span>
+              </div>
+              <div className="text-xs text-stadium-text/60">
+                {rel.person_title ?? "Role on file"} - {rel.relationship_strength}
+              </div>
+              {rel.source_quote && (
+                <div className="text-xs text-stadium-text/70 mt-1">
+                  Evidence: {rel.source_quote}
+                </div>
+              )}
+              <div className="text-[10px] text-stadium-text/40 break-words mt-1">
+                Source: {rel.source_label ?? "relationship source"}
+                {rel.source_url ? ` (${rel.source_url})` : ""}
+                {rel.source_accessed_at ? ` - ${fmtTimestamp(rel.source_accessed_at)}` : ""}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default async function PropertyDetailPage({
   params,
 }: {
@@ -60,6 +128,10 @@ export default async function PropertyDetailPage({
   if (!detail) notFound();
 
   const { property, sponsorships, recent_signals } = detail;
+  const showPendingPeople = isStrategyAdmin(persona) || isStrategyReviewer(persona);
+  const peopleSection = await getPropertyPeopleSection(id, {
+    includePendingCount: showPendingPeople,
+  });
   const activeCount = sponsorships.filter((s) => s.status === "active").length;
   const rumoredCount = sponsorships.filter((s) => s.status === "rumored").length;
 
@@ -129,6 +201,11 @@ export default async function PropertyDetailPage({
             </div>
           )}
         </section>
+
+        <PropertyPeopleSection
+          data={peopleSection}
+          showPending={showPendingPeople}
+        />
 
         <section className="mb-8">
           <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
