@@ -17,6 +17,7 @@ import type {
   OversightFlagSummary,
   PersonaId,
 } from "@/types";
+import type { WarmPath, WarmPathSummary } from "@/lib/warm-paths";
 
 interface Prospect {
   item_id: string;
@@ -60,6 +61,11 @@ interface OutreachDraft {
   duration_ms?: number;
   result_hash?: string;
   implementation_md_hash?: string;
+}
+
+interface WarmPathsResponse extends WarmPathSummary {
+  include_pending: boolean;
+  can_include_pending: boolean;
 }
 
 function timeAgo(iso: string): string {
@@ -128,6 +134,124 @@ function ProspectCard({
         </p>
       )}
     </button>
+  );
+}
+
+function formatWarmDate(iso: string | null): string {
+  if (!iso) return "source date unknown";
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function WarmPathsPanel({
+  summary,
+  loading,
+  error,
+  includePending,
+  onTogglePending,
+}: {
+  summary: WarmPathsResponse | null;
+  loading: boolean;
+  error: string | null;
+  includePending: boolean;
+  onTogglePending: (next: boolean) => void;
+}) {
+  const paths = summary?.paths ?? [];
+  const canIncludePending = !!summary?.can_include_pending;
+  const pendingCount = summary?.pending_candidate_count ?? 0;
+  if (!loading && !error && paths.length === 0 && pendingCount === 0) return null;
+
+  return (
+    <div className="bg-stadium-panel border border-stadium-border rounded-xl p-5">
+      <div className="flex items-start justify-between gap-3 mb-3 flex-wrap">
+        <div className="flex items-center gap-3">
+          <div className="w-1 h-6 bg-accent-blue rounded-full"></div>
+          <h2 className="font-display text-xl tracking-widest text-white">
+            WARM PATHS TO THIS PROSPECT
+          </h2>
+        </div>
+        {canIncludePending && (
+          <label className="inline-flex items-center gap-2 text-[10px] uppercase tracking-widest text-stadium-muted">
+            <input
+              type="checkbox"
+              checked={includePending}
+              onChange={(e) => onTogglePending(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            Include pending
+          </label>
+        )}
+      </div>
+      {loading && <div className="text-stadium-muted text-xs italic">Loading warm paths...</div>}
+      {error && <div className="text-red-300 text-xs italic">{error}</div>}
+      {!loading && !error && paths.length === 0 && (
+        <div className="text-stadium-muted text-xs italic">
+          No reviewed paths yet{pendingCount > 0 ? `; ${pendingCount} pending candidate${pendingCount === 1 ? "" : "s"} available for review.` : "."}
+        </div>
+      )}
+      {!loading && !error && paths.length > 0 && (
+        <div className="space-y-3">
+          {paths.map((path: WarmPath, idx) => (
+            <div
+              key={path.id}
+              className="rounded-lg border border-stadium-border bg-stadium-bg/40 p-3"
+            >
+              <div className="flex items-center justify-between gap-3 mb-2">
+                <div className="text-xs font-semibold text-white">
+                  {idx + 1}.{" "}
+                  {path.elements
+                    .map((element) => `${element.person.name} -> ${element.target_label}`)
+                    .join(" -> ")}
+                </div>
+                <span
+                  className={`text-[10px] uppercase tracking-widest px-2 py-0.5 rounded border ${
+                    path.status === "reviewed"
+                      ? "border-emerald-400/40 text-emerald-200 bg-emerald-500/10"
+                      : "border-yellow-400/40 text-yellow-200 bg-yellow-500/10"
+                  }`}
+                >
+                  {path.status}
+                </span>
+              </div>
+              <div className="space-y-2">
+                {path.elements.map((element, elementIdx) => (
+                  <div key={`${path.id}:${elementIdx}`} className="text-xs text-stadium-text/75">
+                    <div className="flex flex-wrap gap-x-2 gap-y-1">
+                      <span className="text-stadium-text">
+                        {element.person.name}
+                        {element.person.title ? `, ${element.person.title}` : ""}
+                      </span>
+                      <span className="text-stadium-muted">
+                        {element.relationship_kind ?? "relationship"} to {element.target_label}
+                      </span>
+                      <span className="text-stadium-muted">
+                        {element.relationship_strength ?? element.confidence_band ?? "pending"}
+                      </span>
+                    </div>
+                    {element.evidence && (
+                      <div className="mt-1 text-stadium-text/70">Evidence: {element.evidence}</div>
+                    )}
+                    <div className="mt-1 text-stadium-muted break-words">
+                      Source: {element.source_label ?? "source"}{" "}
+                      {element.source_url ? `(${element.source_url})` : ""}
+                      {" - "}
+                      {formatWarmDate(element.source_accessed_at)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -288,6 +412,11 @@ export default function RevenueEngine() {
   const [oversightLoadingFor, setOversightLoadingFor] = useState<string | null>(null);
   const [oversightError, setOversightError] = useState<string | null>(null);
 
+  const [warmByAccount, setWarmByAccount] = useState<Record<string, WarmPathsResponse>>({});
+  const [warmIncludePending, setWarmIncludePending] = useState(false);
+  const [warmLoadingFor, setWarmLoadingFor] = useState<string | null>(null);
+  const [warmError, setWarmError] = useState<string | null>(null);
+
   // SO-3a flag-resolution UI state, keyed per flag.id:
   //   - resolveActionFor: which action's reason input is currently
   //     visible for that flag (null = no input shown).
@@ -323,6 +452,11 @@ export default function RevenueEngine() {
       .catch((e) => setProspectsError(e instanceof Error ? e.message : String(e)))
       .finally(() => setProspectsLoading(false));
   }, []);
+
+  useEffect(() => {
+    setWarmIncludePending(false);
+    setWarmError(null);
+  }, [selectedId]);
 
   // Kick off Implementation.md generation when a prospect gets selected.
   // Skip if we already have ANY result cached (success or failure) or
@@ -572,7 +706,44 @@ export default function RevenueEngine() {
       });
   }, [selectedId, oversightRefreshNonce, oversightByItem]);
 
+  useEffect(() => {
+    if (!selectedId) return;
+    const prospect = prospects.find((p) => p.item_id === selectedId);
+    if (!prospect?.account_id) return;
+    const accountId = prospect.account_id;
+    const cacheKey = `${accountId}:${warmIncludePending ? "pending" : "reviewed"}`;
+    if (warmByAccount[cacheKey]) return;
+
+    setWarmLoadingFor(cacheKey);
+    setWarmError(null);
+    fetch(
+      `/api/revenue-engine/warm-paths?account_id=${encodeURIComponent(accountId)}${
+        warmIncludePending ? "&include_pending=1" : ""
+      }`
+    )
+      .then(async (r) => {
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+        return j as WarmPathsResponse;
+      })
+      .then((j) => {
+        setWarmByAccount((prev) => ({ ...prev, [cacheKey]: j }));
+      })
+      .catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        setWarmError(msg);
+      })
+      .finally(() => {
+        setWarmLoadingFor((cur) => (cur === cacheKey ? null : cur));
+      });
+  }, [selectedId, prospects, warmIncludePending, warmByAccount]);
+
   const selected = prospects.find((p) => p.item_id === selectedId) ?? null;
+  const warmCacheKey = selected?.account_id
+    ? `${selected.account_id}:${warmIncludePending ? "pending" : "reviewed"}`
+    : null;
+  const currentWarm = warmCacheKey ? warmByAccount[warmCacheKey] ?? null : null;
+  const warmLoading = !!warmCacheKey && warmLoadingFor === warmCacheKey;
   const currentImpl = selectedId ? implByItem[selectedId] : null;
   const currentOutreach = selectedId ? outreachByItem[selectedId] : null;
   const currentComms = selectedId ? commsByItem[selectedId] : null;
@@ -1030,6 +1201,16 @@ export default function RevenueEngine() {
           </div>
         )}
       </div>
+
+      {selected?.account_id && (
+        <WarmPathsPanel
+          summary={currentWarm}
+          loading={warmLoading}
+          error={warmError}
+          includePending={warmIncludePending}
+          onTogglePending={setWarmIncludePending}
+        />
+      )}
 
       {/* CH-2: Previous outreach to this prospect.
           Renders only when the selected prospect has at least one
