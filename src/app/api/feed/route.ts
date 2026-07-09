@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { getSessionPersona } from "@/lib/auth";
 import { getSalesContextBulk } from "@/lib/sales-context";
-import { getEntityBadgesBulk } from "@/lib/brand-property-store";
+import { getActivationBadgesBulk, getEntityBadgesBulk } from "@/lib/brand-property-store";
 import { SEVERITY_RANK, type Item } from "@/types";
 
 export const runtime = "nodejs";
@@ -65,10 +65,24 @@ export async function GET(req: NextRequest) {
     console.warn("[feed] getEntityBadgesBulk failed:", msg);
   }
 
+  // Run F: mark feed items that produced review-pending or confirmed
+  // activation intelligence. Best-effort, like entity badges.
+  let activationBadges: Record<string, boolean> = {};
+  try {
+    const activationSet = await getActivationBadgesBulk(itemIds, supa);
+    activationBadges = Object.fromEntries(
+      Array.from(activationSet).map((id) => [id, true])
+    );
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn("[feed] getActivationBadgesBulk failed:", msg);
+  }
+
   return NextResponse.json({
     items: list,
     total: list.length,
     sales_context: salesContext,
     entity_badges: entityBadges,
+    activation_badges: activationBadges,
   });
 }
