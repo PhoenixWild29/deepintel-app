@@ -697,6 +697,47 @@ export interface SponsorshipActivation {
   created_at: string;
 }
 
+export type ActivationSignalAssetKind =
+  | "commercial_collateral"
+  | "in_store_promotion"
+  | "outdoor_advertising"
+  | "broadcast_spot"
+  | "digital_campaign"
+  | "athlete_ambassador"
+  | "event_presence"
+  | "other";
+
+export type ActivationSignalStatus =
+  | "review_pending"
+  | "confirmed"
+  | "rejected"
+  | "archived";
+
+export interface ActivationSignal {
+  id: string;
+  property_id: string;
+  brand_id: string;
+  sponsorship_id: string | null;
+  is_ambush_candidate: boolean;
+  asset_kind: ActivationSignalAssetKind;
+  headline: string;
+  summary: string;
+  source_item_id: string | null;
+  source_url: string;
+  source_label: string;
+  source_accessed_at: string;
+  observed_at: string | null;
+  status: ActivationSignalStatus;
+  reviewed_by_persona_id: PersonaId | null;
+  reviewed_at: string | null;
+  confidence: number;
+  classifier_used_llm: boolean;
+  correlation_id: string;
+  created_at: string;
+  updated_at: string;
+  is_deleted: boolean;
+}
+
 export interface ResolverReviewQueueEntry {
   id: string;
   // source_item_id is nullable + on delete set null so forensic content

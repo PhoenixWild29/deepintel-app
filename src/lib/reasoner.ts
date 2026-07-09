@@ -10,6 +10,7 @@ import { resolveAccountsForItems } from "./account-resolver";
 import { recommendOwnersForItems } from "./owner-recommender";
 import { mirrorPrNewswireToCorpus } from "./knowledge-pr-newswire-mirror";
 import { resolveSponsorshipEntities } from "./sponsorship-resolver";
+import { classifyActivationSignals } from "./activation-classifier";
 import { resolveRelationshipCandidates } from "./relationship-resolver";
 import type { RawItem, PersonaId } from "@/types";
 
@@ -234,6 +235,27 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e);
           console.warn(`[sponsorship_resolver] threw:`, msg);
+        }
+
+        // Run F: classify activation / ambush signals into review_pending
+        // activation_signals rows. Queue-only and best-effort, parallel in
+        // posture to the resolver stages above.
+        try {
+          const activation = await classifyActivationSignals(newIds, supa);
+          if (activation.scanned > 0) {
+            console.log(
+              `[activation_classifier] scanned=${activation.scanned} ` +
+              `queued_pending=${activation.queued_pending} ` +
+              `llm_invoked=${activation.llm_invoked} ` +
+              `skipped_existing=${activation.skipped_existing} ` +
+              `skipped_missing_entity=${activation.skipped_missing_entity} ` +
+              `skipped_no_activation_keywords=${activation.skipped_no_activation_keywords} ` +
+              `errors=${activation.errors}`
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[activation_classifier] threw:`, msg);
         }
 
         // Order 6 P6-2: resolve public people / relationship candidates
