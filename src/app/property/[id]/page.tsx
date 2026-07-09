@@ -6,8 +6,10 @@ import Link from "next/link";
 
 import { getSessionPersona } from "@/lib/auth";
 import {
+  getPropertyActivationSection,
   getPropertyDetail,
   getPropertyPeopleSection,
+  type EntityActivationSection,
   type EntityPeopleSection,
 } from "@/lib/brand-property-store";
 import { isStrategyAdmin, isStrategyReviewer } from "@/lib/strategy-roles";
@@ -106,6 +108,106 @@ function PropertyPeopleSection({
   );
 }
 
+function ActivationAssetsSection({
+  data,
+  showPending,
+}: {
+  data: EntityActivationSection;
+  showPending: boolean;
+}) {
+  const sponsored = data.confirmed.filter((row) => !row.is_ambush_candidate);
+  const ambush = data.confirmed.filter((row) => row.is_ambush_candidate);
+  const hasRows = data.confirmed.length > 0;
+
+  const renderRow = (row: EntityActivationSection["confirmed"][number]) => (
+    <div
+      key={row.id}
+      className="rounded-lg border border-stadium-border bg-stadium-panel/50 p-3"
+    >
+      <div className="flex items-start justify-between gap-3 mb-2">
+        <div className="min-w-0">
+          <div className="text-sm text-white leading-snug">{row.headline}</div>
+          <div className="text-xs text-stadium-text/60 mt-0.5">
+            {row.brand_canonical_name ? (
+              <Link href={`/brand/${row.brand_id}`} className="hover:text-accent-blue">
+                {row.brand_canonical_name}
+              </Link>
+            ) : (
+              "Brand on file"
+            )}
+            {" | "}
+            {fmtKind(row.asset_kind)}
+          </div>
+        </div>
+        <div className="shrink-0 text-right">
+          <div
+            className={`text-[10px] uppercase tracking-widest rounded px-2 py-0.5 border ${
+              row.is_ambush_candidate
+                ? "border-amber-500/40 text-accent-gold bg-amber-500/10"
+                : "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
+            }`}
+          >
+            {row.is_ambush_candidate ? "Ambush" : "Sponsored"}
+          </div>
+          <div className="text-[10px] text-stadium-text/40 mt-1">
+            {(row.confidence * 100).toFixed(0)}% confidence
+          </div>
+        </div>
+      </div>
+      <p className="text-xs text-stadium-text/70 leading-relaxed mb-2">{row.summary}</p>
+      <div className="text-xs text-stadium-text/60 mb-1">
+        {row.sponsorship_id
+          ? `Sponsorship: ${row.sponsorship_designation_text ?? fmtKind(row.sponsorship_designation ?? "on_file")}`
+          : "no known sponsorship on record"}
+        {row.sponsorship_status ? ` (${row.sponsorship_status})` : ""}
+      </div>
+      <div className="text-[10px] text-stadium-text/40 break-words">
+        Source:{" "}
+        <a href={row.source_url} target="_blank" rel="noopener noreferrer" className="hover:text-accent-blue">
+          {row.source_label}
+        </a>
+        {" | "}
+        accessed {fmtTimestamp(row.source_accessed_at)}
+        {row.observed_at ? ` | observed ${fmtTimestamp(row.observed_at)}` : ""}
+      </div>
+    </div>
+  );
+
+  return (
+    <section className="mb-8">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70">
+          Activation assets
+        </h2>
+        {showPending && data.pending_candidate_count > 0 && (
+          <span className="text-[10px] uppercase tracking-widest text-yellow-200 border border-yellow-400/40 rounded px-2 py-0.5">
+            {data.pending_candidate_count} pending
+          </span>
+        )}
+      </div>
+      {!hasRows ? (
+        <div className="text-sm text-stadium-text/60 py-4 text-center rounded-lg border border-stadium-border bg-stadium-panel/40">
+          No activation signals are confirmed for this property yet.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {sponsored.length > 0 && (
+            <div className="space-y-2">{sponsored.map(renderRow)}</div>
+          )}
+          {ambush.length > 0 && (
+            <div>
+              <div className="text-[10px] uppercase tracking-widest text-accent-gold mb-2">
+                Potential ambush signals
+              </div>
+              <div className="space-y-2">{ambush.map(renderRow)}</div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default async function PropertyDetailPage({
   params,
 }: {
@@ -130,6 +232,9 @@ export default async function PropertyDetailPage({
   const { property, sponsorships, recent_signals } = detail;
   const showPendingPeople = isStrategyAdmin(persona) || isStrategyReviewer(persona);
   const peopleSection = await getPropertyPeopleSection(id, {
+    includePendingCount: showPendingPeople,
+  });
+  const activationSection = await getPropertyActivationSection(id, {
     includePendingCount: showPendingPeople,
   });
   const activeCount = sponsorships.filter((s) => s.status === "active").length;
@@ -207,14 +312,10 @@ export default async function PropertyDetailPage({
           showPending={showPendingPeople}
         />
 
-        <section className="mb-8">
-          <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">
-            Activation assets
-          </h2>
-          <div className="text-xs text-stadium-text/50 py-4 text-center rounded-lg border border-dashed border-stadium-border bg-stadium-panel/20">
-            No activation assets recorded yet.
-          </div>
-        </section>
+        <ActivationAssetsSection
+          data={activationSection}
+          showPending={showPendingPeople}
+        />
 
         <section>
           <h2 className="font-display text-sm uppercase tracking-widest text-stadium-text/70 mb-3">

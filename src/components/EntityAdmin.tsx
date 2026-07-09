@@ -19,6 +19,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import type {
+  ActivationSignal,
   Brand,
   BrandVertical,
   PersonaId,
@@ -40,6 +41,35 @@ interface HydratedReviewRow extends ResolverReviewQueueEntry {
   candidate_property_canonical_name: string | null;
   candidate_sponsorship_status: string | null;
   candidate_sponsorship_designation: string | null;
+}
+
+interface ActivationSponsorshipOption {
+  id: string;
+  brand_id: string;
+  property_id: string;
+  designation: string;
+  designation_text: string | null;
+  status: string;
+  start_date: string | null;
+  end_date: string | null;
+  annual_value: number | null;
+  currency: string | null;
+}
+
+interface ActivationReviewRow extends ActivationSignal {
+  brand: { canonical_name: string } | { canonical_name: string }[] | null;
+  property: { canonical_name: string } | { canonical_name: string }[] | null;
+  sponsorship: ActivationSponsorshipOption | ActivationSponsorshipOption[] | null;
+  item: {
+    headline: string | null;
+    source_name: string | null;
+    published_at: string | null;
+  } | {
+    headline: string | null;
+    source_name: string | null;
+    published_at: string | null;
+  }[] | null;
+  eligible_sponsorships?: ActivationSponsorshipOption[];
 }
 
 interface EntityAdminProps {
@@ -66,7 +96,7 @@ const SPORT_CATEGORIES: PropertySportCategory[] = [
   "multi_sport", "other",
 ];
 
-type Tab = "queue" | "brands" | "properties";
+type Tab = "queue" | "activations" | "brands" | "properties";
 
 interface BrandDraft {
   canonical_name: string;
@@ -127,6 +157,31 @@ function parseAliases(raw: string): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+}
+
+function pickEmbedded<T>(value: T | T[] | null | undefined): T | null {
+  if (value === null || value === undefined) return null;
+  return Array.isArray(value) ? value[0] ?? null : value;
+}
+
+function fmtActivationKind(value: string): string {
+  return value.replace(/_/g, " ");
+}
+
+function fmtMoney(amount: number | null, currency: string | null): string {
+  if (amount === null || amount === undefined) return "";
+  const c = currency || "USD";
+  if (amount >= 1_000_000) return `${c} ${(amount / 1_000_000).toFixed(1)}M`;
+  if (amount >= 1_000) return `${c} ${(amount / 1_000).toFixed(0)}K`;
+  return `${c} ${amount}`;
+}
+
+function fmtSponsorshipOption(option: ActivationSponsorshipOption): string {
+  const label = option.designation_text ?? fmtActivationKind(option.designation);
+  const value = fmtMoney(option.annual_value, option.currency);
+  return [label, option.status, option.end_date ? `ends ${option.end_date}` : null, value || null]
+    .filter(Boolean)
+    .join(" | ");
 }
 
 // ============================================================================
@@ -436,6 +491,178 @@ function ReviewQueueTab({
                 {r.candidate_sponsorship_designation ?? "?"})
               </div>
             )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ============================================================================
+// Activation review tab
+// ============================================================================
+
+function ActivationsTab({
+  rows,
+  setRows,
+}: {
+  rows: ActivationReviewRow[];
+  setRows: (rows: ActivationReviewRow[]) => void;
+}) {
+  const [working, setWorking] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [selectedSponsorships, setSelectedSponsorships] = useState<Record<string, string>>({});
+
+  const review = async (
+    row: ActivationReviewRow,
+    action: "confirm" | "reject"
+  ) => {
+    setWorking(row.id);
+    setErr(null);
+    try {
+      const selected =
+        selectedSponsorships[row.id] !== undefined
+          ? selectedSponsorships[row.id]
+          : row.sponsorship_id ?? "";
+      const res = await fetch(`/api/entity-admin/activations/${row.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          sponsorship_id: action === "confirm" && selected ? selected : undefined,
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setErr(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
+        return;
+      }
+      setRows(rows.filter((r) => r.id !== row.id));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  if (rows.length === 0) {
+    return (
+      <div className="text-sm text-stadium-text/60 py-8 text-center">
+        No pending activation signals. New activation or ambush candidates will appear here after feed classification.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {err && (
+        <div className="rounded-lg bg-red-500/10 border border-red-500/40 text-red-300 text-xs px-3 py-2">
+          {err}
+        </div>
+      )}
+      {rows.map((row) => {
+        const brand = pickEmbedded(row.brand);
+        const property = pickEmbedded(row.property);
+        const sponsorship = pickEmbedded(row.sponsorship);
+        const item = pickEmbedded(row.item);
+        const options = row.eligible_sponsorships ?? [];
+        const selected =
+          selectedSponsorships[row.id] !== undefined
+            ? selectedSponsorships[row.id]
+            : row.sponsorship_id ?? "";
+        return (
+          <div
+            key={row.id}
+            className="rounded-lg border border-stadium-border bg-stadium-panel/60 p-4 space-y-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs uppercase tracking-widest text-stadium-text/40 mb-1">
+                  {brand?.canonical_name ?? "Brand"} | {property?.canonical_name ?? "Property"}
+                </div>
+                <div className="text-sm text-white font-medium leading-snug">
+                  {item?.headline ?? row.headline}
+                </div>
+                <div className="text-xs text-stadium-text/60 mt-1">
+                  {fmtActivationKind(row.asset_kind)} | {(row.confidence * 100).toFixed(0)}% confidence
+                  {row.classifier_used_llm ? " | LLM" : " | heuristic"}
+                </div>
+              </div>
+              <span
+                className={`shrink-0 text-[10px] uppercase tracking-widest rounded px-2 py-0.5 border ${
+                  selected
+                    ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
+                    : "border-amber-500/40 text-accent-gold bg-amber-500/10"
+                }`}
+              >
+                {selected ? "Sponsorship" : "Ambush"}
+              </span>
+            </div>
+
+            <p className="text-xs text-stadium-text/70 leading-relaxed">{row.summary}</p>
+
+            <div className="grid md:grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-stadium-text/40 uppercase tracking-widest mb-1">
+                  Sponsorship linkage
+                </div>
+                <select
+                  value={selected}
+                  onChange={(e) =>
+                    setSelectedSponsorships({
+                      ...selectedSponsorships,
+                      [row.id]: e.target.value,
+                    })
+                  }
+                  className="w-full bg-stadium-bg border border-stadium-border rounded-lg px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="">no known sponsorship on record</option>
+                  {sponsorship && !options.some((o) => o.id === sponsorship.id) && (
+                    <option value={sponsorship.id}>{fmtSponsorshipOption(sponsorship)}</option>
+                  )}
+                  {options.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {fmtSponsorshipOption(option)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <div className="text-stadium-text/40 uppercase tracking-widest mb-1">
+                  Provenance
+                </div>
+                <div className="break-words">
+                  <a
+                    href={row.source_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-accent-blue hover:text-white"
+                  >
+                    {row.source_label}
+                  </a>
+                  {" | "}
+                  accessed {fmtTimestamp(row.source_accessed_at)}
+                  {item?.source_name ? ` | ${item.source_name}` : ""}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                onClick={() => review(row, "confirm")}
+                disabled={working === row.id}
+                className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50"
+              >
+                Confirm
+              </button>
+              <button
+                onClick={() => review(row, "reject")}
+                disabled={working === row.id}
+                className="text-[10px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg bg-stadium-bg border border-stadium-border text-stadium-text/70 hover:text-white disabled:opacity-50"
+              >
+                Reject
+              </button>
+            </div>
           </div>
         );
       })}
@@ -1012,6 +1239,8 @@ export default function EntityAdmin({
   const [brands, setBrands] = useState<Brand[]>(initialBrands);
   const [properties, setProperties] = useState<Property[]>(initialProperties);
   const [queue, setQueue] = useState<HydratedReviewRow[]>(initialQueue);
+  const [activations, setActivations] = useState<ActivationReviewRow[]>([]);
+  const [activationsLoaded, setActivationsLoaded] = useState(false);
   const [brandPrefill, setBrandPrefill] = useState<string | null>(null);
   const [tabLoading, setTabLoading] = useState<Tab | null>(null);
   const [tabErr, setTabErr] = useState<string | null>(null);
@@ -1023,6 +1252,8 @@ export default function EntityAdmin({
       const url =
         next === "queue"
           ? "/api/entity-admin/review-queue?status=pending"
+          : next === "activations"
+            ? "/api/entity-admin/activations?status=pending"
           : next === "brands"
             ? "/api/entity-admin/brands"
             : "/api/entity-admin/properties";
@@ -1030,6 +1261,10 @@ export default function EntityAdmin({
       const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
       if (next === "queue") setQueue((j.entries as HydratedReviewRow[]) || []);
+      if (next === "activations") {
+        setActivations((j.entries as ActivationReviewRow[]) || []);
+        setActivationsLoaded(true);
+      }
       if (next === "brands") setBrands((j.brands as Brand[]) || []);
       if (next === "properties") setProperties((j.properties as Property[]) || []);
     } catch (e) {
@@ -1070,6 +1305,10 @@ export default function EntityAdmin({
           {(
             [
               { id: "queue" as const, label: `Review Queue (${queue.length})` },
+              {
+                id: "activations" as const,
+                label: activationsLoaded ? `Activations (${activations.length})` : "Activations",
+              },
               { id: "brands" as const, label: `Brands (${brands.length})` },
               { id: "properties" as const, label: `Properties (${properties.length})` },
             ]
@@ -1107,6 +1346,12 @@ export default function EntityAdmin({
               setBrandPrefill(candidateName);
               activateTab("brands");
             }}
+          />
+        )}
+        {tab === "activations" && (
+          <ActivationsTab
+            rows={activations}
+            setRows={setActivations}
           />
         )}
         {tab === "brands" && (

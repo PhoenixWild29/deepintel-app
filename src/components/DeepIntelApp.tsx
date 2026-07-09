@@ -82,6 +82,7 @@ interface EntityBadgeDTO {
   designation: string;
 }
 type EntityBadgesMap = Record<string, EntityBadgeDTO[]>;
+type ActivationBadgesMap = Record<string, boolean>;
 
 function getErrorMessage(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback;
@@ -254,6 +255,7 @@ function ItemCard({
   viewerPersona,
   salesContext,
   entityBadges,
+  hasActivation,
   whyMatched,
   droppedReason,
 }: {
@@ -264,6 +266,7 @@ function ItemCard({
   viewerPersona?: string;
   salesContext?: SalesContext;
   entityBadges?: EntityBadgeDTO[];
+  hasActivation?: boolean;
   whyMatched?: string;
   droppedReason?: string;
 }) {
@@ -344,6 +347,14 @@ function ItemCard({
                   : undefined
               }
             />
+          </>
+        )}
+        {hasActivation && (
+          <>
+            <span className="text-xs text-stadium-muted">|</span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold tracking-wider border bg-amber-500/10 text-accent-gold border-amber-500/30">
+              Activation
+            </span>
           </>
         )}
       </div>
@@ -610,6 +621,7 @@ function TeamFeed() {
   const [items, setItems] = useState<Item[]>([]);
   const [salesContext, setSalesContext] = useState<SalesContextMap>({});
   const [entityBadges, setEntityBadges] = useState<EntityBadgesMap>({});
+  const [activationBadges, setActivationBadges] = useState<ActivationBadgesMap>({});
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("severity");
   const [loading, setLoading] = useState(true);
@@ -632,6 +644,7 @@ function TeamFeed() {
         setItems(j.items || []);
         setSalesContext(j.sales_context || {});
         setEntityBadges(j.entity_badges || {});
+        setActivationBadges(j.activation_badges || {});
       })
       .catch((e) => {
         if (!active) return;
@@ -639,6 +652,7 @@ function TeamFeed() {
         setItems([]);
         setSalesContext({});
         setEntityBadges({});
+        setActivationBadges({});
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -693,7 +707,7 @@ function TeamFeed() {
       {loading ? <div className="text-center py-12 text-stadium-muted">Loading feed…</div>
         : error ? <ErrorState title="Feed unavailable" message={error} onRetry={() => setRetryNonce((n) => n + 1)} />
         : items.length === 0 ? <div className="text-center py-12 text-stadium-muted">No items match. Try a different filter or check back after the next source refresh.</div>
-        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} entityBadges={entityBadges[it.id]} onOwnerCorrect={(uid) => {
+        : <div className="space-y-3">{items.map((it) => <ItemCard key={it.id} item={it} compact={true} salesContext={salesContext[it.id]} entityBadges={entityBadges[it.id]} hasActivation={activationBadges[it.id] === true} onOwnerCorrect={(uid) => {
             fetch("/api/feedback", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1264,6 +1278,10 @@ function formatMoney(amount: number | null, currency: string | null): string {
   return `${c} ${amount}`;
 }
 
+function formatMetricValue(value: string | null): string {
+  return value || "not set";
+}
+
 function DealOpsCard({ card, tone, onMark }: { card: DealCard; tone: "renewal" | "overdue" | "escalation"; onMark: (taskId: string) => void }) {
   const ringClass =
     tone === "overdue"
@@ -1298,13 +1316,30 @@ function DealOpsCard({ card, tone, onMark }: { card: DealCard; tone: "renewal" |
           </span>
         )}
       </div>
-      <h3 className="font-semibold text-white leading-snug mb-1">{card.deal_name}</h3>
-      <div className="flex items-center gap-3 mb-2 text-xs text-stadium-muted">
-        {card.end_date && <span>contract ends {card.end_date}</span>}
-        {card.amount !== null && <span>· {formatMoney(card.amount, card.currency)}</span>}
-        {card.assigned_user_name && (
-          <span>· owner <span className="text-accent-gold font-semibold">{card.assigned_user_name.split(" ")[0]}</span></span>
-        )}
+      <h3 className="font-semibold text-white leading-snug mb-3">{card.deal_name}</h3>
+      <div className="grid sm:grid-cols-4 gap-2 mb-3">
+        <div className="rounded-lg border border-stadium-border bg-stadium-bg/50 px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-stadium-muted mb-0.5">Term ends</div>
+          <div className="text-xs font-mono text-white">{formatMetricValue(card.end_date)}</div>
+        </div>
+        <div className="rounded-lg border border-stadium-border bg-stadium-bg/50 px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-stadium-muted mb-0.5">Renewal target</div>
+          <div className="text-xs font-mono text-white">{formatMetricValue(card.renewal_target_date)}</div>
+        </div>
+        <div className="rounded-lg border border-stadium-border bg-stadium-bg/50 px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-stadium-muted mb-0.5">Annual value</div>
+          <div className="text-xs font-mono text-white">{card.amount !== null ? formatMoney(card.amount, card.currency) : "not set"}</div>
+        </div>
+        <div className="rounded-lg border border-stadium-border bg-stadium-bg/50 px-3 py-2">
+          <div className="text-[10px] uppercase tracking-wider text-stadium-muted mb-0.5">Owner</div>
+          <div className="text-xs text-white">
+            {card.assigned_user_name ? (
+              <span className="text-accent-gold font-semibold">{card.assigned_user_name.split(" ")[0]}</span>
+            ) : (
+              "not set"
+            )}
+          </div>
+        </div>
       </div>
       {card.notes && (
         <p className="text-xs text-stadium-text/70 italic mb-2">{card.notes}</p>

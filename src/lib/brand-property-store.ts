@@ -17,6 +17,7 @@
 import { getServiceClient } from "./supabase";
 import type {
   AccountPerson,
+  ActivationSignalAssetKind,
   Brand,
   BrandVertical,
   PersonaId,
@@ -523,6 +524,32 @@ export interface EntitySignalRow {
   sponsorship_id: string;
 }
 
+export interface EntityActivationRow {
+  id: string;
+  brand_id: string;
+  brand_canonical_name: string | null;
+  property_id: string;
+  property_canonical_name: string | null;
+  sponsorship_id: string | null;
+  is_ambush_candidate: boolean;
+  asset_kind: ActivationSignalAssetKind;
+  headline: string;
+  summary: string;
+  source_url: string;
+  source_label: string;
+  source_accessed_at: string;
+  observed_at: string | null;
+  confidence: number;
+  sponsorship_designation: string | null;
+  sponsorship_designation_text: string | null;
+  sponsorship_status: string | null;
+}
+
+export interface EntityActivationSection {
+  confirmed: EntityActivationRow[];
+  pending_candidate_count: number;
+}
+
 export interface BrandDetail {
   brand: Brand;
   sponsorships: BrandSponsorshipRow[];
@@ -567,6 +594,7 @@ export interface EntityPeopleSection {
 
 const RECENT_SIGNALS_CAP = 25;
 const PEOPLE_SECTION_CAP = 12;
+const ACTIVATION_SECTION_CAP = 12;
 
 type RelationshipWithSubject = {
   id: string;
@@ -622,6 +650,141 @@ function relationshipSummary(
     source_accessed_at: row.source_accessed_at,
     source_quote: row.source_quote,
   };
+}
+
+type RawActivationRow = {
+  id: string;
+  brand_id: string;
+  property_id: string;
+  sponsorship_id: string | null;
+  is_ambush_candidate: boolean;
+  asset_kind: ActivationSignalAssetKind;
+  headline: string;
+  summary: string;
+  source_url: string;
+  source_label: string;
+  source_accessed_at: string;
+  observed_at: string | null;
+  confidence: number;
+  brand: { canonical_name: string; is_deleted: boolean } | { canonical_name: string; is_deleted: boolean }[] | null;
+  property: { canonical_name: string; is_deleted: boolean } | { canonical_name: string; is_deleted: boolean }[] | null;
+  sponsorship: {
+    designation: string;
+    designation_text: string | null;
+    status: string;
+    is_deleted: boolean;
+  } | {
+    designation: string;
+    designation_text: string | null;
+    status: string;
+    is_deleted: boolean;
+  }[] | null;
+};
+
+function activationSummary(row: RawActivationRow): EntityActivationRow | null {
+  const brand = pickEmbedded(row.brand);
+  const property = pickEmbedded(row.property);
+  const sponsorship = pickEmbedded(row.sponsorship);
+  if (brand?.is_deleted || property?.is_deleted || sponsorship?.is_deleted) return null;
+  return {
+    id: row.id,
+    brand_id: row.brand_id,
+    brand_canonical_name: brand?.canonical_name ?? null,
+    property_id: row.property_id,
+    property_canonical_name: property?.canonical_name ?? null,
+    sponsorship_id: row.sponsorship_id,
+    is_ambush_candidate: row.is_ambush_candidate,
+    asset_kind: row.asset_kind,
+    headline: row.headline,
+    summary: row.summary,
+    source_url: row.source_url,
+    source_label: row.source_label,
+    source_accessed_at: row.source_accessed_at,
+    observed_at: row.observed_at,
+    confidence: row.confidence,
+    sponsorship_designation: sponsorship?.designation ?? null,
+    sponsorship_designation_text: sponsorship?.designation_text ?? null,
+    sponsorship_status: sponsorship?.status ?? null,
+  };
+}
+
+async function countPendingActivations(
+  column: "brand_id" | "property_id",
+  value: string,
+  supa: ServiceClient
+): Promise<number> {
+  const { data, error } = await supa
+    .from("activation_signals")
+    .select("id")
+    .eq(column, value)
+    .eq("status", "review_pending")
+    .eq("is_deleted", false)
+    .limit(200);
+  if (error) throw new Error(`countPendingActivations: ${error.message}`);
+  return ((data as Array<{ id: string }> | null) ?? []).length;
+}
+
+async function listEntityActivations(
+  column: "brand_id" | "property_id",
+  value: string,
+  includePendingCount: boolean,
+  supa: ServiceClient
+): Promise<EntityActivationSection> {
+  const { data, error } = await supa
+    .from("activation_signals")
+    .select(
+      `
+      id, brand_id, property_id, sponsorship_id, is_ambush_candidate,
+      asset_kind, headline, summary, source_url, source_label,
+      source_accessed_at, observed_at, confidence,
+      brand:brands!brand_id(canonical_name, is_deleted),
+      property:properties!property_id(canonical_name, is_deleted),
+      sponsorship:sponsorships!sponsorship_id(
+        designation, designation_text, status, is_deleted
+      )
+    `
+    )
+    .eq(column, value)
+    .eq("status", "confirmed")
+    .eq("is_deleted", false)
+    .order("observed_at", { ascending: false })
+    .order("created_at", { ascending: false })
+    .limit(ACTIVATION_SECTION_CAP);
+  if (error) throw new Error(`listEntityActivations: ${error.message}`);
+
+  const confirmed = ((data as RawActivationRow[] | null) ?? [])
+    .map(activationSummary)
+    .filter((row): row is EntityActivationRow => row !== null);
+  const pending_candidate_count = includePendingCount
+    ? await countPendingActivations(column, value, supa)
+    : 0;
+  return { confirmed, pending_candidate_count };
+}
+
+export async function getBrandActivationSection(
+  brandId: string,
+  options: { includePendingCount?: boolean; supa?: ServiceClient } = {}
+): Promise<EntityActivationSection> {
+  const supa = options.supa ?? getServiceClient();
+  return listEntityActivations(
+    "brand_id",
+    brandId,
+    options.includePendingCount === true,
+    supa
+  );
+}
+
+export async function getPropertyActivationSection(
+  propertyId: string,
+  options: { includePendingCount?: boolean; supa?: ServiceClient } = {}
+): Promise<EntityActivationSection> {
+  const supa = options.supa ?? getServiceClient();
+  return listEntityActivations(
+    "property_id",
+    propertyId,
+    options.includePendingCount === true,
+    supa
+  );
 }
 
 /**
@@ -1130,4 +1293,25 @@ export async function getEntityBadgesBulk(
   }
 
   return map;
+}
+
+export async function getActivationBadgesBulk(
+  itemIds: string[],
+  supa: ServiceClient = getServiceClient()
+): Promise<Set<string>> {
+  const set = new Set<string>();
+  if (itemIds.length === 0) return set;
+
+  const { data, error } = await supa
+    .from("activation_signals")
+    .select("source_item_id")
+    .in("source_item_id", itemIds)
+    .in("status", ["review_pending", "confirmed"])
+    .eq("is_deleted", false);
+  if (error) throw new Error(`getActivationBadgesBulk: ${error.message}`);
+
+  for (const row of (data as Array<{ source_item_id: string | null }> | null) ?? []) {
+    if (row.source_item_id) set.add(row.source_item_id);
+  }
+  return set;
 }
