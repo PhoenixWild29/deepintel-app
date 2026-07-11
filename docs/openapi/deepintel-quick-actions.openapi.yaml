@@ -1,0 +1,125 @@
+openapi: 3.1.0
+info:
+  title: DeepIntel Read-Only Sales Intelligence Actions
+  version: 0.1.0
+  description: >-
+    Read-only preparation contract for a future Amazon Quick Action connector.
+    This file does not create or link a connector. Every response includes
+    source names and dates, and every authorized call is audit-logged.
+servers:
+  - url: https://REPLACE_WITH_SPORTSBIZ_OWNED_DEEPINTEL_HOST
+security:
+  - bearerAuth: []
+paths:
+  /api/actions/ask:
+    get:
+      operationId: askDeepIntel
+      summary: Search cited DeepIntel items and reviewed knowledge
+      parameters:
+        - $ref: '#/components/parameters/query'
+      responses:
+        '200': { $ref: '#/components/responses/ActionResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+  /api/actions/get-account-portfolio:
+    get:
+      operationId: getAccountPortfolio
+      summary: Get sponsorship and activation portfolio for an account
+      parameters:
+        - $ref: '#/components/parameters/accountId'
+        - $ref: '#/components/parameters/accountName'
+      responses:
+        '200': { $ref: '#/components/responses/ActionResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /api/actions/get-people:
+    get:
+      operationId: getAccountPeople
+      summary: Get verified decision-makers and reviewed warm paths
+      parameters:
+        - $ref: '#/components/parameters/accountId'
+        - $ref: '#/components/parameters/accountName'
+      responses:
+        '200': { $ref: '#/components/responses/ActionResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+  /api/actions/get-renewals:
+    get:
+      operationId: getRenewals
+      summary: Get upcoming, overdue, and escalated Deal Ops records
+      responses:
+        '200': { $ref: '#/components/responses/ActionResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+  /api/actions/get-comms-history:
+    get:
+      operationId: getAccountCommsHistory
+      summary: Get prior reviewed outreach touches for an account
+      parameters:
+        - $ref: '#/components/parameters/accountId'
+        - $ref: '#/components/parameters/accountName'
+      responses:
+        '200': { $ref: '#/components/responses/ActionResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-service-token
+      description: QUICK_ACTION_SERVICE_TOKEN; must be distinct from CRON_SECRET.
+  parameters:
+    query:
+      name: q
+      in: query
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 200 }
+    accountId:
+      name: account_id
+      in: query
+      required: false
+      schema: { type: string, format: uuid }
+      description: Supply account_id or account_name.
+    accountName:
+      name: account_name
+      in: query
+      required: false
+      schema: { type: string, maxLength: 200 }
+      description: Exact canonical account name; supply account_id or account_name.
+  schemas:
+    Citation:
+      type: object
+      required: [source_name, source_date, source_url]
+      properties:
+        source_name: { type: string }
+        source_date: { type: string, format: date }
+        source_url: { type: [string, 'null'], format: uri }
+    ActionEnvelope:
+      type: object
+      required: [action, request_id, generated_at, data, citations, record_count]
+      properties:
+        action: { type: string }
+        request_id: { type: string, format: uuid }
+        generated_at: { type: string, format: date-time }
+        data: { type: object, additionalProperties: true }
+        citations:
+          type: array
+          items: { $ref: '#/components/schemas/Citation' }
+        record_count: { type: integer, minimum: 0 }
+    Error:
+      type: object
+      required: [error, request_id]
+      properties:
+        error: { type: string }
+        request_id: { type: string, format: uuid }
+  responses:
+    ActionResponse:
+      description: Cited read-only action response
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ActionEnvelope' }
+    ErrorResponse:
+      description: Fail-closed error response
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
