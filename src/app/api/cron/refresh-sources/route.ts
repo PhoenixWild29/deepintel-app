@@ -58,10 +58,10 @@ function handle(req: NextRequest) {
 
       try {
         console.log("[cron] refresh-sources start");
-        const raw = await fetchAllSources();
+        const { items: raw, source_counts } = await fetchAllSources();
         const fetchMs = Date.now() - t0;
         console.log(`[cron] ${raw.length} raw items from sources in ${fetchMs}ms`);
-        writeLine({ event: "fetched", at_ms: fetchMs, raw_fetched: raw.length });
+        writeLine({ event: "fetched", at_ms: fetchMs, raw_fetched: raw.length, source_counts });
 
         const result = await reasonAndStore(raw);
         const dur = Date.now() - t0;
@@ -74,7 +74,7 @@ function handle(req: NextRequest) {
             ok: true,
             errors: result.errors,
             sample_error: result.sample_error ?? null,
-            summary: { duration_ms: dur, raw_fetched: raw.length, ...result },
+            summary: { duration_ms: dur, raw_fetched: raw.length, source_counts, ...result },
             startedAtMs: t0,
           });
         } catch (e: unknown) {
@@ -86,6 +86,7 @@ function handle(req: NextRequest) {
           ok: true,
           duration_ms: dur,
           raw_fetched: raw.length,
+          source_counts,
           ...result,
         });
       } catch (e: unknown) {

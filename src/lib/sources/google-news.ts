@@ -1,69 +1,88 @@
-// Google News RSS — the workhorse free source for client news, sports news, deals, etc.
-// No API key needed. We construct RSS URLs and parse with fast-xml-parser.
+// Google News RSS — curated SportsBiz queries with bounded four-hour rotation.
 
 import { XMLParser } from "fast-xml-parser";
 import type { RawItem } from "@/types";
+import { SOURCE_UA } from "./sports-source-utils";
 
-const parser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: "@",
-});
+const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@" });
 
 interface Query {
-  q: string;                  // search string
+  q: string;
   category: RawItem["source_category"];
   tags: string[];
 }
 
-// Curated SportsBiz-relevant queries. Tuned for signal, not volume.
-const QUERIES: Query[] = [
-  // Anchor clients — focused on sponsorship/marketing, not all corp news.
+const CORE_QUERIES: Query[] = [
   { q: '"Wells Fargo" sponsorship', category: "client", tags: ["wells-fargo"] },
-  { q: '"Wells Fargo Championship"', category: "client", tags: ["wells-fargo","pga"] },
+  { q: '"Wells Fargo Championship"', category: "client", tags: ["wells-fargo", "pga"] },
   { q: '"Prudential" sponsorship sports', category: "client", tags: ["prudential"] },
   { q: '"AAA" sponsorship golf OR PGA OR NASCAR', category: "client", tags: ["aaa"] },
   { q: '"AWS" sports partnership OR sponsorship', category: "client", tags: ["aws"] },
   { q: '"HSBC" sponsorship sports', category: "client", tags: ["hsbc"] },
   { q: '"UnitedHealth" sponsorship sports', category: "client", tags: ["unitedhealth"] },
-
-  // Sponsorship deals — broad market signal
   { q: 'sponsorship deal sports "extends" OR "renews" OR "signs"', category: "deals", tags: ["deals"] },
-  { q: 'NFL sponsorship deal', category: "deals", tags: ["nfl","deals"] },
-  { q: 'PGA TOUR sponsorship deal OR partnership', category: "deals", tags: ["pga","deals"] },
-  { q: 'NIL deal collegiate', category: "athlete", tags: ["nil","athlete"] },
+];
 
-  // Competitor intel
+const EXISTING_ROTATING_QUERIES: Query[] = [
+  { q: "NFL sponsorship deal", category: "deals", tags: ["nfl", "deals"] },
+  { q: "PGA TOUR sponsorship deal OR partnership", category: "deals", tags: ["pga", "deals"] },
+  { q: "NIL deal collegiate", category: "athlete", tags: ["nil", "athlete"] },
   { q: '"Genius Sports"', category: "competitor", tags: ["genius-sports"] },
   { q: '"Relo Metrics"', category: "competitor", tags: ["relo-metrics"] },
   { q: '"TwelveLabs"', category: "competitor", tags: ["twelvelabs"] },
   { q: '"Kantar Sport" OR "Hookit"', category: "competitor", tags: ["kantar"] },
   { q: '"GumGum"', category: "competitor", tags: ["gumgum"] },
-
-  // Capital / M&A in sports tech
   { q: '"sports tech" funding OR "Series A" OR "Series B" OR "Series C" OR "Series D"', category: "capital", tags: ["funding"] },
   { q: '"sports technology" acquisition', category: "capital", tags: ["m&a"] },
-
-  // Property / league
-  { q: 'PGA TOUR media rights', category: "property", tags: ["pga","rights"] },
-  { q: 'NCAA NIL ruling', category: "property", tags: ["ncaa","nil"] },
-
-  // Athletes (NIL)
+  { q: "PGA TOUR media rights", category: "property", tags: ["pga", "rights"] },
+  { q: "NCAA NIL ruling", category: "property", tags: ["ncaa", "nil"] },
   { q: '"NIL" deal athlete signed', category: "athlete", tags: ["nil"] },
-
-  // General sports business
   { q: '"sports business" sponsorship', category: "news", tags: ["sbj"] },
 ];
+
+const LEAGUE_PROXY_TARGETS = [
+  { term: '"NFL"', tag: "nfl" },
+  { term: '"NBA"', tag: "nba" },
+  { term: '"MLB"', tag: "mlb" },
+  { term: '"NHL"', tag: "nhl" },
+  { term: '"MLS"', tag: "mls" },
+  { term: '"PGA TOUR"', tag: "pga" },
+  { term: '"NASCAR"', tag: "nascar" },
+  { term: '"Formula 1"', tag: "formula-1" },
+  { term: '("USOPC" OR "LA28")', tag: "olympics" },
+  { term: '"FIFA"', tag: "fifa" },
+  { term: '"NCAA"', tag: "ncaa" },
+  { term: '"College Football Playoff"', tag: "college-football-playoff" },
+] as const;
+
+const EXPANSION_QUERIES: Query[] = [
+  ...LEAGUE_PROXY_TARGETS.flatMap(({ term, tag }) => [
+    { q: `${term} "sponsorship announcement"`, category: "deals" as const, tags: [tag, "deals"] },
+    { q: `${term} "official partner"`, category: "deals" as const, tags: [tag, "deals"] },
+  ]),
+  { q: '"Sports Business Journal" sponsorship', category: "deals", tags: ["sbj", "paywall-proxy"] },
+  { q: '"Sports Business Journal" Europe sponsorship', category: "deals", tags: ["sbj-europe", "paywall-proxy"] },
+];
+
+const QUERY_BUDGET = 24;
+const ROTATING_PER_RUN = QUERY_BUDGET - CORE_QUERIES.length;
+const ROTATION_WINDOW_MS = 4 * 60 * 60 * 1000;
+
+function selectQueriesForRun(atMs = Date.now()): Query[] {
+  const pool = [...EXISTING_ROTATING_QUERIES, ...EXPANSION_QUERIES];
+  const slot = Math.floor(atMs / ROTATION_WINDOW_MS);
+  const start = (slot * ROTATING_PER_RUN) % pool.length;
+  const rotating = Array.from(
+    { length: Math.min(ROTATING_PER_RUN, pool.length) },
+    (_, index) => pool[(start + index) % pool.length]
+  );
+  return [...CORE_QUERIES, ...rotating];
+}
 
 const ROOT = "https://news.google.com/rss/search";
 
 function buildUrl(q: string): string {
-  // hl=en-US, gl=US, ceid=US:en for US English news.
-  const params = new URLSearchParams({
-    q,
-    hl: "en-US",
-    gl: "US",
-    ceid: "US:en",
-  });
+  const params = new URLSearchParams({ q, hl: "en-US", gl: "US", ceid: "US:en" });
   return `${ROOT}?${params.toString()}`;
 }
 
@@ -77,54 +96,42 @@ interface RssItem {
 }
 
 async function fetchOne(query: Query, perQueryLimit = 5): Promise<RawItem[]> {
-  const url = buildUrl(query.q);
   let res: Response;
   try {
-    res = await fetch(url, {
-      // Set a UA — Google can return empty without one.
-      headers: { "User-Agent": "Mozilla/5.0 (DeepIntel-bot)" },
+    res = await fetch(buildUrl(query.q), {
+      headers: { "User-Agent": SOURCE_UA },
       signal: AbortSignal.timeout(10_000),
-      // 10s timeout via AbortController if you want; basic for v0.1.
     });
-  } catch (e: unknown) {
-    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError" || /abort|timeout/i.test(e.message))) {
+  } catch (error: unknown) {
+    if (error instanceof Error && /abort|timeout/i.test(`${error.name} ${error.message}`)) {
       console.warn("[google-news] fetch timeout after 10000ms");
       return [];
     }
-    throw e;
+    throw error;
   }
   if (!res.ok) {
     console.warn(`[google-news] ${query.q}: HTTP ${res.status}`);
     return [];
   }
-  const xml = await res.text();
-  const parsed = parser.parse(xml);
-  const items: RssItem[] = parsed?.rss?.channel?.item || [];
-  if (!Array.isArray(items)) {
-    return items ? [items as RssItem].slice(0, perQueryLimit).map((i) => transform(i, query)) : [];
-  }
-  return items.slice(0, perQueryLimit).map((i) => transform(i, query));
+  const parsed = parser.parse(await res.text());
+  const raw = parsed?.rss?.channel?.item || [];
+  const items: RssItem[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return items.slice(0, perQueryLimit).map((item) => transform(item, query));
 }
 
 function transform(rss: RssItem, query: Query): RawItem {
-  // Strip HTML from description.
   const cleanDesc = String(rss.description || "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-
   const sourceName =
     typeof rss.source === "object" && rss.source !== null
       ? rss.source["#text"]
       : typeof rss.source === "string"
-      ? rss.source
-      : "Google News";
-
-  // Use the link as the external_id; Google News usually includes a unique ?ceid token.
-  const externalId = `gn:${rss.link || rss.guid}`;
-
+        ? rss.source
+        : "Google News";
   return {
-    external_id: externalId,
+    external_id: `gn:${rss.link || rss.guid}`,
     source: "google_news",
     source_category: query.category,
     source_name: sourceName,
@@ -138,22 +145,26 @@ function transform(rss: RssItem, query: Query): RawItem {
 
 export async function fetchGoogleNews(): Promise<RawItem[]> {
   const all: RawItem[] = [];
-  for (const q of QUERIES) {
+  for (const query of selectQueriesForRun()) {
     try {
-      const items = await fetchOne(q);
-      all.push(...items);
-      // Be polite — small delay between queries.
-      await new Promise((r) => setTimeout(r, 250));
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.warn(`[google-news] error on "${q.q}":`, msg);
+      all.push(...(await fetchOne(query)));
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[google-news] error on "${query.q}":`, message);
     }
   }
-  // Dedup by external_id within this batch.
   const seen = new Set<string>();
-  return all.filter((i) => {
-    if (seen.has(i.external_id)) return false;
-    seen.add(i.external_id);
+  return all.filter((item) => {
+    if (seen.has(item.external_id)) return false;
+    seen.add(item.external_id);
     return true;
   });
 }
+
+export const googleNewsTestHooks = {
+  expansionQueries: EXPANSION_QUERIES,
+  queryBudget: QUERY_BUDGET,
+  rotationWindowMs: ROTATION_WINDOW_MS,
+  selectQueriesForRun,
+};
