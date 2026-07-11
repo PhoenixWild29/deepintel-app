@@ -1,7 +1,15 @@
 import { XMLParser } from "fast-xml-parser";
 import type { RawItem, SourceCategory } from "@/types";
 
-export const SOURCE_UA = "DeepIntel/0.1 (SportsBiz research; sshamber01@gmail.com)";
+export const DEFAULT_SOURCE_CONTACT_EMAIL = "sshamber01@gmail.com";
+export function buildSourceUserAgent(contact = process.env.SOURCE_CONTACT_EMAIL): string {
+  const candidate = contact?.trim() || DEFAULT_SOURCE_CONTACT_EMAIL;
+  const safeContact = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)
+    ? candidate
+    : DEFAULT_SOURCE_CONTACT_EMAIL;
+  return `DeepIntel/0.1 (SportsBiz research; ${safeContact})`;
+}
+export const SOURCE_UA = buildSourceUserAgent();
 export const SOURCE_TIMEOUT_MS = 10_000;
 export const POLITE_DELAY_MS = 250;
 

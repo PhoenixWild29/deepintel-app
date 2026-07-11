@@ -82,7 +82,11 @@ export function renderSalesIntelDigest(
     ...renderSection(
       "Venue opportunities",
       sections.venueOpportunities ?? [],
-      dependencyLine("pending Workstream F venue-opportunity query"),
+      dependencyLine(
+        sections.venueOpportunities === undefined
+          ? "pending Workstream F venue-opportunity query"
+          : "No reviewed venue opportunities were found.",
+      ),
     ),
   ];
 
@@ -100,10 +104,11 @@ export function renderSalesIntelDigest(
 
 async function collectSections(windowStart: string, windowEnd: string): Promise<DigestSections> {
   const { getServiceClient } = await import("@/lib/supabase");
+  const { getVenueOpportunities, venueOpportunitiesToDigestLines } = await import("@/lib/venue-opportunities");
   const supa = getServiceClient();
   const digestDate = windowEnd.slice(0, 10);
 
-  const [itemsResult, detectionsResult, renewalsResult, tasksResult] = await Promise.all([
+  const [itemsResult, detectionsResult, renewalsResult, tasksResult, venueOpportunities] = await Promise.all([
     supa
       .from("items")
       .select("id, headline, severity, source, source_name, published_at, url, persona_relevance")
@@ -133,6 +138,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
       .lte("due_date", digestDate)
       .order("due_date", { ascending: true })
       .limit(20),
+    getVenueOpportunities(),
   ]);
 
   for (const result of [itemsResult, detectionsResult, renewalsResult, tasksResult]) {
@@ -197,6 +203,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
         };
       }),
     ],
+    venueOpportunities: venueOpportunitiesToDigestLines(venueOpportunities),
   };
 }
 

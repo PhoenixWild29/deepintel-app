@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { globeNewswireSource } from "./globe-newswire";
 import { sporticoSource } from "./sportico";
 import { frontOfficeSportsSource } from "./front-office-sports";
@@ -21,6 +23,18 @@ const SOURCES = [
   formulaOneSource,
 ];
 
+const FIXTURE_NAMES: Record<string, string> = {
+  globe_newswire: "globe-newswire.xml",
+  sportico: "sportico.xml",
+  front_office_sports: "front-office-sports.xml",
+  sportspro: "sportspro.xml",
+  sports_travel: "sports-travel.xml",
+  sportcal: "sportcal.xml",
+  nba_pr: "nba-pr.xml",
+  mlb_news: "mlb-news.xml",
+  formula_one: "formula-one.xml",
+};
+
 function rssItems(items: string): string {
   return `<?xml version="1.0"?><rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${items}</channel></rss>`;
 }
@@ -37,6 +51,21 @@ function item(index: number, guid = `fixture-${index}`): string {
 }
 
 describe.each(SOURCES)("$config.source RSS source", (source) => {
+  it("parses its captured public-feed fixture", () => {
+    const fixture = readFileSync(join(process.cwd(), "src", "lib", "sources", "__fixtures__", "rss-live", FIXTURE_NAMES[source.config.source]), "utf8");
+    const [parsed] = source.parse(fixture, Date.parse("2026-07-11T19:00:00.000Z"));
+
+    expect(parsed).toMatchObject({
+      source: source.config.source,
+      source_name: source.config.sourceName,
+      source_category: source.config.category,
+    });
+    expect(parsed.external_id).toMatch(new RegExp(`^${source.config.source}:`));
+    expect(parsed.headline.length).toBeGreaterThan(5);
+    expect(parsed.raw_summary.length).toBeGreaterThan(5);
+    expect(Number.isNaN(Date.parse(parsed.published_at))).toBe(false);
+  });
+
   it("parses its fixture into the configured RawItem shape", () => {
     const [parsed] = source.parse(rssItems(item(1)));
 
