@@ -22,6 +22,7 @@ import { fetchAllSources } from "@/lib/sources";
 import { reasonAndStore } from "@/lib/reasoner";
 import { finalizeCronRun } from "@/lib/cron-runs";
 import { requireCronSecret } from "@/lib/request-auth";
+import { generateSalesIntelDigest } from "@/lib/sales-intel-digest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -64,6 +65,20 @@ function handle(req: NextRequest) {
         writeLine({ event: "fetched", at_ms: fetchMs, raw_fetched: raw.length, source_counts });
 
         const result = await reasonAndStore(raw);
+        let digest: Record<string, unknown>;
+        try {
+          const generated = await generateSalesIntelDigest("scheduled");
+          digest = {
+            status: generated.reused ? "already_generated" : "generated",
+            id: generated.id,
+            file_name: generated.fileName,
+            section_counts: generated.sectionCounts,
+          };
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.warn("[cron] digest generation failed:", message);
+          digest = { status: "failed", error: message };
+        }
         const dur = Date.now() - t0;
         console.log(`[cron] done in ${dur}ms`, result);
 
@@ -74,7 +89,7 @@ function handle(req: NextRequest) {
             ok: true,
             errors: result.errors,
             sample_error: result.sample_error ?? null,
-            summary: { duration_ms: dur, raw_fetched: raw.length, source_counts, ...result },
+            summary: { duration_ms: dur, raw_fetched: raw.length, source_counts, digest, ...result },
             startedAtMs: t0,
           });
         } catch (e: unknown) {
@@ -87,6 +102,7 @@ function handle(req: NextRequest) {
           duration_ms: dur,
           raw_fetched: raw.length,
           source_counts,
+          digest,
           ...result,
         });
       } catch (e: unknown) {
