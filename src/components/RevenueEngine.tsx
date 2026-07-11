@@ -27,7 +27,12 @@ interface Prospect {
   source_name: string | null;
   account_id: string | null;
   account_name: string | null;
+  lane?: "investment" | "universe" | "venue";
+  universe_tier?: 1 | 2 | 3 | null;
+  basis?: string | null;
 }
+
+type ProspectLane = "investment" | "universe" | "hot_leads" | "venue";
 
 type GenStatus =
   | "ok"
@@ -124,6 +129,11 @@ function ProspectCard({
             · {prospect.source_name}
           </span>
         )}
+        {prospect.universe_tier && (
+          <span className="text-[10px] uppercase tracking-wider text-accent-gold font-mono">
+            Tier {prospect.universe_tier}
+          </span>
+        )}
       </div>
       <h3 className="text-sm font-semibold text-white leading-snug mb-1">
         {prospect.headline}
@@ -132,6 +142,9 @@ function ProspectCard({
         <p className="text-xs text-stadium-text/70 leading-relaxed line-clamp-2">
           {prospect.ai_summary}
         </p>
+      )}
+      {prospect.basis && (
+        <p className="text-[10px] text-stadium-muted mt-2 leading-relaxed">{prospect.basis}</p>
       )}
     </button>
   );
@@ -348,10 +361,14 @@ function statusLabel(s: GenStatus): string {
 }
 
 export default function RevenueEngine() {
-  const [prospects, setProspects] = useState<Prospect[]>([]);
+  const [prospectsByLane, setProspectsByLane] = useState<Record<ProspectLane, Prospect[]>>({
+    investment: [], universe: [], hot_leads: [], venue: [],
+  });
+  const [activeLane, setActiveLane] = useState<ProspectLane>("investment");
   const [prospectsLoading, setProspectsLoading] = useState(true);
   const [prospectsError, setProspectsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const prospects = prospectsByLane[activeLane];
 
   // Per-item Implementation.md results. Cache by item_id so re-picking
   // the same prospect doesn't re-fire the LLM call. inFlight tracks
@@ -446,7 +463,12 @@ export default function RevenueEngine() {
         return j;
       })
       .then((j) => {
-        setProspects(j.prospects || []);
+        setProspectsByLane({
+          investment: j.lanes?.investment || j.prospects || [],
+          universe: j.lanes?.universe || [],
+          hot_leads: j.lanes?.hot_leads || [],
+          venue: j.lanes?.venue || [],
+        });
         setProspectsError(null);
       })
       .catch((e) => setProspectsError(e instanceof Error ? e.message : String(e)))
@@ -1123,18 +1145,55 @@ export default function RevenueEngine() {
           <h2 className="font-display text-xl tracking-widest text-white">PICK A PROSPECT</h2>
           {!prospectsLoading && !prospectsError && (
             <span className="text-[10px] uppercase tracking-wider text-stadium-muted font-mono">
-              {prospects.length} {prospects.length === 1 ? "candidate" : "candidates"} from
-              the investment signal stream
+              {prospects.length} {prospects.length === 1 ? "candidate" : "candidates"}
             </span>
           )}
         </div>
+        {!prospectsLoading && !prospectsError && (
+          <div className="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="Prospect lanes">
+            {([
+              ["investment", "Investment signals"],
+              ["universe", "Target universe"],
+              ["hot_leads", "Hot leads"],
+              ["venue", "Venue opportunities"],
+            ] as Array<[ProspectLane, string]>).map(([lane, label]) => (
+              <button
+                key={lane}
+                type="button"
+                role="tab"
+                aria-selected={activeLane === lane}
+                onClick={() => { setActiveLane(lane); setSelectedId(null); }}
+                className={`px-3 py-1.5 rounded-lg border text-[10px] uppercase tracking-wider transition-colors ${
+                  activeLane === lane
+                    ? "border-accent-blue bg-accent-blue/10 text-cyan-200"
+                    : "border-stadium-border text-stadium-muted hover:border-accent-blue/40"
+                }`}
+              >
+                {label} ({prospectsByLane[lane].length})
+              </button>
+            ))}
+          </div>
+        )}
         {prospectsLoading && (
           <div className="text-stadium-muted text-xs italic">Loading candidates…</div>
         )}
         {prospectsError && (
           <div className="text-red-300 text-xs italic">Could not load prospects: {prospectsError}</div>
         )}
-        {!prospectsLoading && !prospectsError && prospects.length === 0 && (
+        {!prospectsLoading && !prospectsError && prospects.length === 0 && activeLane === "hot_leads" && (
+          <div className="text-stadium-muted text-xs italic">pending buy-signals document</div>
+        )}
+        {!prospectsLoading && !prospectsError && prospects.length === 0 && activeLane === "venue" && (
+          <div className="text-stadium-muted text-xs italic">
+            No reviewed venue opportunities currently have both a source signal and target-universe account.
+          </div>
+        )}
+        {!prospectsLoading && !prospectsError && prospects.length === 0 && activeLane === "universe" && (
+          <div className="text-stadium-muted text-xs italic">
+            No target-universe accounts currently have a linked source signal.
+          </div>
+        )}
+        {!prospectsLoading && !prospectsError && prospects.length === 0 && activeLane === "investment" && (
           <div className="text-stadium-muted text-xs italic">
             No sports-tech investment signals yet. Check back later — new candidates appear
             as the signal stream picks up activity.

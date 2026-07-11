@@ -1,4 +1,7 @@
 // Revenue Engine data helpers.
+// Workstream F preserves the investment query as one lane and permits other
+// real source items only when they resolve to an active target-universe
+// account. No synthetic signal rows are created for the new lanes.
 //
 // RE-1 ships only the prospect-candidate query (LLM generators land in
 // RE-2 and RE-3). Per the Spec §2.1 and §5 "Real data only" rule,
@@ -53,7 +56,7 @@ export class ProspectNotFoundError extends Error {
 
 export class ProspectIneligibleError extends Error {
   constructor(itemId: string, category: string) {
-    super(`item ${itemId} has source_category=${category}; only investment items are eligible`);
+    super(`item ${itemId} has source_category=${category} and is not linked to an active target-universe account`);
     this.name = "ProspectIneligibleError";
   }
 }
@@ -206,7 +209,8 @@ function pickAccount(field: AccountFullJoinRow["accounts"]) {
  * on confidence ties), capped at LINKED_ACCOUNT_CAP.
  *
  * Throws ProspectNotFoundError if the item doesn't exist, and
- * ProspectIneligibleError if it isn't an investment-category item.
+ * ProspectIneligibleError unless it is an investment-category item or resolves
+ * to an active target-universe account.
  * Both are converted to clean HTTP responses by the route.
  */
 export async function getProspectFullSignal(itemId: string): Promise<ProspectFullSignal> {
@@ -224,10 +228,6 @@ export async function getProspectFullSignal(itemId: string): Promise<ProspectFul
     throw new ProspectNotFoundError(itemId);
   }
   const item = itemRow as ItemFullRow;
-  if (item.source_category !== "investment") {
-    throw new ProspectIneligibleError(itemId, item.source_category);
-  }
-
   const { data: linkRows, error: linksErr } = await supa
     .from("item_account_links")
     .select("account_id, confidence, accounts(id, canonical_name, industry, region, is_anchor)")
@@ -252,6 +252,21 @@ export async function getProspectFullSignal(itemId: string): Promise<ProspectFul
       };
     })
     .filter((x): x is ProspectAccountContext => x !== null);
+
+  // Workstream F keeps investment signals eligible and adds a narrow,
+  // evidence-backed path for other real source items: the item must resolve to
+  // an account explicitly present in the active target-universe overlay.
+  if (item.source_category !== "investment") {
+    if (!accounts.length) throw new ProspectIneligibleError(itemId, item.source_category);
+    const universe = await supa
+      .from("target_account_universe")
+      .select("account_id")
+      .eq("active", true)
+      .in("account_id", accounts.map((account) => account.account_id))
+      .limit(1);
+    if (universe.error) throw new Error(`target universe eligibility error: ${universe.error.message}`);
+    if (!universe.data?.length) throw new ProspectIneligibleError(itemId, item.source_category);
+  }
 
   // Anchors-first on confidence ties; otherwise preserve the
   // confidence-desc ordering Postgres already gave us.

@@ -161,6 +161,9 @@ export interface RevenueProspect {
   source_name: string | null;
   account_id: string | null;
   account_name: string | null;
+  lane?: "investment" | "universe" | "venue";
+  universe_tier?: 1 | 2 | 3 | null;
+  basis?: string | null;
 }
 
 // RE-2 Implementation.md generation. The shape is intentionally

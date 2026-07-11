@@ -1,10 +1,11 @@
 // GET /api/revenue-engine/prospects
-// Returns up to 5 real prospect candidates from the investment-signal
-// stream. Auth-gated by B4b session. Read-only.
+// Returns read-only prospect lanes for investment signals, target-universe
+// accounts, the future hot-lead hook, and reviewed venue opportunities.
+// Auth-gated by B4b session.
 
 import { NextResponse } from "next/server";
 import { getSessionPersona } from "@/lib/auth";
-import { getProspectCandidates } from "@/lib/revenue-engine";
+import { getProspectLanes } from "@/lib/prospect-lanes";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,8 +17,8 @@ export async function GET() {
   }
 
   try {
-    const prospects = await getProspectCandidates();
-    return NextResponse.json({ prospects });
+    const lanes = await getProspectLanes();
+    return NextResponse.json({ prospects: lanes.investment, lanes });
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[revenue-engine/prospects] error:", msg);

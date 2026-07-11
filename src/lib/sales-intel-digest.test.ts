@@ -40,4 +40,12 @@ describe("renderSalesIntelDigest", () => {
     expect(result.markdown).toContain("No renewals due or overdue");
     expect(result.markdown).toContain("pending Workstream F venue-opportunity query");
   });
+
+  it("renders an honest empty venue result once Workstream F is wired", () => {
+    const result = renderSalesIntelDigest("2026-07-11", {
+      topItems: [], sponsorships: [], renewals: [], venueOpportunities: [],
+    });
+    expect(result.markdown).toContain("No reviewed venue opportunities were found.");
+    expect(result.markdown).not.toContain("pending Workstream F venue-opportunity query");
+  });
 });
