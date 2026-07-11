@@ -1,7 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import type { RawItem, SourceCategory } from "@/types";
 
-export const SOURCE_UA = "DeepIntel-bot/0.1 (research prototype)";
+export const SOURCE_UA = "DeepIntel/0.1 (SportsBiz research; sshamber01@gmail.com)";
 export const SOURCE_TIMEOUT_MS = 10_000;
 export const POLITE_DELAY_MS = 250;
 
@@ -108,10 +108,10 @@ export function itemSummary(item: GenericFeedItem): string {
   );
 }
 
-export function itemDate(item: GenericFeedItem): string {
+export function itemDate(item: GenericFeedItem, fallbackMs = Date.now()): string {
   const raw = item.pubDate ?? item.published ?? item.updated ?? item["dc:date"];
-  const d = new Date(raw || Date.now());
-  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+  const d = new Date(raw || fallbackMs);
+  return Number.isNaN(d.getTime()) ? new Date(fallbackMs).toISOString() : d.toISOString();
 }
 
 const DEAL_KEYWORDS = [

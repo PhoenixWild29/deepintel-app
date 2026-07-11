@@ -1,5 +1,10 @@
-// All source agents in one place. Add new ones here.
+// Source registry, per-source admission controls, and priority ordering.
 
+import {
+  runSourceAgents,
+  type FetchAllSourcesResult,
+  type SourceAgent,
+} from "./source-orchestration";
 import { fetchGoogleNews } from "./google-news";
 import { fetchSecEdgar } from "./sec-edgar";
 import { fetchFederalRegister } from "./federal-register";
@@ -11,36 +16,51 @@ import { fetchSportsBusinessJournal } from "./sports-business-journal";
 import { fetchBleacherReport } from "./bleacher-report";
 import { fetchEspn } from "./espn";
 import { fetchBloombergSports } from "./bloomberg-sports";
-import type { RawItem } from "@/types";
+import { fetchGlobeNewswire } from "./globe-newswire";
+import { fetchSportico } from "./sportico";
+import { fetchFrontOfficeSports } from "./front-office-sports";
+import { fetchSportsPro } from "./sportspro";
+import { fetchSportsTravel } from "./sports-travel";
+import { fetchSportcal } from "./sportcal";
+import { fetchNbaPr } from "./nba-pr";
+import { fetchMlbNews } from "./mlb-news";
+import { fetchFormulaOne } from "./formula-one";
 
-// Each source agent returns RawItem[]. The cron route runs them in parallel,
-// passes the combined output to the Reasoner for scoring, then writes to Supabase.
+export { runSourceAgents } from "./source-orchestration";
+export type {
+  FetchAllSourcesResult,
+  SourceAgent,
+  SourcePriorityTier,
+  SourceRunCount,
+} from "./source-orchestration";
 
-export const SOURCE_AGENTS: { name: string; fetch: () => Promise<RawItem[]> }[] = [
-  { name: "google_news", fetch: fetchGoogleNews },
-  { name: "sec_edgar", fetch: fetchSecEdgar },
-  { name: "federal_register", fetch: fetchFederalRegister },
-  { name: "reddit", fetch: fetchReddit },
-  { name: "hackernews", fetch: fetchHackerNews },
-  { name: "pr_newswire", fetch: fetchPrNewswire },
-  { name: "sports_tech_investments", fetch: fetchSportsTechInvestments },
-  { name: "sports_business_journal", fetch: fetchSportsBusinessJournal },
-  { name: "bleacher_report", fetch: fetchBleacherReport },
-  { name: "espn", fetch: fetchEspn },
-  { name: "bloomberg_sports", fetch: fetchBloombergSports },
+// Tier 1 is admitted first. Sources within a tier are round-robined so one
+// publisher cannot monopolize the unchanged 30-item Reasoner budget.
+export const SOURCE_AGENTS: SourceAgent[] = [
+  { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 5, priority: 1 },
+  { name: "sportcal", fetch: fetchSportcal, cap: 3, priority: 1 },
+  { name: "pr_newswire", fetch: fetchPrNewswire, cap: 5, priority: 1 },
+  { name: "nba_pr", fetch: fetchNbaPr, cap: 5, priority: 1 },
+  { name: "sec_edgar", fetch: fetchSecEdgar, cap: 5, priority: 1 },
+  { name: "sports_business_journal", fetch: fetchSportsBusinessJournal, cap: 3, priority: 1 },
+
+  { name: "sportspro", fetch: fetchSportsPro, cap: 3, priority: 2 },
+  { name: "sports_travel", fetch: fetchSportsTravel, cap: 5, priority: 2 },
+  { name: "front_office_sports", fetch: fetchFrontOfficeSports, cap: 3, priority: 2 },
+  { name: "sportico", fetch: fetchSportico, cap: 3, priority: 2 },
+  { name: "sports_tech_investments", fetch: fetchSportsTechInvestments, cap: 3, priority: 2 },
+  { name: "federal_register", fetch: fetchFederalRegister, cap: 3, priority: 2 },
+  { name: "bloomberg_sports", fetch: fetchBloombergSports, cap: 3, priority: 2 },
+
+  { name: "google_news", fetch: fetchGoogleNews, cap: 5, priority: 3 },
+  { name: "mlb_news", fetch: fetchMlbNews, cap: 3, priority: 3 },
+  { name: "formula_one", fetch: fetchFormulaOne, cap: 3, priority: 3 },
+  { name: "reddit", fetch: fetchReddit, cap: 3, priority: 3 },
+  { name: "hackernews", fetch: fetchHackerNews, cap: 3, priority: 3 },
+  { name: "bleacher_report", fetch: fetchBleacherReport, cap: 3, priority: 3 },
+  { name: "espn", fetch: fetchEspn, cap: 3, priority: 3 },
 ];
 
-export async function fetchAllSources(): Promise<RawItem[]> {
-  const results = await Promise.allSettled(SOURCE_AGENTS.map((s) => s.fetch()));
-  const out: RawItem[] = [];
-  results.forEach((r, i) => {
-    const name = SOURCE_AGENTS[i].name;
-    if (r.status === "fulfilled") {
-      console.log(`[sources] ${name}: ${r.value.length} items`);
-      out.push(...r.value);
-    } else {
-      console.warn(`[sources] ${name} failed:`, r.reason?.message || r.reason);
-    }
-  });
-  return out;
+export function fetchAllSources(): Promise<FetchAllSourcesResult> {
+  return runSourceAgents(SOURCE_AGENTS);
 }
