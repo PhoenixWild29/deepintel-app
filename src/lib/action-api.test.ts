@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { NextRequest } from "next/server";
+
+const { auditInsertMock } = vi.hoisted(() => ({ auditInsertMock: vi.fn() }));
+
+vi.mock("@/lib/supabase", () => ({
+  getServiceClient: vi.fn(() => ({
+    from: vi.fn(() => ({ insert: auditInsertMock })),
+  })),
+}));
+
+const { actionApiTestHooks, handleQuickAction, isQuickActionAuthorized, QUICK_ACTIONS } = await import("@/lib/action-api");
+
+const TOKEN = "quick-action-token-that-is-at-least-32-characters";
+
+function request(path: string, token = TOKEN) {
+  return new NextRequest(`https://example.test/api/actions/${path}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+}
+
+describe("Quick Action service authentication and audit", () => {
+  beforeEach(() => {
+    auditInsertMock.mockReset();
+    auditInsertMock.mockResolvedValue({ error: null });
+    process.env.QUICK_ACTION_SERVICE_TOKEN = TOKEN;
+    process.env.CRON_SECRET = "separate-cron-secret-that-is-long-enough";
+  });
+
+  afterEach(() => {
+    delete process.env.QUICK_ACTION_SERVICE_TOKEN;
+    delete process.env.CRON_SECRET;
+  });
+
+  it("fails closed when the token is missing, short, wrong, or reused from cron", () => {
+    expect(isQuickActionAuthorized(request("ask", "wrong-token"))).toBe(false);
+    delete process.env.QUICK_ACTION_SERVICE_TOKEN;
+    expect(isQuickActionAuthorized(request("ask"))).toBe(false);
+    process.env.QUICK_ACTION_SERVICE_TOKEN = process.env.CRON_SECRET;
+    expect(isQuickActionAuthorized(request("ask", process.env.CRON_SECRET!))).toBe(false);
+  });
+
+  it("accepts only the distinct dedicated bearer token", () => {
+    expect(isQuickActionAuthorized(request("ask"))).toBe(true);
+  });
+
+  it("audit-logs unauthorized and invalid action calls without raw query values", async () => {
+    const unauthorized = await handleQuickAction(request("ask", "wrong-token"), "ask");
+    expect(unauthorized.status).toBe(401);
+    const invalid = await handleQuickAction(request("unknown?account_name=Sensitive+Account"), "unknown");
+    expect(invalid.status).toBe(404);
+    expect(auditInsertMock).toHaveBeenCalledTimes(2);
+    const auditArgs = auditInsertMock.mock.calls[1][0].args;
+    expect(auditArgs).toHaveProperty("query_hash");
+    expect(JSON.stringify(auditArgs)).not.toContain("Sensitive Account");
+  });
+
+  it("fails an authorized response closed when its audit write fails", async () => {
+    auditInsertMock.mockResolvedValue({ error: { message: "audit offline" } });
+    const res = await handleQuickAction(request("unknown"), "unknown");
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: "Audit unavailable" });
+  });
+});
+
+describe("Quick Action OpenAPI contract", () => {
+  it("deduplicates citations without dropping source name, date, or URL", () => {
+    expect(actionApiTestHooks.citationsFrom([
+      { source_name: "NBA PR", source_date: "2026-07-11", source_url: "https://example.test/nba", id: "1" },
+      { source_name: "NBA PR", source_date: "2026-07-11", source_url: "https://example.test/nba", id: "2" },
+    ])).toEqual([{
+      source_name: "NBA PR",
+      source_date: "2026-07-11",
+      source_url: "https://example.test/nba",
+    }]);
+  });
+
+  it("publishes exactly the five read-only operations with bearer auth", () => {
+    const spec = readFileSync(join(process.cwd(), "docs", "openapi", "deepintel-quick-actions.openapi.yaml"), "utf8");
+    for (const action of QUICK_ACTIONS) expect(spec).toContain(`/api/actions/${action}:`);
+    expect(spec).toContain("bearerAuth:");
+    expect(spec).not.toMatch(/^\s+post:/m);
+    expect((spec.match(/^\s{4}get:/gm) ?? [])).toHaveLength(5);
+  });
+});
