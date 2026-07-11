@@ -2,7 +2,7 @@
 
 import { XMLParser } from "fast-xml-parser";
 import type { RawItem } from "@/types";
-import { SOURCE_UA } from "./sports-source-utils";
+import { SOURCE_TIMEOUT_MS, SOURCE_UA } from "./sports-source-utils";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@" });
 
@@ -64,7 +64,11 @@ const EXPANSION_QUERIES: Query[] = [
   { q: '"Sports Business Journal" Europe sponsorship', category: "deals", tags: ["sbj-europe", "paywall-proxy"] },
 ];
 
-const QUERY_BUDGET = 24;
+// Eight client/market queries remain fixed. Four rotating slots retain A2
+// league/paywall-proxy coverage while bounding the per-run request volume.
+const QUERY_BUDGET = 12;
+const PER_QUERY_LIMIT = 1;
+const FETCH_RESULT_CAP = 10;
 const ROTATING_PER_RUN = QUERY_BUDGET - CORE_QUERIES.length;
 const ROTATION_WINDOW_MS = 4 * 60 * 60 * 1000;
 
@@ -95,16 +99,16 @@ interface RssItem {
   guid?: string;
 }
 
-async function fetchOne(query: Query, perQueryLimit = 5): Promise<RawItem[]> {
+async function fetchOne(query: Query, perQueryLimit = PER_QUERY_LIMIT): Promise<RawItem[]> {
   let res: Response;
   try {
     res = await fetch(buildUrl(query.q), {
       headers: { "User-Agent": SOURCE_UA },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
     });
   } catch (error: unknown) {
     if (error instanceof Error && /abort|timeout/i.test(`${error.name} ${error.message}`)) {
-      console.warn("[google-news] fetch timeout after 10000ms");
+      console.warn(`[google-news] fetch timeout after ${SOURCE_TIMEOUT_MS}ms`);
       return [];
     }
     throw error;
@@ -159,12 +163,14 @@ export async function fetchGoogleNews(): Promise<RawItem[]> {
     if (seen.has(item.external_id)) return false;
     seen.add(item.external_id);
     return true;
-  });
+  }).slice(0, FETCH_RESULT_CAP);
 }
 
 export const googleNewsTestHooks = {
   expansionQueries: EXPANSION_QUERIES,
   queryBudget: QUERY_BUDGET,
+  perQueryLimit: PER_QUERY_LIMIT,
+  fetchResultCap: FETCH_RESULT_CAP,
   rotationWindowMs: ROTATION_WINDOW_MS,
   selectQueriesForRun,
 };

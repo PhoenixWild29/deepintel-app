@@ -12,7 +12,7 @@ describe("Google News query expansion", () => {
 
   it("rotates every league and SBJ proxy query through bounded runs", () => {
     const seen = new Set<string>();
-    for (let slot = 0; slot < 5; slot += 1) {
+    for (let slot = 0; slot < 10; slot += 1) {
       for (const query of googleNewsTestHooks.selectQueriesForRun(slot * googleNewsTestHooks.rotationWindowMs)) {
         seen.add(query.q);
       }
@@ -21,5 +21,11 @@ describe("Google News query expansion", () => {
     for (const query of googleNewsTestHooks.expansionQueries) expect(seen).toContain(query.q);
     expect(googleNewsTestHooks.expansionQueries).toHaveLength(26);
     expect(seen).toContain('(\"USOPC\" OR \"LA28\") \"official partner\"');
+  });
+
+  it("bounds raw feed volume close to the five-item admission cap", () => {
+    expect(googleNewsTestHooks.queryBudget).toBe(12);
+    expect(googleNewsTestHooks.perQueryLimit).toBe(1);
+    expect(googleNewsTestHooks.fetchResultCap).toBe(10);
   });
 });
