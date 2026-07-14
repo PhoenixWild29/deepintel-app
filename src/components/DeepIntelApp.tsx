@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import RevenueEngine from "./RevenueEngine";
+import AmbushRadar from "./AmbushRadar";
 import StalenessBanner from "./StalenessBanner";
 
 const PERSONAS = [
@@ -1530,6 +1531,7 @@ export default function DeepIntelApp({ userId, userName, userRole, canSeeStrateg
     { id: "feed",     label: "TEAM FEED" },
     { id: "deals",    label: "DEAL OPS" },
     { id: "revenue",  label: "REVENUE ENGINE" },
+    { id: "ambush",   label: "AMBUSH RADAR" },
     { id: "search",   label: "ASK" },
   ];
 
@@ -1608,6 +1610,7 @@ export default function DeepIntelApp({ userId, userName, userRole, canSeeStrateg
         {view === "feed"     && <TeamFeed />}
         {view === "deals"    && <DealOps />}
         {view === "revenue"  && <RevenueEngine />}
+        {view === "ambush"   && <AmbushRadar />}
         {view === "search"   && <Search />}
       </main>
 
