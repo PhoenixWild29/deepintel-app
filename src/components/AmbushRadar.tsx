@@ -17,7 +17,7 @@
 // are the same ones a live source-agent pipeline would populate, so this
 // surface wires to real feeds without a UI rewrite.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Grade = "weak" | "strong" | "strongest";
 type ReviewState = "pending" | "confirmed" | "dismissed";
@@ -421,9 +421,65 @@ function Field({ label, value }: { label: string; value: string }) {
 }
 
 function SignalDrawer({ signal, onClose }: { signal: Signal; onClose: () => void }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const titleId = `ambush-signal-${signal.id}`;
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+
+    const focusables = () =>
+      panelRef.current
+        ? Array.from(
+            panelRef.current.querySelectorAll<HTMLElement>(
+              'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])'
+            )
+          )
+        : [];
+
+    // Move initial focus into the dialog.
+    focusables()[0]?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "Tab") {
+        const items = focusables();
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      // Restore focus to the element that opened the dialog.
+      previouslyFocused?.focus?.();
+    };
+  }, []);
+
   return (
     <div className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-start justify-end" onClick={onClose}>
-      <div className="bg-stadium-panel border-l border-stadium-border w-full max-w-xl h-full overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="bg-stadium-panel border-l border-stadium-border w-full max-w-xl h-full overflow-y-auto p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <GradeBadge grade={signal.grade} />
@@ -438,7 +494,7 @@ function SignalDrawer({ signal, onClose }: { signal: Signal; onClose: () => void
           </button>
         </div>
 
-        <h2 className="font-display text-2xl tracking-wide text-white mt-4 leading-tight">{signal.headline}</h2>
+        <h2 id={titleId} className="font-display text-2xl tracking-wide text-white mt-4 leading-tight">{signal.headline}</h2>
         <div className="text-sm text-stadium-muted mt-1">
           <span className="text-rose-300 font-semibold">{signal.ambusher}</span> ambushing <span className="text-accent-blue font-semibold">{signal.official}</span>
         </div>
@@ -563,6 +619,8 @@ export default function AmbushRadar() {
         {CATEGORIES.map((c) => (
           <button
             key={c.id}
+            aria-label={`${c.label}: ${c.official} versus the field`}
+            aria-pressed={activeCat === c.id}
             onClick={() => {
               setActiveCat(c.id);
               setOpenSignalId(null);
