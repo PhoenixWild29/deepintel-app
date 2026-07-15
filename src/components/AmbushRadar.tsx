@@ -30,6 +30,7 @@ interface Provenance {
 
 interface Signal {
   id: string;
+  recordId: string;
   ambusher: string;
   official: string;
   grade: Grade;
@@ -207,8 +208,22 @@ function Field({ label, value }: { label: string; value: string }) {
   );
 }
 
-function SignalDrawer({ signal, onClose }: { signal: Signal; onClose: () => void }) {
+function SignalDrawer({
+  signal,
+  onClose,
+  onReview,
+  reviewing,
+}: {
+  signal: Signal;
+  onClose: () => void;
+  onReview: (
+    signalId: string,
+    action: "confirm" | "dismiss"
+  ) => Promise<void>;
+  reviewing: boolean;
+}) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const titleId = `ambush-signal-${signal.id}`;
@@ -257,6 +272,12 @@ function SignalDrawer({ signal, onClose }: { signal: Signal; onClose: () => void
     };
   }, []);
 
+  useEffect(() => {
+    if (signal.reviewState !== "pending") {
+      closeButtonRef.current?.focus();
+    }
+  }, [signal.reviewState]);
+
   return (
     <div className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm flex items-start justify-end" onClick={onClose}>
       <div
@@ -273,6 +294,7 @@ function SignalDrawer({ signal, onClose }: { signal: Signal; onClose: () => void
             <ReviewBadge state={signal.reviewState} />
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted hover:bg-stadium-bg/60"
@@ -327,15 +349,33 @@ function SignalDrawer({ signal, onClose }: { signal: Signal; onClose: () => void
           <p className="text-xs text-stadium-text/70 mb-3">
             Nothing is published as a named accusation without a person signing off. This is the same review gate the approval workflow already uses.
           </p>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 bg-emerald-500/10">
-              Confirm ambush
-            </span>
-            <span className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted">
-              Dismiss
-            </span>
-            <span className="text-[9px] uppercase tracking-widest text-stadium-muted italic ml-1">demo, actions wired to the review store next</span>
-          </div>
+          {signal.reviewState === "pending" ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={reviewing}
+                onClick={() => void onReview(signal.recordId, "confirm")}
+                className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Confirm ambush
+              </button>
+              <button
+                type="button"
+                disabled={reviewing}
+                onClick={() => void onReview(signal.recordId, "dismiss")}
+                className="text-[11px] uppercase tracking-widest font-display px-3 py-1.5 rounded-lg border border-stadium-border text-stadium-muted hover:bg-stadium-bg/60 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2" aria-live="polite">
+              <ReviewBadge state={signal.reviewState} />
+              <span className="text-xs text-stadium-text/70">
+                Review recorded.
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -380,6 +420,35 @@ export default function AmbushRadar() {
   const [loading, setLoading] = useState(true);
   const [activeCat, setActiveCat] = useState<string | null>(null);
   const [openSignalId, setOpenSignalId] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+
+  const handleReview = async (
+    signalId: string,
+    action: "confirm" | "dismiss"
+  ) => {
+    setReviewing(true);
+    try {
+      const res = await fetch(`/api/ambush/signals/${signalId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        const newState: ReviewState =
+          action === "confirm" ? "confirmed" : "dismissed";
+        setCategories((prev) =>
+          prev.map((c) => ({
+            ...c,
+            signals: c.signals.map((s) =>
+              s.recordId === signalId ? { ...s, reviewState: newState } : s
+            ),
+          }))
+        );
+      }
+    } finally {
+      setReviewing(false);
+    }
+  };
 
   useEffect(() => {
     fetch("/api/ambush/signals")
@@ -495,7 +564,14 @@ export default function AmbushRadar() {
         </p>
       </div>
 
-      {openSignal && <SignalDrawer signal={openSignal} onClose={() => setOpenSignalId(null)} />}
+      {openSignal && (
+        <SignalDrawer
+          signal={openSignal}
+          onClose={() => setOpenSignalId(null)}
+          onReview={handleReview}
+          reviewing={reviewing}
+        />
+      )}
     </div>
   );
 }

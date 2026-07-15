@@ -8,6 +8,7 @@ export interface AmbushProvenance {
 
 export interface AmbushSignal {
   id: string;
+  recordId: string;
   ambusher: string;
   official: string;
   grade: string;
@@ -58,6 +59,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     const arr = byCat.get(s.category_id) ?? [];
     arr.push({
       id: s.slug,
+      recordId: s.id,
       ambusher: s.ambusher,
       official: s.official,
       grade: s.grade,
@@ -88,4 +90,20 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     activation: (c.activation ?? {}) as unknown,
     signals: byCat.get(c.id) ?? [],
   }));
+}
+
+export async function reviewAmbushSignal(
+  id: string,
+  action: "confirm" | "dismiss",
+  personaId: string
+): Promise<boolean> {
+  const db = getServiceClient();
+  const fn =
+    action === "confirm" ? "ambush_confirm_signal" : "ambush_dismiss_signal";
+  const { data, error } = await db.rpc(fn, {
+    p_signal_id: id,
+    p_reviewer_persona_id: personaId,
+  });
+  if (error) throw error;
+  return data === true;
 }
