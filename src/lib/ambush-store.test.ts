@@ -156,6 +156,60 @@ describe("getAmbushCategories", () => {
     await expect(getAmbushCategories()).rejects.toBe(error);
   });
 
+  it("uses the database id as the client id for a live signal without a seed slug", async () => {
+    setDatabaseResults(
+      {
+        data: [
+          {
+            id: "payments",
+            label: "PAYMENTS",
+            property: "FIFA World Cup 2026",
+            official: "Visa",
+            headline_num: "12.9%",
+            headline_text: "share of voice",
+            bars: [],
+            activation: {},
+          },
+        ],
+        error: null,
+      },
+      {
+        data: [
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            slug: null,
+            category_id: "payments",
+            ambusher: "Example Bank",
+            official: "Visa",
+            grade: "strong",
+            confidence: 0.8,
+            usage_type: "Fan promotion",
+            assets: "World Cup themed creative",
+            geography: "US",
+            platform: "Social",
+            headline: "Example Bank launches fan campaign",
+            summary: "A source-fed live signal.",
+            reasoning: "The item names the campaign.",
+            provenance: [],
+            corroboration: "Established press coverage.",
+            calibration: "",
+            review_state: "pending",
+          },
+        ],
+        error: null,
+      }
+    );
+
+    const categories = await getAmbushCategories();
+
+    expect(categories[0].signals[0]).toMatchObject({
+      id: "11111111-1111-4111-8111-111111111111",
+      recordId: "11111111-1111-4111-8111-111111111111",
+      ambusher: "Example Bank",
+      reviewState: "pending",
+    });
+  });
+
   it("throws a signal query error", async () => {
     const error = new Error("signal query failed");
     setDatabaseResults({ data: [], error: null }, { data: null, error });
