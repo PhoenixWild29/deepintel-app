@@ -14,6 +14,7 @@ type ClassifierStatus = "ok" | "timeout" | "parse_error" | "error";
 
 const ITEM_FETCH_BATCH = 50;
 const MAX_PER_RUN = 20;
+const CLASSIFIER_CONCURRENCY = 4;
 const LLM_TIMEOUT_MS = 20_000;
 const LLM_MAX_TOKENS = 800;
 const LLM_TEMPERATURE = 0;
@@ -36,6 +37,7 @@ Hard rules:
 
 const AMBUSH_TASK_SCOPING_BLOCK = `Task scoping (additive; does not override the verbatim classifier block above):
 
+- For this specialized classifier call, the exact JSON schema in the Ambush classifier block replaces any general Reasoner output schema in the cached context.
 - The next user message contains the item fields followed by TRACKED_PROPERTIES. Each tracked property has category_id, label, property, and official.
 - category_id must be one of the provided ids or an empty string.
 - Output exactly one JSON object. No code fence. No preamble. No explanation. The first character must be { and the last character must be }.`;
@@ -546,27 +548,37 @@ export async function detectAmbushSignals(
   // candidates may use only capacity left after direct property matches.
   const candidates = [...propertyCandidates, ...officialOnlyCandidates];
   const categoriesById = new Map(categories.map((category) => [category.id, category]));
-  for (const item of candidates.slice(0, MAX_PER_RUN)) {
-    stats.llm_invoked++;
-    const verdict = await callClassifier(item, categories);
-    if (verdict.status !== "ok") {
-      stats.errors++;
-      continue;
-    }
-    if (!verdict.is_ambush) {
-      stats.not_ambush++;
-      continue;
-    }
-    const category = categoriesById.get(verdict.category_id);
-    if (!category || verdict.ambusher.length === 0) {
-      stats.errors++;
-      continue;
-    }
-    if (verdict.ambusher.localeCompare(category.official, undefined, { sensitivity: "base" }) === 0) {
-      stats.not_ambush++;
-      continue;
-    }
-    await insertPendingSignal(item, category, verdict, supa, stats);
+  const selectedCandidates = candidates.slice(0, MAX_PER_RUN);
+  for (let index = 0; index < selectedCandidates.length; index += CLASSIFIER_CONCURRENCY) {
+    const batch = selectedCandidates.slice(index, index + CLASSIFIER_CONCURRENCY);
+    await Promise.all(
+      batch.map(async (item) => {
+        stats.llm_invoked++;
+        const verdict = await callClassifier(item, categories);
+        if (verdict.status !== "ok") {
+          stats.errors++;
+          return;
+        }
+        if (!verdict.is_ambush) {
+          stats.not_ambush++;
+          return;
+        }
+        const category = categoriesById.get(verdict.category_id);
+        if (!category || verdict.ambusher.length === 0) {
+          stats.errors++;
+          return;
+        }
+        if (
+          verdict.ambusher.localeCompare(category.official, undefined, {
+            sensitivity: "base",
+          }) === 0
+        ) {
+          stats.not_ambush++;
+          return;
+        }
+        await insertPendingSignal(item, category, verdict, supa, stats);
+      })
+    );
   }
 
   await writeBatchAuditLog(supa, uniqueItemIds.length, stats, Date.now() - started);

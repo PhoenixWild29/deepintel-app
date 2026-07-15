@@ -304,7 +304,12 @@ describe("detectAmbushSignals", () => {
           cache_control: { type: "ephemeral" },
         },
         { type: "text", text: AMBUSH_CLASSIFIER_VERBATIM_SYSTEM_PROMPT },
-        { type: "text" },
+        {
+          type: "text",
+          text: expect.stringContaining(
+            "replaces any general Reasoner output schema in the cached context"
+          ),
+        },
       ],
     });
   });
@@ -445,6 +450,52 @@ describe("detectAmbushSignals", () => {
       errors: 0,
     });
     expect(claudeCreateMock).toHaveBeenCalledTimes(20);
+  });
+
+  it("bounds classifier concurrency to four calls", async () => {
+    let active = 0;
+    let maxActive = 0;
+    claudeCreateMock.mockImplementation(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await Promise.resolve();
+      active--;
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              verdict({
+                is_ambush: false,
+                category_id: "",
+                ambusher: "",
+                grade: "weak",
+                confidence: 0,
+                usage_type: "",
+                assets: "",
+                geography: "",
+                platform: "",
+                reasoning: "",
+                provenance: [],
+                corroboration: "",
+              })
+            ),
+          },
+        ],
+      };
+    });
+    const items = Array.from({ length: 20 }, (_, index) =>
+      item({ id: `item-${index + 1}` })
+    );
+    const supa = fixture({ items });
+
+    const stats = await detectAmbushSignals(
+      items.map((row) => String(row.id)),
+      supa.client as never
+    );
+
+    expect(stats.llm_invoked).toBe(20);
+    expect(maxActive).toBe(4);
   });
 
   it("prioritizes property matches over official-name-only candidates", async () => {
