@@ -8,7 +8,9 @@ vi.mock("@/lib/supabase", () => ({
   getServiceClient: getServiceClientMock,
 }));
 
-const { getAmbushCategories } = await import("./ambush-store");
+const { getAmbushCategories, reviewAmbushSignal } = await import(
+  "./ambush-store"
+);
 
 function setDatabaseResults(
   categoriesResult: { data: unknown[] | null; error: unknown },
@@ -101,6 +103,7 @@ describe("getAmbushCategories", () => {
         signals: [
           {
             id: "pay-mc",
+            recordId: "signal-uuid",
             ambusher: "Mastercard",
             official: "Visa",
             grade: "strongest",
@@ -158,5 +161,60 @@ describe("getAmbushCategories", () => {
     setDatabaseResults({ data: [], error: null }, { data: null, error });
 
     await expect(getAmbushCategories()).rejects.toBe(error);
+  });
+});
+
+describe("reviewAmbushSignal", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["confirm", "ambush_confirm_signal"],
+    ["dismiss", "ambush_dismiss_signal"],
+  ] as const)(
+    "calls the %s RPC and returns true for a pending signal",
+    async (action, fn) => {
+      const rpc = vi.fn().mockResolvedValue({ data: true, error: null });
+      getServiceClientMock.mockReturnValue({ rpc });
+
+      await expect(
+        reviewAmbushSignal(
+          "11111111-1111-4111-8111-111111111111",
+          action,
+          "steve"
+        )
+      ).resolves.toBe(true);
+
+      expect(rpc).toHaveBeenCalledWith(fn, {
+        p_signal_id: "11111111-1111-4111-8111-111111111111",
+        p_reviewer_persona_id: "steve",
+      });
+    }
+  );
+
+  it("returns false when the RPC reports an already-resolved signal", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: false, error: null });
+    getServiceClientMock.mockReturnValue({ rpc });
+
+    await expect(
+      reviewAmbushSignal(
+        "11111111-1111-4111-8111-111111111111",
+        "confirm",
+        "steve"
+      )
+    ).resolves.toBe(false);
+  });
+
+  it("throws RPC errors", async () => {
+    const error = new Error("review RPC failed");
+    const rpc = vi.fn().mockResolvedValue({ data: null, error });
+    getServiceClientMock.mockReturnValue({ rpc });
+
+    await expect(
+      reviewAmbushSignal(
+        "11111111-1111-4111-8111-111111111111",
+        "dismiss",
+        "steve"
+      )
+    ).rejects.toBe(error);
   });
 });

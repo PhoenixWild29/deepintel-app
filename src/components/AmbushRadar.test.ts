@@ -6,6 +6,7 @@ import {
   cleanup,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -32,7 +33,8 @@ const API_CATEGORIES = [
     ],
     signals: [
       {
-        id: "signal-uuid",
+        id: "pay-mc",
+        recordId: "11111111-1111-4111-8111-111111111111",
         ambusher: "Mastercard",
         official: "Visa",
         grade: "strongest",
@@ -55,6 +57,31 @@ const API_CATEGORIES = [
         corroboration: "Multiple partner banks.",
         calibration: "Strongest-grade exemplar.",
         reviewState: "confirmed",
+      },
+      {
+        id: "pay-paypal",
+        recordId: "22222222-2222-4222-8222-222222222222",
+        ambusher: "PayPal",
+        official: "Visa",
+        grade: "strong",
+        confidence: 0.72,
+        usageType: "Platform-led social presence",
+        assets: "Creator activity",
+        geography: "US",
+        platform: "Social",
+        headline: "PayPal leads payment-brand engagement",
+        summary: "A pending engagement signal.",
+        reasoning: "Meaningful mindshare pressure.",
+        provenance: [
+          {
+            channel: "PayPal verified social",
+            verified: true,
+            note: "Brand-owned posts",
+          },
+        ],
+        corroboration: "Sustained engagement.",
+        calibration: "Pending reviewer calibration.",
+        reviewState: "pending",
       },
     ],
     activation: {
@@ -85,9 +112,16 @@ const API_CATEGORIES = [
 function mockApiResponse() {
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockResolvedValue({
-      json: async () => ({ categories: API_CATEGORIES }),
-    })
+    vi.fn().mockImplementation((_input: string, init?: RequestInit) =>
+      Promise.resolve(
+        init?.method === "POST"
+          ? { ok: true, json: async () => ({ ok: true }) }
+          : {
+              ok: true,
+              json: async () => ({ categories: API_CATEGORIES }),
+            }
+      )
+    )
   );
 }
 
@@ -152,6 +186,12 @@ describe("AmbushRadar API-backed surface", () => {
     const closeButton = within(dialog).getByRole("button", { name: "Close" });
 
     expect(document.activeElement).toBe(closeButton);
+    expect(
+      within(dialog).queryByRole("button", { name: "Confirm ambush" })
+    ).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: "Dismiss" })
+    ).toBeNull();
 
     await user.tab();
     expect(document.activeElement).toBe(closeButton);
@@ -163,6 +203,72 @@ describe("AmbushRadar API-backed surface", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("reviews a pending signal and replaces the actions with its resolved badge", async () => {
+    let resolveReview!: (value: {
+      ok: boolean;
+      json: () => Promise<{ ok: boolean }>;
+    }) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((_input: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          return new Promise((resolve) => {
+            resolveReview = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ categories: API_CATEGORIES }),
+        });
+      })
+    );
+    const user = userEvent.setup();
+    render(React.createElement(AmbushRadar));
+
+    const trigger = await screen.findByRole("button", {
+      name: /PayPal leads payment-brand engagement/i,
+    });
+    await user.click(trigger);
+
+    const dialog = screen.getByRole("dialog", {
+      name: /PayPal leads payment-brand engagement/i,
+    });
+    const confirm = within(dialog).getByRole("button", {
+      name: "Confirm ambush",
+    });
+    const dismiss = within(dialog).getByRole("button", { name: "Dismiss" });
+
+    await user.click(confirm);
+
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    expect((dismiss as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      resolveReview({ ok: true, json: async () => ({ ok: true }) });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByRole("button", { name: "Confirm ambush" })
+      ).toBeNull();
+    });
+    expect(
+      within(dialog).queryByRole("button", { name: "Dismiss" })
+    ).toBeNull();
+    expect(within(dialog).getAllByText("HUMAN-CONFIRMED")).toHaveLength(2);
+    expect(within(dialog).getByText("Review recorded.")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Close" })
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/ambush/signals/22222222-2222-4222-8222-222222222222",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "confirm" }),
+      }
+    );
   });
 
   it("exposes clean category names and pressed state", async () => {
