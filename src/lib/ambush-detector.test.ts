@@ -215,6 +215,15 @@ describe("ambushDetectorTestHooks", () => {
     expect(
       ambushDetectorTestHooks.hasTrackedProperty(
         item({
+          headline: "Visa announces quarterly business results",
+          ai_summary: "The company discussed its payments strategy.",
+        }) as never,
+        categories as never
+      )
+    ).toBe(true);
+    expect(
+      ambushDetectorTestHooks.hasTrackedProperty(
+        item({
           headline: "Technology company announces earnings",
           ai_summary: "Quarterly results exceeded expectations.",
         }) as never,
@@ -436,5 +445,56 @@ describe("detectAmbushSignals", () => {
       errors: 0,
     });
     expect(claudeCreateMock).toHaveBeenCalledTimes(20);
+  });
+
+  it("prioritizes property matches over official-name-only candidates", async () => {
+    claudeCreateMock.mockResolvedValue({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify(
+            verdict({
+              is_ambush: false,
+              category_id: "",
+              ambusher: "",
+              grade: "weak",
+              confidence: 0,
+              usage_type: "",
+              assets: "",
+              geography: "",
+              platform: "",
+              reasoning: "",
+              provenance: [],
+              corroboration: "",
+            })
+          ),
+        },
+      ],
+    });
+    const officialOnly = Array.from({ length: 20 }, (_, index) =>
+      item({
+        id: `official-${index + 1}`,
+        headline: `Visa business update ${index + 1}`,
+        ai_summary: "The company discussed its payments strategy.",
+      })
+    );
+    const propertyMatch = item({
+      id: "property-last",
+      headline: "Example Bank launches FIFA World Cup fan campaign",
+    });
+    const items = [...officialOnly, propertyMatch];
+    const supa = fixture({ items });
+
+    const stats = await detectAmbushSignals(
+      items.map((row) => String(row.id)),
+      supa.client as never
+    );
+
+    expect(stats).toMatchObject({ candidates: 21, llm_invoked: 20 });
+    const prompts = claudeCreateMock.mock.calls.map(
+      ([request]) => request.messages[0].content as string
+    );
+    expect(prompts[0]).toContain("Example Bank launches FIFA World Cup fan campaign");
+    expect(prompts.some((prompt) => prompt.includes("Visa business update 20"))).toBe(false);
   });
 });

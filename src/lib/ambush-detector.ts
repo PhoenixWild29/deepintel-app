@@ -268,8 +268,8 @@ function buildMatcher(term: string): RegExp {
   return new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i");
 }
 
-function trackedTerms(category: TrackedCategory): string[] {
-  const terms = new Set<string>([category.property, category.official]);
+function trackedPropertyTerms(category: TrackedCategory): string[] {
+  const terms = new Set<string>([category.property]);
   const withoutYear = category.property.replace(/\b(?:19|20)\d{2}\b/g, "").trim();
   if (withoutYear) terms.add(withoutYear);
   if (/\bfifa\b/i.test(category.property)) terms.add("FIFA");
@@ -277,11 +277,26 @@ function trackedTerms(category: TrackedCategory): string[] {
   return [...terms].filter(Boolean);
 }
 
-function hasTrackedProperty(item: ItemRow, categories: TrackedCategory[]): boolean {
+function trackedMatchKind(
+  item: ItemRow,
+  categories: TrackedCategory[]
+): "property" | "official" | null {
   const haystack = `${item.headline}\n${item.ai_summary ?? ""}`;
-  return categories.some((category) =>
-    trackedTerms(category).some((term) => buildMatcher(term).test(haystack))
-  );
+  if (
+    categories.some((category) =>
+      trackedPropertyTerms(category).some((term) => buildMatcher(term).test(haystack))
+    )
+  ) {
+    return "property";
+  }
+  if (categories.some((category) => buildMatcher(category.official).test(haystack))) {
+    return "official";
+  }
+  return null;
+}
+
+function hasTrackedProperty(item: ItemRow, categories: TrackedCategory[]): boolean {
+  return trackedMatchKind(item, categories) !== null;
 }
 
 async function callClassifier(
@@ -502,7 +517,8 @@ export async function detectAmbushSignals(
     fetchItems(uniqueItemIds, supa, stats),
   ]);
 
-  const candidates: ItemRow[] = [];
+  const propertyCandidates: ItemRow[] = [];
+  const officialOnlyCandidates: ItemRow[] = [];
   for (const item of items) {
     stats.scanned++;
     if (unavailable.has(item.id)) {
@@ -512,14 +528,23 @@ export async function detectAmbushSignals(
       stats.skipped_existing++;
       continue;
     }
-    if (!hasTrackedProperty(item, categories)) {
+    const matchKind = trackedMatchKind(item, categories);
+    if (matchKind === null) {
       stats.skipped_no_property++;
       continue;
     }
     stats.candidates++;
-    candidates.push(item);
+    if (matchKind === "property") {
+      propertyCandidates.push(item);
+    } else {
+      officialOnlyCandidates.push(item);
+    }
   }
 
+  // Property-derived matches get the bounded classifier budget first. The
+  // AR-3 contract also admits official-name matches, but those lower-signal
+  // candidates may use only capacity left after direct property matches.
+  const candidates = [...propertyCandidates, ...officialOnlyCandidates];
   const categoriesById = new Map(categories.map((category) => [category.id, category]));
   for (const item of candidates.slice(0, MAX_PER_RUN)) {
     stats.llm_invoked++;
