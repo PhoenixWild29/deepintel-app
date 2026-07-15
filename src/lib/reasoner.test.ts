@@ -3,10 +3,11 @@ import type { RawItem } from "@/types";
 
 // Hoisted mock fns so the (hoisted) vi.mock factories below can reference
 // them without hitting the temporal-dead-zone footgun.
-const { scoreItemMock, embedManyMock, fromMock } = vi.hoisted(() => ({
+const { scoreItemMock, embedManyMock, fromMock, detectAmbushSignalsMock } = vi.hoisted(() => ({
   scoreItemMock: vi.fn(),
   embedManyMock: vi.fn(),
   fromMock: vi.fn(),
+  detectAmbushSignalsMock: vi.fn(),
 }));
 
 // The three load-bearing seams.
@@ -32,6 +33,9 @@ vi.mock("@/lib/knowledge-pr-newswire-mirror", () => ({
 }));
 vi.mock("@/lib/sponsorship-resolver", () => ({
   resolveSponsorshipEntities: vi.fn(async () => ({ scanned: 0 })),
+}));
+vi.mock("@/lib/ambush-detector", () => ({
+  detectAmbushSignals: detectAmbushSignalsMock,
 }));
 vi.mock("@/lib/activation-classifier", () => ({
   classifyActivationSignals: vi.fn(async () => ({ scanned: 0 })),
@@ -112,6 +116,7 @@ function okScore() {
 beforeEach(() => {
   vi.clearAllMocks();
   scoreItemMock.mockResolvedValue(okScore());
+  detectAmbushSignalsMock.mockResolvedValue({ scanned: 0 });
   embedManyMock.mockImplementation(async (xs: string[]) => xs.map(() => [0.1, 0.2, 0.3]));
   // Default: dedup finds nothing existing; upsert succeeds; refetch echoes ids.
   makeSupaStub({
@@ -134,6 +139,7 @@ describe("reasonAndStore", () => {
     expect(res.skipped_existing).toBe(2);
     expect(scoreItemMock).toHaveBeenCalledTimes(1); // only "c" is new
     expect(res.inserted).toBe(1);
+    expect(detectAmbushSignalsMock).toHaveBeenCalledWith(["id-c"], expect.anything());
   });
 
   it("(b) all-items-fail: errors === N, sample_error set, inserted === 0", async () => {

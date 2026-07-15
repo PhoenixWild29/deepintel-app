@@ -10,6 +10,7 @@ import { resolveAccountsForItems } from "./account-resolver";
 import { recommendOwnersForItems } from "./owner-recommender";
 import { mirrorPrNewswireToCorpus } from "./knowledge-pr-newswire-mirror";
 import { resolveSponsorshipEntities } from "./sponsorship-resolver";
+import { detectAmbushSignals } from "./ambush-detector";
 import { classifyActivationSignals } from "./activation-classifier";
 import { resolveRelationshipCandidates } from "./relationship-resolver";
 import type { RawItem, PersonaId } from "@/types";
@@ -235,6 +236,28 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e);
           console.warn(`[sponsorship_resolver] threw:`, msg);
+        }
+
+        // Live Ambush Radar detection is best-effort. A classifier, database,
+        // or audit failure must never turn a successful source refresh into a
+        // failed cron run.
+        try {
+          const detected = await detectAmbushSignals(newIds, supa);
+          if (detected.scanned > 0) {
+            console.log(
+              `[ambush_detector] scanned=${detected.scanned} ` +
+                `skipped_no_property=${detected.skipped_no_property} ` +
+                `candidates=${detected.candidates} ` +
+                `llm_invoked=${detected.llm_invoked} ` +
+                `inserted=${detected.inserted} ` +
+                `not_ambush=${detected.not_ambush} ` +
+                `skipped_existing=${detected.skipped_existing} ` +
+                `errors=${detected.errors}`
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[ambush_detector] threw:`, msg);
         }
 
         // Run F: classify activation / ambush signals into review_pending
