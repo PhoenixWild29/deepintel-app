@@ -73,219 +73,6 @@ interface Category {
   activation: Activation;
 }
 
-const CATEGORIES: Category[] = [
-  {
-    id: "payments",
-    label: "PAYMENTS",
-    property: "FIFA World Cup 2026",
-    official: "Visa",
-    headlineNum: "12.9%",
-    headlineText:
-      "share of voice captured by a single non-sponsor (SoFi), more than many actual sponsors",
-    bars: [
-      { label: "Visa, official, global exclusive rights", value: "Rights held", widthPct: 23, side: "official" },
-      { label: "SoFi, non-sponsor", value: "12.9% share of voice", widthPct: 100, side: "ambusher" },
-      { label: "PayPal, non-sponsor", value: "#1 engagement of all payment brands", widthPct: 84, side: "ambusher" },
-    ],
-    signals: [
-      {
-        id: "pay-mc",
-        ambusher: "Mastercard",
-        official: "Visa",
-        grade: "strongest",
-        confidence: 0.91,
-        usageType: "Decentralized, country-by-country bank spend-race",
-        assets: "Ultra-luxury 'attend the World Cup' travel packages, trophy imagery on partner-bank sites",
-        geography: "MENA, LatAm, Saudi Arabia, deliberately not the US",
-        platform: "Retail-bank co-marketing, digital, email",
-        headline: "Mastercard drives World Cup spend-races through local banks without ever printing 'FIFA'",
-        summary:
-          "Acting as silent infrastructure and luxury-travel supplier behind local banks (Riad Bank in Saudi Arabia, and MENA / LatAm partners), Mastercard runs high-velocity spend-to-win campaigns tied to the World Cup while keeping its own materials IP-free.",
-        reasoning:
-          "This is the strongest ambush pattern: sustained, coordinated, and legally shielded. The same spend-to-win creative appears across multiple partner banks in multiple markets, all connecting Mastercard to the World Cup in fans' minds, while Mastercard's own materials never use a FIFA mark. The 'Priceless Surprises' fine print even excludes Bank of America Mastercard transactions to avoid conflict with Visa's official partner. Confusion about official-partner status is the intent, and it is achieved without IP infringement.",
-        provenance: [
-          { channel: "Riad Bank campaign site (Saudi Arabia)", verified: true, note: "Partner-bank owned page; spend-to-win race, trophy image shown" },
-          { channel: "Mastercard 'Priceless Surprises' terms", verified: true, note: "Fine print excludes BofA-Mastercard transactions" },
-          { channel: "Cross-market partner-bank pages (MENA / LatAm)", verified: true, note: "Same creative pattern, multiple banks" },
-        ],
-        corroboration: "Same creative across 4+ partner banks in 3+ markets, sustained over the campaign window. Not a single post.",
-        calibration: "Confirmed pattern reinforces the 'decentralized bank spend-race' classifier for future payment-category monitoring.",
-        reviewState: "confirmed",
-      },
-      {
-        id: "pay-sofi",
-        ambusher: "SoFi",
-        official: "Visa",
-        grade: "strong",
-        confidence: 0.78,
-        usageType: "Controversy plus influencer amplification",
-        assets: "Stadium-debranding story, influencer coverage",
-        geography: "US (Los Angeles)",
-        platform: "News, social",
-        headline: "SoFi captures 12.9% share of voice off a stadium-debranding controversy",
-        summary:
-          "A non-sponsor, SoFi captured 12.9% share of voice among non-official brands during the tournament window, off the controversy of its stadium being debranded for the event.",
-        reasoning:
-          "Graded strong, not strongest: the share-of-voice capture is real and corroborated across news and social, but it is event-driven (a single controversy) rather than a sustained, brand-orchestrated multi-market campaign. The signal is clearly brand-associated and newsworthy, so confidence is high, but the pattern is narrower than Mastercard's.",
-        provenance: [
-          { channel: "CARMA share-of-voice report", verified: true, note: "12.9% SoV among non-official brands" },
-          { channel: "National sports-business press", verified: true, note: "Debranding widely covered" },
-        ],
-        corroboration: "Multiple independent outlets plus measured SoV. Corroborated, but single-event in origin.",
-        calibration: "Tuned the classifier to weight measured SoV alongside campaign breadth, so event-driven spikes grade strong not strongest.",
-        reviewState: "confirmed",
-      },
-      {
-        id: "pay-paypal",
-        ambusher: "PayPal",
-        official: "Visa",
-        grade: "strong",
-        confidence: 0.72,
-        usageType: "Platform-led and monetization-led social presence",
-        assets: "Creator donations, payment options, ticket-price chatter",
-        geography: "US-centric social",
-        platform: "Social and influencer",
-        headline: "PayPal posts the highest World Cup 2026 engagement of any payment brand, as a non-sponsor",
-        summary:
-          "PayPal led all payment brands in World Cup 2026 engagement without holding any official rights, through platform-native social presence and creator activity.",
-        reasoning:
-          "Graded strong: engagement leadership among payment brands is a meaningful mindshare signal, but the activity is organic and platform-native rather than a deceptive claim of official status. It belongs on the landscape as competitive pressure; it is not an accusation of infringement.",
-        provenance: [
-          { channel: "Engagement analytics (payment-brand set)", verified: true, note: "Highest engagement of category" },
-          { channel: "PayPal verified social handles", verified: true, note: "Brand-owned posts" },
-        ],
-        corroboration: "Sustained engagement lead over the window across brand-owned channels.",
-        calibration: "Flags the distinction between organic engagement pressure and status-confusion ambush for reviewer tuning.",
-        reviewState: "pending",
-      },
-    ],
-    activation: {
-      headline: "Visa, Bank of America World Cup sweepstakes + cashless stadiums",
-      assets:
-        "Auto-entry on every qualifying BofA Visa purchase (Mar 20–Apr 20, 2026, no minimum, no registration), mail-in path; hospitality-package prizes. Visa-only acceptance in stadiums and fan zones.",
-      landing:
-        "Strong distribution and clean rights, but out-shouted: a non-sponsor took 12.9% of the conversation. Distribution is winning; share of voice is not.",
-      quality: "diluted",
-    },
-  },
-  {
-    id: "apparel",
-    label: "APPAREL",
-    property: "FIFA World Cup",
-    official: "Adidas",
-    headlineNum: "30% vs 14%",
-    headlineText:
-      "Nike, a non-sponsor, took 30.2% of online buzz vs Adidas's 14.4% (Nielsen, 2010)",
-    bars: [
-      { label: "Adidas, official partner since 1970", value: "14.4% online buzz", widthPct: 48, side: "official" },
-      { label: "Nike, non-sponsor", value: "30.2% online buzz", widthPct: 100, side: "ambusher" },
-    ],
-    signals: [
-      {
-        id: "app-nike",
-        ambusher: "Nike",
-        official: "Adidas",
-        grade: "strongest",
-        confidence: 0.88,
-        usageType: "Athlete-led and culture-led creative, never touching FIFA or World Cup marks",
-        assets: "Blockbuster films and star campaigns ('Write the Future' in 2010; a 2026 celebrity-and-stars ad)",
-        geography: "Global, digital-first",
-        platform: "YouTube, social, broadcast film, athlete channels",
-        headline: "Nike out-buzzes official partner Adidas 2-to-1 with athlete films and no FIFA rights",
-        summary:
-          "Nike holds no World Cup rights and puts its logo nowhere near the pitch, yet wins the conversation: 30.2% vs 14.4% online buzz in 2010, and 70M+ vs ~7M ad views for 2026.",
-        reasoning:
-          "The archetypal strongest ambush. Nike never uses a FIFA or World Cup mark, so there is zero IP infringement, yet its timing, athlete roster, and cultural creative capture more World Cup mindshare than the brand that paid for official rights. This is the pure form of the pattern Steve wants measured: exclusivity bought, mindshare lost.",
-        provenance: [
-          { channel: "Nike verified YouTube / brand channels", verified: true, note: "'Write the Future', 2026 ad, brand-owned uploads" },
-          { channel: "Nielsen online-buzz study (2010)", verified: true, note: "30.2% vs 14.4%" },
-          { channel: "2026 ad view counts", verified: true, note: "70M+ vs ~7M" },
-        ],
-        corroboration: "Two independent tournaments, measured by third parties, same directional result. Highly corroborated.",
-        calibration: "Anchors the 'athlete/culture creative, no marks' template as the strongest-grade exemplar for apparel.",
-        reviewState: "confirmed",
-      },
-      {
-        id: "app-puma",
-        ambusher: "Puma",
-        official: "Adidas",
-        grade: "weak",
-        confidence: 0.54,
-        usageType: "National-team and athlete deals",
-        assets: "Kit and boot sponsorships, player-level visibility",
-        geography: "Global, team-dependent",
-        platform: "On-pitch via team deals, athlete social",
-        headline: "Puma rides national-team and athlete deals into World Cup visibility",
-        summary:
-          "A secondary apparel ambusher, Puma gains World Cup-adjacent visibility through national-team outfitting and athlete deals rather than any FIFA relationship.",
-        reasoning:
-          "Graded weak: the visibility is real but diffuse and largely legitimate (team-level sponsorships teams are free to sign). It belongs on the landscape for completeness and trend-watching, but it is not a status-confusion play and would not warrant a named-ambush flag on its own.",
-        provenance: [
-          { channel: "National-team kit deals (public)", verified: true, note: "Legitimate team sponsorships" },
-          { channel: "Athlete social channels", verified: false, note: "Player-driven, not brand-orchestrated" },
-        ],
-        corroboration: "Diffuse; no single coordinated campaign. Logged as trend, not accusation.",
-        calibration: "Keeps a low-grade floor so legitimate team deals are not over-flagged as ambush.",
-        reviewState: "pending",
-      },
-    ],
-    activation: {
-      headline: "Adidas, match ball, referee kits, national-team outfitting",
-      assets:
-        "Category-exclusive apparel and match-ball rights; roughly $351M for the 2010 and 2014 tournaments.",
-      landing:
-        "Owns the pitch but not the feed. Adidas's assets are on every field, yet a non-sponsor takes double the online buzz. The gap is creative and cultural, not rights.",
-      quality: "at_risk",
-    },
-  },
-  {
-    id: "beer",
-    label: "BEER",
-    property: "FIFA World Cup",
-    official: "Budweiser",
-    headlineNum: "+558%",
-    headlineText:
-      "Bavaria, a non-sponsor, beat official sponsor Budweiser in peak buzz by 558% off one stadium stunt",
-    bars: [
-      { label: "Budweiser, official beer since 1986", value: "Official rights held", widthPct: 16, side: "official" },
-      { label: "Bavaria, non-sponsor", value: "+558% peak buzz · +371% across tournament", widthPct: 97, side: "ambusher" },
-    ],
-    signals: [
-      {
-        id: "beer-bavaria",
-        ambusher: "Bavaria",
-        official: "Budweiser",
-        grade: "strongest",
-        confidence: 0.85,
-        usageType: "Guerrilla, experiential stadium stunts",
-        assets: "The orange 'Dutch Dress' worn by 36 women at the 2010 Holland match; orange lederhosen at 2006",
-        geography: "In-stadium at Netherlands matches, amplified globally online",
-        platform: "Live-event guerrilla plus PR and the blogosphere",
-        headline: "Bavaria's orange-dress stunt beats official sponsor Budweiser by 558% in peak buzz",
-        summary:
-          "Dutch brewery Bavaria, a non-sponsor, out-buzzed official beer sponsor Budweiser by 558% at peak (371% across the tournament) off a single in-stadium stunt, and FIFA filed a civil case in response.",
-        reasoning:
-          "Strongest-grade, and a useful edge case: the buzz advantage is enormous and clearly brand-orchestrated (the dress ships free with Bavaria packs in Holland), so it is a textbook ambush. It also shows the enforcement dimension the product serves, FIFA's civil case is the downstream action a property takes once the signal is confirmed.",
-        provenance: [
-          { channel: "In-stadium event footage (2010 NL match)", verified: true, note: "36 women in branded orange dresses" },
-          { channel: "Bavaria retail packs (Holland)", verified: true, note: "Dress ships free with packs, brand-orchestrated" },
-          { channel: "FIFA civil filing", verified: true, note: "Enforcement response on record" },
-        ],
-        corroboration: "Physical stunt + retail tie-in + legal record + global press. Very strongly corroborated.",
-        calibration: "Confirms guerrilla-stunt template and links confirmed ambush to a property enforcement action.",
-        reviewState: "confirmed",
-      },
-    ],
-    activation: {
-      headline: "Budweiser, official beer category of the men's World Cup",
-      assets: "Category exclusivity held continuously since 1986.",
-      landing:
-        "Longest-held rights in the set, yet the most lopsided loss of voice. A single guerrilla stunt erased decades of category ownership in the conversation. The strongest case for real-time monitoring.",
-      quality: "at_risk",
-    },
-  },
-];
-
 const GRADE: Record<Grade, { label: string; chip: string; dot: string }> = {
   weak: {
     label: "WEAK SIGNAL",
@@ -589,15 +376,51 @@ function ActivationPanel({ activation }: { activation: Activation }) {
 }
 
 export default function AmbushRadar() {
-  const [activeCat, setActiveCat] = useState(CATEGORIES[0].id);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeCat, setActiveCat] = useState<string | null>(null);
   const [openSignalId, setOpenSignalId] = useState<string | null>(null);
 
-  const category = CATEGORIES.find((c) => c.id === activeCat) || CATEGORIES[0];
+  useEffect(() => {
+    fetch("/api/ambush/signals")
+      .then((r) => r.json())
+      .then((j) => {
+        const cats: Category[] = Array.isArray(j.categories)
+          ? j.categories
+          : [];
+        setCategories(cats);
+        setActiveCat(cats[0]?.id ?? null);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, []);
+
+  const category =
+    categories.find((c) => c.id === activeCat) || categories[0] || null;
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[320px] items-center justify-center text-sm text-stadium-muted">
+        Loading ambush radar…
+      </div>
+    );
+  }
+
+  if (!category) {
+    return (
+      <div className="flex min-h-[320px] items-center justify-center text-sm text-stadium-muted">
+        No ambush signals yet.
+      </div>
+    );
+  }
+
   const openSignal = openSignalId
     ? category.signals.find((s) => s.id === openSignalId) || null
     : null;
 
-  const pendingCount = category.signals.filter((s) => s.reviewState === "pending").length;
+  const pendingCount = category.signals.filter(
+    (s) => s.reviewState === "pending"
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -616,7 +439,7 @@ export default function AmbushRadar() {
 
       {/* Category selector */}
       <div className="flex items-center gap-2 flex-wrap">
-        {CATEGORIES.map((c) => (
+        {categories.map((c) => (
           <button
             key={c.id}
             aria-label={`${c.label}: ${c.official} versus the field`}
