@@ -1,4 +1,4 @@
--- 0024_ambush_signals.sql
+-- 0032_ambush_signals.sql
 -- Ambush Radar AR-1: persist the competitor/ambush surface.
 -- Two tables, RLS service-role-only, seeded from the CATEGORIES const in
 -- src/components/AmbushRadar.tsx so the surface is populated on first load.

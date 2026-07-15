@@ -57,7 +57,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
   for (const s of sigs ?? []) {
     const arr = byCat.get(s.category_id) ?? [];
     arr.push({
-      id: s.id,
+      id: s.slug,
       ambusher: s.ambusher,
       official: s.official,
       grade: s.grade,

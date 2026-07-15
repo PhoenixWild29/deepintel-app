@@ -19,7 +19,7 @@ describe("GET /api/ambush/signals", () => {
     vi.clearAllMocks();
     getSessionPersonaMock.mockResolvedValue("steve");
     getAmbushCategoriesMock.mockResolvedValue([
-      { id: "payments", signals: [{ id: "signal-uuid" }] },
+      { id: "payments", signals: [{ id: "pay-mc" }] },
     ]);
   });
 
@@ -40,7 +40,7 @@ describe("GET /api/ambush/signals", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
-      categories: [{ id: "payments", signals: [{ id: "signal-uuid" }] }],
+      categories: [{ id: "payments", signals: [{ id: "pay-mc" }] }],
     });
     expect(getAmbushCategoriesMock).toHaveBeenCalledOnce();
   });

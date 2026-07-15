@@ -63,6 +63,7 @@ describe("getAmbushCategories", () => {
         data: [
           {
             id: "signal-uuid",
+            slug: "pay-mc",
             category_id: "payments",
             ambusher: "Mastercard",
             official: "Visa",
@@ -99,7 +100,7 @@ describe("getAmbushCategories", () => {
         activation: { quality: "diluted" },
         signals: [
           {
-            id: "signal-uuid",
+            id: "pay-mc",
             ambusher: "Mastercard",
             official: "Visa",
             grade: "strongest",
