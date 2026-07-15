@@ -29,6 +29,7 @@ interface FixtureData {
   ambush_categories?: FixtureRow[];
   ambush_signals?: FixtureRow[];
   items?: FixtureRow[];
+  readErrors?: Record<string, { message: string; code?: string }>;
 }
 
 function makeSupaFixture(data: FixtureData) {
@@ -39,6 +40,7 @@ function makeSupaFixture(data: FixtureData) {
     items: data.items ?? [],
     audit_log: [],
   };
+  const readErrors = data.readErrors ?? {};
 
   function rowsFor(
     table: string,
@@ -70,7 +72,10 @@ function makeSupaFixture(data: FixtureData) {
           },
           then<TResult1 = unknown, TResult2 = never>(
             onfulfilled?:
-              | ((value: { data: FixtureRow[]; error: null }) =>
+              | ((value: {
+                  data: FixtureRow[] | null;
+                  error: { message: string; code?: string } | null;
+                }) =>
                   | TResult1
                   | PromiseLike<TResult1>)
               | null,
@@ -78,9 +83,10 @@ function makeSupaFixture(data: FixtureData) {
               | ((reason: unknown) => TResult2 | PromiseLike<TResult2>)
               | null
           ) {
+            const error = readErrors[table] ?? null;
             return Promise.resolve({
-              data: rowsFor(table, filters),
-              error: null,
+              data: error ? null : rowsFor(table, filters),
+              error,
             }).then(onfulfilled, onrejected);
           },
         };
@@ -339,6 +345,29 @@ describe("detectAmbushSignals", () => {
     expect(claudeCreateMock).toHaveBeenCalledTimes(1);
     expect(supa.inserts.ambush_signals).toHaveLength(1);
     expect(supa.inserts.audit_log).toHaveLength(2);
+  });
+
+  it("skips classifier calls when the dedup read is unavailable", async () => {
+    const supa = fixture({
+      readErrors: {
+        ambush_signals: { message: "dedup unavailable", code: "PGRST001" },
+      },
+    });
+
+    const stats = await detectAmbushSignals(["item-1"], supa.client as never);
+
+    expect(stats).toMatchObject({
+      scanned: 1,
+      candidates: 0,
+      llm_invoked: 0,
+      inserted: 0,
+      errors: 1,
+    });
+    expect(claudeCreateMock).not.toHaveBeenCalled();
+    expect(supa.inserts.ambush_signals).toBeUndefined();
+    expect(supa.inserts.audit_log?.[0]).toMatchObject({
+      args: expect.objectContaining({ errors: 1, llm_invoked: 0 }),
+    });
   });
 
   it("skips items with no tracked property before invoking the classifier", async () => {

@@ -350,8 +350,9 @@ async function fetchExistingItemIds(
   itemIds: string[],
   supa: ServiceClient,
   stats: AmbushDetectStats
-): Promise<Set<string>> {
+): Promise<{ existing: Set<string>; unavailable: Set<string> }> {
   const existing = new Set<string>();
+  const unavailable = new Set<string>();
   for (let index = 0; index < itemIds.length; index += ITEM_FETCH_BATCH) {
     const chunk = itemIds.slice(index, index + ITEM_FETCH_BATCH);
     try {
@@ -361,6 +362,7 @@ async function fetchExistingItemIds(
         .in("source_item_id", chunk);
       if (error) {
         stats.errors++;
+        for (const itemId of chunk) unavailable.add(itemId);
         console.warn(`[ambush_detector] dedup chunk ${index}: ${error.message}`);
         continue;
       }
@@ -369,11 +371,12 @@ async function fetchExistingItemIds(
       }
     } catch (error: unknown) {
       stats.errors++;
+      for (const itemId of chunk) unavailable.add(itemId);
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`[ambush_detector] dedup chunk ${index} threw:`, message);
     }
   }
-  return existing;
+  return { existing, unavailable };
 }
 
 async function fetchItems(
@@ -494,7 +497,7 @@ export async function detectAmbushSignals(
     return stats;
   }
 
-  const [existing, items] = await Promise.all([
+  const [{ existing, unavailable }, items] = await Promise.all([
     fetchExistingItemIds(uniqueItemIds, supa, stats),
     fetchItems(uniqueItemIds, supa, stats),
   ]);
@@ -502,6 +505,9 @@ export async function detectAmbushSignals(
   const candidates: ItemRow[] = [];
   for (const item of items) {
     stats.scanned++;
+    if (unavailable.has(item.id)) {
+      continue;
+    }
     if (existing.has(item.id)) {
       stats.skipped_existing++;
       continue;
