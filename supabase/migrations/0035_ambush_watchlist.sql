@@ -43,7 +43,7 @@ create policy ambush_watchlist_authenticated_read
   using (true);
 
 -- The U.S.-market competitive field approved for the beer category. Stella
--- Artois is intentionally excluded because it is an AB InBev brand.
+-- Artois, Rolling Rock, and Landshark are excluded because they are AB InBev brands.
 insert into ambush_watchlist (
   category_id, brand, stratum, weight, aliases, notes
 )
@@ -70,8 +70,8 @@ values
   ('beer', 'Shiner', 'mid', 2, '{}'::text[], ''),
   ('beer', 'Narragansett', 'mid', 2, '{}'::text[], ''),
   ('beer', 'Genesee', 'mid', 2, '{}'::text[], ''),
-  ('beer', 'Rolling Rock', 'mid', 2, '{}'::text[], ''),
-  ('beer', 'Landshark', 'mid', 2, '{}'::text[], ''),
+  ('beer', 'Athletic Brewing', 'mid', 2, '{}'::text[], ''),
+  ('beer', 'Bell''s', 'mid', 2, '{}'::text[], ''),
   ('beer', 'Los Angeles Ale Works', 'small', 1, '{}'::text[], 'seed, unverified'),
   ('beer', 'Brooklyn Brewery', 'small', 1, '{}'::text[], 'seed, unverified'),
   ('beer', 'Austin Beerworks', 'small', 1, '{}'::text[], 'seed, unverified'),
