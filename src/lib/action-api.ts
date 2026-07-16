@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 
-export const QUICK_ACTIONS = ["ask", "get-account-portfolio", "get-people", "get-renewals", "get-comms-history"] as const;
+export const QUICK_ACTIONS = ["ask", "get-account-portfolio", "get-people", "get-renewals", "get-comms-history", "get-ambush-signals"] as const;
 export type QuickActionName = typeof QUICK_ACTIONS[number];
 type Citation = { source_name: string; source_date: string; source_url: string | null };
 type ActionResult = { data: unknown; citations: Citation[]; record_count: number };
@@ -49,7 +49,7 @@ function citationsFrom(records: Cited[]): Citation[] {
   ])).values()];
 }
 
-export const actionApiTestHooks = { citationsFrom };
+export const actionApiTestHooks = { citationsFrom, ambushSignals };
 
 class ActionInputError extends Error {}
 class ActionNotFoundError extends Error {}
@@ -204,12 +204,69 @@ async function commsHistory(url: URL): Promise<ActionResult> {
   return { data: { account, touches: records }, citations: citationsFrom(records), record_count: records.length };
 }
 
+async function ambushSignals(): Promise<ActionResult> {
+  const { getServiceClient } = await import("@/lib/supabase");
+  const supa = getServiceClient();
+  const [ambush, activations] = await Promise.all([
+    supa.from("ambush_signals")
+      .select("id, category_id, ambusher, official, grade, confidence, usage_type, headline, summary, review_state, reviewed_at, created_at")
+      .order("created_at", { ascending: false }),
+    supa.from("activation_signals")
+      .select("id, property_id, brand_id, sponsorship_id, is_ambush_candidate, asset_kind, headline, summary, confidence, status, reviewed_at, source_url, source_label, source_accessed_at, observed_at, created_at")
+      .eq("is_deleted", false).order("created_at", { ascending: false }),
+  ]);
+  if (ambush.error) throw new Error(ambush.error.message);
+  if (activations.error) throw new Error(activations.error.message);
+
+  const ambushRows: Cited[] = (ambush.data ?? []).map((row) => ({
+    id: row.id,
+    signal_type: "ambush",
+    category_id: row.category_id,
+    ambusher: row.ambusher,
+    official: row.official,
+    grade: row.grade,
+    confidence: Number(row.confidence),
+    usage_type: row.usage_type,
+    headline: row.headline,
+    summary: row.summary,
+    review_status: row.review_state,
+    reviewed_at: row.reviewed_at,
+    source_name: "DeepIntel Ambush Radar",
+    source_date: row.created_at.slice(0, 10),
+    source_url: null,
+  }));
+  const activationRows: Cited[] = (activations.data ?? []).map((row) => ({
+    id: row.id,
+    signal_type: "activation",
+    property_id: row.property_id,
+    brand_id: row.brand_id,
+    sponsorship_id: row.sponsorship_id,
+    is_ambush_candidate: row.is_ambush_candidate,
+    asset_kind: row.asset_kind,
+    headline: row.headline,
+    summary: row.summary,
+    confidence: Number(row.confidence),
+    review_status: row.status,
+    reviewed_at: row.reviewed_at,
+    source_name: row.source_label,
+    source_date: (row.observed_at || row.source_accessed_at || row.created_at).slice(0, 10),
+    source_url: row.source_url,
+  }));
+  const cited = [...ambushRows, ...activationRows];
+  return {
+    data: { ambush_signals: ambushRows, activation_signals: activationRows },
+    citations: citationsFrom(cited),
+    record_count: cited.length,
+  };
+}
+
 async function runAction(action: QuickActionName, url: URL): Promise<ActionResult> {
   if (action === "ask") return ask(url);
   if (action === "get-account-portfolio") return accountPortfolio(url);
   if (action === "get-people") return people(url);
   if (action === "get-renewals") return renewals();
-  return commsHistory(url);
+  if (action === "get-comms-history") return commsHistory(url);
+  return ambushSignals();
 }
 
 async function writeAudit(args: { action: string; requestId: string; authorized: boolean; status: number; durationMs: number; queryHash: string; result?: unknown }): Promise<string | null> {
