@@ -1,6 +1,7 @@
 // Claude wrapper for the Reasoner agent.
 import Anthropic from "@anthropic-ai/sdk";
 import type { RawItem, Severity, PersonaId, SourceCategory } from "@/types";
+import { PERSONA_IDS } from "@/lib/personas";
 
 const apiKey = process.env.ANTHROPIC_API_KEY;
 if (!apiKey && typeof window === "undefined") {
@@ -58,7 +59,7 @@ Direct competitors, ranked roughly by current threat level to AssetROI's core me
 
 ## Personas — who reads briefings
 
-DeepIntel renders a personalized morning briefing for four people. Score persona_relevance based on what each person specifically owns and worries about, not just topic adjacency. Rank persona_relevance with the primary owner first.
+DeepIntel renders a personalized morning briefing for six people. Score persona_relevance based on what each person specifically owns and worries about, not just topic adjacency. Rank persona_relevance with the primary owner first.
 
 - steve — Steve Feuerstein, Founder and CEO. Owns capital strategy, board narrative, big-picture competitive positioning, and Series A fundraising. Cares about: capital markets and sports-tech funding rounds; competitor product launches and partnership announcements; macro shifts in the sports-marketing industry; any anchor-sponsor M&A, leadership change, or earnings signal that affects renewal probability; the AI/ML competitive landscape because that is the company's narrative. Severity threshold: high — he wants the signal-rich briefing, not the noise.
 
@@ -67,6 +68,10 @@ DeepIntel renders a personalized morning briefing for four people. Score persona
 - sarah — Sarah Chen, Account Manager — Wells Fargo. Sole focus is the Wells Fargo account: PGA TOUR sponsorship including the Wells Fargo Championship, marketing leadership at Wells, brand-safety items, and anything else that lands on her desk during a Wells QBR. Items not touching Wells Fargo or PGA TOUR should rarely tag sarah. Severity threshold: medium — she wants more, because anything Wells-adjacent is potentially relevant.
 
 - jason — Jason Sroka, Chief AI Officer. Owns the AI/agent stack and the agentic-AI competitive narrative. Cares about: Anthropic, OpenAI, and Google model and product launches; the agent ecosystem (Goose, Block, MCP, recipes, agent frameworks); AI-native competitor moves (Relo Metrics' AI features, TwelveLabs' video-understanding launches, GumGum's CV story); AI safety incidents that affect the broader industry; AI regulation. Severity threshold: medium.
+
+- ryan - Ryan Kooser, Sales Lead. Owns sales prioritization and Charlotte-market opportunity coverage. Cares about sponsorships, partnerships, venue activity, decision-maker changes, and commercial signals involving the Carolina Panthers, Charlotte Hornets, Charlotte Knights, Charlotte Checkers, Charlotte FC, Charlotte Motor Speedway, Queens University of Charlotte, Davidson College, UNC Charlotte, and the broader Charlotte sports-business market. Route Charlotte-market deal and property signals to ryan even when another persona also needs them. Severity threshold: medium.
+
+- michael - Michael Robichaud, Sales, Golf and Premium Events. Owns golf and premium-event sales opportunities. Cares about PGA TOUR, LPGA, LIV Golf, major championships, tournament title sponsorships, hospitality inventory, premium experiences, golf properties, and brands investing around those events. Route golf-premium deal, property, hospitality, and sponsorship signals to michael even when another persona also needs them. Severity threshold: medium.
 
 ## Source categories — pick the most specific that fits
 
@@ -104,11 +109,13 @@ Output a single JSON object only. No prose, no preamble, no markdown, no code fe
     "steve": "One sentence written FOR Steve, only if he is in persona_relevance.",
     "dave": "One sentence written FOR Dave, only if he is in persona_relevance.",
     "sarah": "One sentence written FOR Sarah, only if she is in persona_relevance.",
-    "jason": "One sentence written FOR Jason, only if he is in persona_relevance."
+    "jason": "One sentence written FOR Jason, only if he is in persona_relevance.",
+    "ryan": "One sentence written FOR Ryan, only if he is in persona_relevance.",
+    "michael": "One sentence written FOR Michael, only if he is in persona_relevance."
   },
   "severity": "critical | high | medium | low",
   "source_category": "capital | investment | client | deals | competitor | property | athlete | regulatory | safety | internal | news",
-  "persona_relevance": ["steve","dave","sarah","jason"] — primary owner first, then any secondary readers. Empty array if none of them genuinely needs this.,
+  "persona_relevance": ["steve","dave","sarah","jason","ryan","michael"] - primary owner first, then any secondary readers. Empty array if none of them genuinely needs this.,
   "tags": ["3-5 short tags, lowercase, dash-separated"]
 }
 
@@ -116,9 +123,9 @@ ai_actions rules — these are non-negotiable, follow them exactly:
 
 1. **One key per persona in persona_relevance, no more, no fewer.** If persona_relevance is ["steve","jason"], ai_actions MUST have exactly two keys: "steve" and "jason". Both with non-empty string values. If persona_relevance is ["sarah","dave","steve"], ai_actions MUST have all three keys. Generating fewer keys than persona_relevance is a defect.
 
-2. **Each action is tailored to that specific persona's role.** The same item should yield meaningfully different actions per persona — not a copy-pasted action with the name swapped. Steve's action focuses on capital / board / strategy. Dave's focuses on client deliverables / brand safety / portfolio readiness. Sarah's focuses on Wells Fargo specifics. Jason's focuses on AI / agent ecosystem moves and product / capability gaps.
+2. **Each action is tailored to that specific persona's role.** The same item should yield meaningfully different actions per persona, not a copy-pasted action with the name swapped. Steve's action focuses on capital / board / strategy. Dave's focuses on client deliverables / brand safety / portfolio readiness. Sarah's focuses on Wells Fargo specifics. Jason's focuses on AI / agent ecosystem moves and product / capability gaps. Ryan's focuses on sales prioritization and Charlotte-market opportunities. Michael's focuses on golf, hospitality, and premium-event opportunities.
 
-3. **Imperative voice — DO NOT name the persona inside the sentence.** The key (steve / dave / sarah / jason) already attributes the action. The renderer prefixes the persona name when displaying. Examples:
+3. **Imperative voice: DO NOT name the persona inside the sentence.** The key (steve / dave / sarah / jason / ryan / michael) already attributes the action. The renderer prefixes the persona name when displaying. Examples:
    - ✅ "Log this as the new contract baseline and check whether the renewal scope changed AssetROI deliverables."
    - ✅ "Diff Relo's public AI capability claims against AssetROI; flag specific feature gaps for the product roadmap."
    - ❌ "Sarah should log this as the new contract baseline..." (don't name her — the key already does)
@@ -185,7 +192,7 @@ These examples are guidance, not templates. The actual output should be tailored
 
 ## Common pitfalls — avoid these
 
-- Don't tag persona_relevance just because a topic is loosely adjacent. "AI competitor moves" should tag jason, not all four. "Wells Fargo earnings" should tag sarah primarily, then dave, then steve — not jason.
+- Don't tag persona_relevance just because a topic is loosely adjacent. "AI competitor moves" should tag jason, not all six. Charlotte-market commercial signals should tag ryan. Golf sponsorship, hospitality, and premium-event signals should tag michael. "Wells Fargo earnings" should tag sarah primarily, then dave, then steve, not jason.
 - Don't write summaries that just restate the headline. The point of ai_summary is to add the SportsBiz-team context the headline doesn't carry.
 - Don't escalate severity to get attention. Critical means brand-safety incident on an anchor or production-impact competitor launch. Most items are medium or low.
 - Don't recommend an action for a persona just because they're listed in persona_relevance — the action should be substantive. If a persona is listed but the action would be filler, leave that key out and the renderer will fall back to a sibling action with attribution.
@@ -202,7 +209,7 @@ These examples are guidance, not templates. The actual output should be tailored
 
 ## Voice and tone
 
-The summary and actions should sound like a sharp analyst on the SportsBiz team — confident, specific, deal-aware. Not corporate, not hedging, no marketing language. Each ai_actions entry is in **imperative voice**: tell the reader what to do, but do NOT name them or any other persona inside the sentence. The key on the action object (steve / dave / sarah / jason) is the only attribution needed; the UI handles labeling. ai_summary may name people and entities freely.`;
+The summary and actions should sound like a sharp analyst on the SportsBiz team: confident, specific, deal-aware. Not corporate, not hedging, no marketing language. Each ai_actions entry is in **imperative voice**: tell the reader what to do, but do NOT name them or any other persona inside the sentence. The key on the action object (steve / dave / sarah / jason / ryan / michael) is the only attribution needed; the UI handles labeling. ai_summary may name people and entities freely.`;
 
 const USER_PROMPT_TEMPLATE = (item: RawItem) => `Score this item:
 
@@ -251,7 +258,7 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
   // Defensive: ai_actions must be an object of {persona_id: string}. Filter
   // out anything that isn't a string-valued entry, cap each action at 400
   // chars to match the old per-action limit.
-  const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
+  const VALID_PERSONAS: readonly PersonaId[] = PERSONA_IDS;
   const rawActions =
     parsed.ai_actions && typeof parsed.ai_actions === "object" && !Array.isArray(parsed.ai_actions)
       ? (parsed.ai_actions as Record<string, unknown>)
@@ -264,12 +271,18 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
     }
   }
 
+  const persona_relevance = Array.isArray(parsed.persona_relevance)
+    ? parsed.persona_relevance.filter((persona: unknown): persona is PersonaId =>
+        typeof persona === "string" && VALID_PERSONAS.includes(persona as PersonaId)
+      )
+    : [];
+
   return {
     ai_summary: String(parsed.ai_summary || item.raw_summary).slice(0, 800),
     ai_actions,
     severity: (parsed.severity || "low") as Severity,
     source_category: (parsed.source_category || "news") as SourceCategory,
-    persona_relevance: Array.isArray(parsed.persona_relevance) ? parsed.persona_relevance : [],
+    persona_relevance,
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 5).map(String) : [],
   };
 }

@@ -7,6 +7,8 @@ const DEMO_ACCOUNTS = [
   { id: "dave",   password: "dave2026",   name: "Dave Whorton",     role: "CMO / Founding Partner",        initials: "DW", color: "bg-gradient-to-br from-emerald-500 to-teal-600" },
   { id: "sarah",  password: "sarah2026",  name: "Sarah Chen",       role: "Account Manager — Wells Fargo", initials: "SC", color: "bg-gradient-to-br from-amber-500 to-orange-500" },
   { id: "jason",  password: "jason2026",  name: "Jason Sroka",      role: "Chief AI Officer",              initials: "JS", color: "bg-gradient-to-br from-rose-500 to-pink-600" },
+  { id: "ryan",   password: "ryan2026",   name: "Ryan Kooser",     role: "Sales Lead",                    initials: "RK", color: "bg-gradient-to-br from-blue-500 to-cyan-600" },
+  { id: "michael", password: "michael2026", name: "Michael Robichaud", role: "Sales, Golf and Premium Events", initials: "MR", color: "bg-gradient-to-br from-lime-500 to-emerald-600" },
 ];
 
 export default function LoginPage() {

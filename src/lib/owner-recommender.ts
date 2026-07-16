@@ -8,10 +8,11 @@
 
 import { getServiceClient } from "./supabase";
 import type { PersonaId, SourceCategory } from "@/types";
+import { PERSONA_IDS } from "@/lib/personas";
 
 type ServiceClient = ReturnType<typeof getServiceClient>;
 
-const PERSONA_ORDER: PersonaId[] = ["steve", "dave", "sarah", "jason"];
+const PERSONA_ORDER: readonly PersonaId[] = PERSONA_IDS;
 
 interface ProfileRow {
   user_id: PersonaId;

@@ -1,4 +1,4 @@
-// One-shot admin script that creates the four Supabase Auth users for
+// One-shot admin script that creates the Supabase Auth users for
 // the DeepIntel demo personas, links them to the matching profiles
 // rows via profiles.auth_user_id, and idempotently re-applies app_metadata
 // on subsequent runs.
@@ -55,6 +55,8 @@ const PERSONAS = [
   { id: "dave",  email: "dave@deepintel-demo.com",  password: "dave2026"  },
   { id: "sarah", email: "sarah@deepintel-demo.com", password: "sarah2026" },
   { id: "jason", email: "jason@deepintel-demo.com", password: "jason2026" },
+  { id: "ryan", email: "ryan@deepintel-demo.com", password: "ryan2026" },
+  { id: "michael", email: "michael@deepintel-demo.com", password: "michael2026" },
 ];
 
 const supabase = createClient(SUPABASE_URL, SERVICE_KEY, {
@@ -117,15 +119,15 @@ async function linkProfile(personaId, authUserId) {
 }
 
 async function main() {
-  console.log(`Seeding 4 Supabase Auth users against ${SUPABASE_URL}`);
+  console.log(`Seeding ${PERSONAS.length} Supabase Auth users against ${SUPABASE_URL}`);
   for (const p of PERSONAS) {
     console.log(`\n[${p.id}]`);
     const authUserId = await ensureAuthUser(p);
     await linkProfile(p.id, authUserId);
   }
   console.log("\nDone. Verify with:");
-  console.log("  - Supabase dashboard -> Authentication -> Users (4 confirmed)");
-  console.log("  - select user_id, auth_user_id from profiles  (all 4 populated)");
+  console.log(`  - Supabase dashboard -> Authentication -> Users (${PERSONAS.length} confirmed)`);
+  console.log(`  - select user_id, auth_user_id from profiles  (all ${PERSONAS.length} populated)`);
 }
 
 main().catch((e) => {

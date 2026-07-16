@@ -11,6 +11,8 @@ const PERSONAS = [
   { id: "dave",   name: "Dave Whorton",      role: "CMO / Founding Partner",          initials: "DW", color: "bg-gradient-to-br from-emerald-500 to-teal-600" },
   { id: "sarah",  name: "Sarah Chen",        role: "Account Manager — Wells Fargo",   initials: "SC", color: "bg-gradient-to-br from-amber-500 to-orange-500" },
   { id: "jason",  name: "Jason Sroka",       role: "Chief AI Officer",                initials: "JS", color: "bg-gradient-to-br from-rose-500 to-pink-600" },
+  { id: "ryan",   name: "Ryan Kooser",       role: "Sales Lead",                      initials: "RK", color: "bg-gradient-to-br from-blue-500 to-cyan-600" },
+  { id: "michael", name: "Michael Robichaud", role: "Sales, Golf and Premium Events", initials: "MR", color: "bg-gradient-to-br from-lime-500 to-emerald-600" },
 ];
 
 const SOURCES: Record<string, { label: string; dot: string; chip: string }> = {
