@@ -1,4 +1,4 @@
-openapi: 3.1.0
+openapi: 3.0.3
 info:
   title: DeepIntel Read-Only Sales Intelligence Actions
   version: 0.2.0
@@ -8,7 +8,7 @@ info:
     caching, and write a metadata-only audit entry. The API has no write operation
     and no outreach send path.
 servers:
-  - url: https://REPLACE_WITH_SPORTSBIZ_OWNED_DEEPINTEL_HOST
+  - url: https://deepintel-app.vercel.app
 security:
   - bearerAuth: []
 paths:
@@ -97,7 +97,11 @@ paths:
     get:
       operationId: getAmbushSignals
       summary: Get ambush and activation signals with review status
-      description: Returns curated Ambush Radar records and live activation-classifier records, including pending and reviewed states.
+      description: >-
+        Returns at most 100 curated Ambush Radar records and 100 live
+        activation-classifier records. Dismissed ambush records and rejected or
+        archived activation records are excluded. Seeded Ambush Radar demo rows
+        are explicitly identified by seeded_demo_data.
       responses:
         '200':
           description: Ambush and activation signal collections
@@ -132,10 +136,10 @@ components:
       schema: { type: string, maxLength: 200 }
       description: Exact canonical account name. Supply account_id or account_name.
   schemas:
-    NullableString: { type: [string, 'null'] }
-    NullableDate: { type: [string, 'null'], format: date }
-    NullableDateTime: { type: [string, 'null'], format: date-time }
-    NullableUri: { type: [string, 'null'], format: uri }
+    NullableString: { type: string, nullable: true }
+    NullableDate: { type: string, format: date, nullable: true }
+    NullableDateTime: { type: string, format: date-time, nullable: true }
+    NullableUri: { type: string, format: uri, nullable: true }
     Citation:
       type: object
       required: [source_name, source_date, source_url]
@@ -191,7 +195,7 @@ components:
         - $ref: '#/components/schemas/EnvelopeBase'
         - type: object
           properties:
-            action: { const: ask }
+            action: { type: string, enum: [ask] }
             data:
               type: object
               required: [query, results]
@@ -235,7 +239,7 @@ components:
         - $ref: '#/components/schemas/EnvelopeBase'
         - type: object
           properties:
-            action: { const: get-account-portfolio }
+            action: { type: string, enum: [get-account-portfolio] }
             data:
               type: object
               required: [account, brands, sponsorships, activation_flags]
@@ -270,7 +274,7 @@ components:
         - $ref: '#/components/schemas/EnvelopeBase'
         - type: object
           properties:
-            action: { const: get-people }
+            action: { type: string, enum: [get-people] }
             data:
               type: object
               required: [account, people, warm_paths]
@@ -289,7 +293,7 @@ components:
             account_name: { type: string }
             end_date: { $ref: '#/components/schemas/NullableDate' }
             renewal_target_date: { type: string, format: date }
-            amount: { type: [number, 'null'] }
+            amount: { type: number, nullable: true }
             currency: { $ref: '#/components/schemas/NullableString' }
     RenewalTaskRecord:
       allOf:
@@ -298,7 +302,7 @@ components:
           required: [task_id, deal_id, deal_name, account_name, due_date, status]
           properties:
             task_id: { type: string, format: uuid }
-            deal_id: { type: [string, 'null'], format: uuid }
+            deal_id: { type: string, format: uuid, nullable: true }
             deal_name: { type: string }
             account_name: { type: string }
             due_date: { type: string, format: date }
@@ -309,7 +313,7 @@ components:
         - $ref: '#/components/schemas/EnvelopeBase'
         - type: object
           properties:
-            action: { const: get-renewals }
+            action: { type: string, enum: [get-renewals] }
             data:
               type: object
               required: [upcoming, overdue, escalated]
@@ -334,7 +338,7 @@ components:
         - $ref: '#/components/schemas/EnvelopeBase'
         - type: object
           properties:
-            action: { const: get-comms-history }
+            action: { type: string, enum: [get-comms-history] }
             data:
               type: object
               required: [account, touches]
@@ -345,10 +349,13 @@ components:
       allOf:
         - $ref: '#/components/schemas/CitedRecord'
         - type: object
-          required: [id, signal_type, category_id, ambusher, official, grade, confidence, usage_type, headline, summary, review_status, reviewed_at]
+          required: [id, signal_type, seeded_demo_data, category_id, ambusher, official, grade, confidence, usage_type, headline, summary, review_status, reviewed_at]
           properties:
             id: { type: string, format: uuid }
-            signal_type: { const: ambush }
+            signal_type: { type: string, enum: [ambush] }
+            seeded_demo_data:
+              type: boolean
+              description: True when source_item_id is null, identifying seeded demo content rather than live intelligence.
             category_id: { type: string }
             ambusher: { type: string }
             official: { type: string }
@@ -366,10 +373,10 @@ components:
           required: [id, signal_type, property_id, brand_id, sponsorship_id, is_ambush_candidate, asset_kind, headline, summary, confidence, review_status, reviewed_at]
           properties:
             id: { type: string, format: uuid }
-            signal_type: { const: activation }
+            signal_type: { type: string, enum: [activation] }
             property_id: { type: string, format: uuid }
             brand_id: { type: string, format: uuid }
-            sponsorship_id: { type: [string, 'null'], format: uuid }
+            sponsorship_id: { type: string, format: uuid, nullable: true }
             is_ambush_candidate: { type: boolean }
             asset_kind: { type: string, enum: [commercial_collateral, in_store_promotion, outdoor_advertising, broadcast_spot, digital_campaign, athlete_ambassador, event_presence, other] }
             headline: { type: string }
@@ -382,7 +389,7 @@ components:
         - $ref: '#/components/schemas/EnvelopeBase'
         - type: object
           properties:
-            action: { const: get-ambush-signals }
+            action: { type: string, enum: [get-ambush-signals] }
             data:
               type: object
               required: [ambush_signals, activation_signals]

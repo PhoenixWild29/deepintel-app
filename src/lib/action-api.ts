@@ -6,6 +6,7 @@ export type QuickActionName = typeof QUICK_ACTIONS[number];
 type Citation = { source_name: string; source_date: string; source_url: string | null };
 type ActionResult = { data: unknown; citations: Citation[]; record_count: number };
 type Cited = Citation & Record<string, unknown>;
+const AMBUSH_SIGNAL_LIMIT = 100;
 type RenewalTaskRow = {
   id: string;
   due_date: string;
@@ -209,11 +210,16 @@ async function ambushSignals(): Promise<ActionResult> {
   const supa = getServiceClient();
   const [ambush, activations] = await Promise.all([
     supa.from("ambush_signals")
-      .select("id, category_id, ambusher, official, grade, confidence, usage_type, headline, summary, review_state, reviewed_at, created_at")
-      .order("created_at", { ascending: false }),
+      .select("id, source_item_id, category_id, ambusher, official, grade, confidence, usage_type, headline, summary, review_state, reviewed_at, created_at")
+      .neq("review_state", "dismissed")
+      .order("created_at", { ascending: false })
+      .limit(AMBUSH_SIGNAL_LIMIT),
     supa.from("activation_signals")
       .select("id, property_id, brand_id, sponsorship_id, is_ambush_candidate, asset_kind, headline, summary, confidence, status, reviewed_at, source_url, source_label, source_accessed_at, observed_at, created_at")
-      .eq("is_deleted", false).order("created_at", { ascending: false }),
+      .eq("is_deleted", false)
+      .not("status", "in", "(rejected,archived)")
+      .order("created_at", { ascending: false })
+      .limit(AMBUSH_SIGNAL_LIMIT),
   ]);
   if (ambush.error) throw new Error(ambush.error.message);
   if (activations.error) throw new Error(activations.error.message);
@@ -221,6 +227,7 @@ async function ambushSignals(): Promise<ActionResult> {
   const ambushRows: Cited[] = (ambush.data ?? []).map((row) => ({
     id: row.id,
     signal_type: "ambush",
+    seeded_demo_data: row.source_item_id === null,
     category_id: row.category_id,
     ambusher: row.ambusher,
     official: row.official,
