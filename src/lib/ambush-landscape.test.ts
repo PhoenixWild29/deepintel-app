@@ -1,0 +1,89 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { getServiceClientMock } = vi.hoisted(() => ({ getServiceClientMock: vi.fn() }));
+vi.mock("@/lib/supabase", () => ({ getServiceClient: getServiceClientMock }));
+
+const { getAmbushLandscape } = await import("./ambush-landscape");
+
+const categories = [
+  { id: "payments", label: "PAYMENTS", property: "World Cup", official: "Visa", bars: [], sort_order: 0 },
+  { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser", bars: [{ label: "Budweiser" }], sort_order: 2 },
+];
+const watchlist = [
+  { category_id: "beer", brand: "Craft Beer", stratum: "boutique", weight: "0.5", active: true },
+  { category_id: "beer", brand: "Guinness", stratum: "strong", weight: 5, active: true },
+  { category_id: "beer", brand: "Modelo", stratum: "super", weight: 8, active: true },
+  { category_id: "beer", brand: "Corona", stratum: "super", weight: 8, active: true },
+  { category_id: "beer", brand: "Inactive", stratum: "super", weight: 8, active: false },
+];
+const signal = (id: string, category_id: string, ambusher: string) => ({
+  id, category_id, ambusher, official: category_id === "beer" ? "Budweiser" : "Visa",
+  grade: "strong", confidence: "0.8", usage_type: "Watch party", assets: "Social creative",
+  geography: "US", platform: "Social", headline: `${ambusher} campaign`, summary: "Summary",
+  reasoning: "Reasoning", provenance: [{ channel: "Press", verified: true, note: "Report" }],
+  corroboration: "Corroborated", review_state: "pending",
+});
+
+function setDatabaseRows() {
+  const rows: Record<string, unknown[]> = {
+    ambush_categories: categories,
+    ambush_watchlist: watchlist,
+    ambush_signals: [signal("sig-pay", "payments", "PayPal"), signal("sig-beer", "beer", "Modelo")],
+  };
+  const from = vi.fn((table: string) => ({
+    select: vi.fn().mockResolvedValue({ data: rows[table], error: null }),
+  }));
+  getServiceClientMock.mockReturnValue({ from });
+  return from;
+}
+
+describe("getAmbushLandscape", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-16T18:00:00.000Z"));
+  });
+
+  it("assembles the contract, groups signals, and sorts active watchlist rows", async () => {
+    const from = setDatabaseRows();
+    const result = await getAmbushLandscape();
+
+    expect(from).toHaveBeenCalledTimes(3);
+    expect(result.map((entry) => [entry.category.id, entry.signals.map((s) => s.id)])).toEqual([
+      ["payments", ["sig-pay"]],
+      ["beer", ["sig-beer"]],
+    ]);
+    expect(result[1]).toEqual({
+      category: { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser" },
+      risk_factor: {
+        score: 16, level: "LOW", raw: 21.5, ceiling: 134,
+        breakdown: {
+          boutique: { count: 1, weight_sum: 0.5 },
+          strong: { count: 1, weight_sum: 5 },
+          super: { count: 2, weight_sum: 16 },
+        },
+      },
+      share_of_voice: [{ label: "Budweiser" }],
+      watchlist: [
+        { brand: "Corona", stratum: "super", weight: 8, active: true },
+        { brand: "Modelo", stratum: "super", weight: 8, active: true },
+        { brand: "Guinness", stratum: "strong", weight: 5, active: true },
+        { brand: "Craft Beer", stratum: "boutique", weight: 0.5, active: true },
+      ],
+      signals: [expect.objectContaining({ id: "sig-beer", ambusher: "Modelo", confidence: 0.8 })],
+      generated_at: "2026-07-16T18:00:00.000Z",
+    });
+  });
+
+  it("filters to one category", async () => {
+    setDatabaseRows();
+    const result = await getAmbushLandscape("beer");
+    expect(result).toHaveLength(1);
+    expect(result[0].category.id).toBe("beer");
+  });
+
+  it("returns an empty array for an unknown category", async () => {
+    setDatabaseRows();
+    await expect(getAmbushLandscape("unknown")).resolves.toEqual([]);
+  });
+});
