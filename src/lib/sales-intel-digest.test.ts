@@ -65,6 +65,15 @@ describe("renderSalesIntelDigest", () => {
     }
   });
 
+  it("does not count a failure fallback as a generated briefing narrative", () => {
+    const result = renderSalesIntelDigest("2026-07-11", sections({
+      briefingNarrative: "Brief unavailable: see items below.",
+      briefingNarrativeIsFallback: true,
+    }));
+
+    expect(result.sectionCounts.briefing_narrative).toBe(0);
+  });
+
   it("renders exact focus empty states and no filler", () => {
     const result = renderSalesIntelDigest("2026-07-11", sections({
       briefingNarrative: "",

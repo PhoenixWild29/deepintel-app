@@ -1,4 +1,5 @@
 import type { BriefInputItem } from "@/lib/morning-brief";
+import { FOCUS_AREA_KEYS, FOCUS_AREA_TAG_PREFIX, type FocusAreaKey } from "@/lib/focus-areas";
 
 export type CitedDigestLine = {
   text: string;
@@ -6,16 +7,9 @@ export type CitedDigestLine = {
   date: string;
 };
 
-export const FOCUS_AREA_KEYS = [
-  "charlotte-market",
-  "college-athletics",
-  "golf-premium",
-] as const;
-
-export type FocusAreaKey = (typeof FOCUS_AREA_KEYS)[number];
-
 export type DigestSections = {
   briefingNarrative: string;
+  briefingNarrativeIsFallback?: boolean;
   topItems: CitedDigestLine[];
   sponsorships: CitedDigestLine[];
   recommendedActions: CitedDigestLine[];
@@ -150,7 +144,7 @@ export function renderSalesIntelDigest(
   return {
     markdown: `${rows.join("\n").trim()}\n`,
     sectionCounts: {
-      briefing_narrative: sections.briefingNarrative ? 1 : 0,
+      briefing_narrative: sections.briefingNarrative && !sections.briefingNarrativeIsFallback ? 1 : 0,
       top_items: sections.topItems.length,
       sponsorship_detections: sections.sponsorships.length,
       hot_leads: 0,
@@ -186,7 +180,7 @@ export function itemFocusAreas(item: Record<string, unknown>): FocusAreaKey[] {
   const personas = Array.isArray(item.persona_relevance) ? item.persona_relevance.map(String) : [];
   return FOCUS_AREA_KEYS.filter((key) =>
     tags.includes(key)
-    || tags.includes(`focus-area:${key}`)
+    || tags.includes(`${FOCUS_AREA_TAG_PREFIX}${key}`)
     || personas.some((persona) => FOCUS_PERSONA_MAP[persona] === key),
   );
 }
@@ -343,6 +337,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
 
   return {
     briefingNarrative: briefingNarrative?.text ?? "",
+    briefingNarrativeIsFallback: briefingNarrative ? briefingNarrative.fallback !== "none" : false,
     topItems: topItems.map((item) => itemLine(item, digestDate)),
     sponsorships: ((detectionsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
       const sourceItem = relatedItems.get(String(row.source_item_id)) ?? {};

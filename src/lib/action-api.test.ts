@@ -92,6 +92,7 @@ describe("Quick Action OpenAPI contract", () => {
     expect(spec).not.toContain("const:");
     expect(spec).not.toMatch(/type:\s*\[/);
     expect((spec.match(/^\s{4}get:/gm) ?? [])).toHaveLength(6);
+    expect((spec.match(/^\s{8}'500':/gm) ?? [])).toHaveLength(6);
     for (const operationId of [
       "askDeepIntel",
       "getAccountPortfolio",

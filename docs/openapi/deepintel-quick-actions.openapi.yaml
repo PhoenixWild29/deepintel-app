@@ -26,6 +26,7 @@ paths:
               schema: { $ref: '#/components/schemas/AskResponse' }
         '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ErrorResponse' }
         '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-account-portfolio:
     get:
@@ -44,6 +45,7 @@ paths:
         '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ErrorResponse' }
         '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-people:
     get:
@@ -62,6 +64,7 @@ paths:
         '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ErrorResponse' }
         '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-renewals:
     get:
@@ -74,6 +77,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/RenewalsResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ErrorResponse' }
         '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-comms-history:
     get:
@@ -92,6 +96,7 @@ paths:
         '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ErrorResponse' }
         '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-ambush-signals:
     get:
@@ -109,6 +114,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AmbushSignalsResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
+        '500': { $ref: '#/components/responses/ErrorResponse' }
         '503': { $ref: '#/components/responses/ErrorResponse' }
 components:
   securitySchemes:

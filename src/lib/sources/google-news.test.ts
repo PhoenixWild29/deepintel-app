@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { itemFocusAreas } from "@/lib/sales-intel-digest";
 import { googleNewsTestHooks } from "./google-news";
 
 describe("Google News query expansion", () => {
@@ -64,6 +65,7 @@ describe("Google News query expansion", () => {
 
       expect(item.tags).toContain(focusArea);
       expect(item.tags).toContain(`focus-area:${focusArea}`);
+      expect(itemFocusAreas({ tags: item.tags })).toContain(focusArea);
     }
   });
 
