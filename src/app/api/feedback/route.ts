@@ -21,12 +21,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServiceClient } from "@/lib/supabase";
 import { getSessionPersona } from "@/lib/auth";
 import type { PersonaId } from "@/types";
+import { PERSONA_IDS } from "@/lib/personas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const VALID_ACTIONS = new Set(["open", "dismiss", "forward", "thumbs_up", "thumbs_down", "save"]);
-const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: NextRequest) {
@@ -59,7 +59,7 @@ export async function POST(req: NextRequest) {
     }
     ownerCorrect = body.owner_correct;
     if (body.owner_correct === false) {
-      if (typeof body.corrected_user_id !== "string" || !VALID_PERSONAS.includes(body.corrected_user_id as PersonaId)) {
+      if (typeof body.corrected_user_id !== "string" || !PERSONA_IDS.includes(body.corrected_user_id as PersonaId)) {
         return NextResponse.json(
           { error: "corrected_user_id required and must be a valid persona when owner_correct is false" },
           { status: 400 }

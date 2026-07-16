@@ -13,9 +13,8 @@ import { resolveSponsorshipEntities } from "./sponsorship-resolver";
 import { detectAmbushSignals } from "./ambush-detector";
 import { classifyActivationSignals } from "./activation-classifier";
 import { resolveRelationshipCandidates } from "./relationship-resolver";
-import type { RawItem, PersonaId } from "@/types";
-
-const PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
+import type { RawItem } from "@/types";
+import { PERSONA_IDS } from "@/lib/personas";
 const BRIEF_INPUT_ITEM_LIMIT = 12;
 
 export interface ReasonResult {
@@ -326,7 +325,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
 
 async function regenerateMorningBriefs(supa: ReturnType<typeof getServiceClient>): Promise<void> {
   const today = utcDateString();
-  for (const personaId of PERSONAS) {
+  for (const personaId of PERSONA_IDS) {
     try {
       const result = await computeBriefingForPersona(personaId);
       if (!result) continue;

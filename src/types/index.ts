@@ -15,7 +15,7 @@ export type SourceCategory =
 
 export type Severity = "critical" | "high" | "medium" | "low";
 
-export type PersonaId = "steve" | "dave" | "sarah" | "jason";
+export type PersonaId = "steve" | "dave" | "sarah" | "jason" | "ryan" | "michael";
 
 export interface Item {
   id: string;

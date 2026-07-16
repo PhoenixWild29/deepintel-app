@@ -1,4 +1,4 @@
-// Persona display + email mapping for the four DeepIntel demo accounts.
+// Persona display + email mapping for the DeepIntel demo accounts.
 //
 // After B4b, real auth lives in Supabase Auth. This module is just the
 // display map plus the persona-to-email mapping the login API needs
@@ -11,7 +11,14 @@
 
 import type { PersonaId } from "@/types";
 
-const VALID_PERSONAS: readonly PersonaId[] = ["steve", "dave", "sarah", "jason"];
+export const PERSONA_IDS: readonly PersonaId[] = [
+  "steve",
+  "dave",
+  "sarah",
+  "jason",
+  "ryan",
+  "michael",
+];
 
 export interface PersonaDisplay {
   name: string;
@@ -24,10 +31,12 @@ export const PERSONAS: Record<PersonaId, PersonaDisplay> = {
   dave: { name: "Dave Whorton", role: "CMO / Founding Partner", email: "dave@deepintel-demo.com" },
   sarah: { name: "Sarah Chen", role: "Account Manager — Wells Fargo", email: "sarah@deepintel-demo.com" },
   jason: { name: "Jason Sroka", role: "Chief AI Officer", email: "jason@deepintel-demo.com" },
+  ryan: { name: "Ryan Kooser", role: "Sales Lead", email: "ryan@deepintel-demo.com" },
+  michael: { name: "Michael Robichaud", role: "Sales, Golf and Premium Events", email: "michael@deepintel-demo.com" },
 };
 
 export function isPersonaId(id: unknown): id is PersonaId {
-  return typeof id === "string" && (VALID_PERSONAS as readonly string[]).includes(id);
+  return typeof id === "string" && (PERSONA_IDS as readonly string[]).includes(id);
 }
 
 export function getEmailForPersona(id: PersonaId): string {
@@ -36,7 +45,7 @@ export function getEmailForPersona(id: PersonaId): string {
 
 export function getPersonaForEmail(email: string): PersonaId | null {
   const lc = email.toLowerCase();
-  for (const id of VALID_PERSONAS) {
+  for (const id of PERSONA_IDS) {
     if (PERSONAS[id].email.toLowerCase() === lc) return id;
   }
   return null;

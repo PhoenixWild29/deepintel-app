@@ -3,7 +3,7 @@
 // demo seeding ahead of the daily cron run. Bearer CRON_SECRET.
 //
 // Body (optional):
-//   { "assigned_user_id"?: "steve|dave|sarah|jason" }
+//   { "assigned_user_id"?: PersonaId }
 //
 // If assigned_user_id is omitted, the deterministic owner resolver is
 // used (item recommendation -> 'dave' fallback).
@@ -13,11 +13,10 @@ import { getServiceClient } from "@/lib/supabase";
 import { resolveDealOwner } from "@/lib/deal-maintenance";
 import { requireCronSecret } from "@/lib/request-auth";
 import type { PersonaId } from "@/types";
+import { PERSONA_IDS } from "@/lib/personas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const VALID_PERSONAS: PersonaId[] = ["steve", "dave", "sarah", "jason"];
 
 export async function POST(
   req: NextRequest,
@@ -44,7 +43,7 @@ export async function POST(
 
   const requested = typeof body?.assigned_user_id === "string" ? body.assigned_user_id : null;
   const owner: PersonaId =
-    requested && VALID_PERSONAS.includes(requested as PersonaId)
+    requested && PERSONA_IDS.includes(requested as PersonaId)
       ? (requested as PersonaId)
       : await resolveDealOwner(deal, supa);
 
