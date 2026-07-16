@@ -14,21 +14,24 @@ const { getAmbushCategories, reviewAmbushSignal } = await import(
 
 function setDatabaseResults(
   categoriesResult: { data: unknown[] | null; error: unknown },
-  signalsResult: { data: unknown[] | null; error: unknown }
+  signalsResult: { data: unknown[] | null; error: unknown },
+  assetsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
 ) {
   const categoryOrder = vi.fn().mockResolvedValue(categoriesResult);
   const signalOrder = vi.fn().mockResolvedValue(signalsResult);
   const categorySelect = vi.fn(() => ({ order: categoryOrder }));
   const signalSelect = vi.fn(() => ({ order: signalOrder }));
+  const assetSelect = vi.fn().mockResolvedValue(assetsResult);
   const from = vi.fn((table: string) => {
     if (table === "ambush_categories") return { select: categorySelect };
     if (table === "ambush_signals") return { select: signalSelect };
+    if (table === "ambush_signal_assets") return { select: assetSelect };
     throw new Error(`Unexpected table: ${table}`);
   });
 
   getServiceClientMock.mockReturnValue({ from });
 
-  return { from, categorySelect, signalSelect, categoryOrder, signalOrder };
+  return { from, categorySelect, signalSelect, assetSelect, categoryOrder, signalOrder };
 }
 
 describe("getAmbushCategories", () => {
@@ -87,6 +90,14 @@ describe("getAmbushCategories", () => {
           },
         ],
         error: null,
+      },
+      {
+        data: [{
+          signal_id: "signal-uuid", kind: "image", url: "https://cdn.test/creative.jpg",
+          caption: "Campaign creative", source_channel: "press.test", verified: false,
+          captured_at: "2026-07-16T12:00:00Z",
+        }],
+        error: null,
       }
     );
 
@@ -121,6 +132,11 @@ describe("getAmbushCategories", () => {
             corroboration: "Corroborated",
             calibration: "Calibrated",
             reviewState: "confirmed",
+            media_assets: [{
+              kind: "image", url: "https://cdn.test/creative.jpg",
+              caption: "Campaign creative", source_channel: "press.test",
+              verified: false, captured_at: "2026-07-16T12:00:00Z",
+            }],
           },
         ],
       },
@@ -139,8 +155,12 @@ describe("getAmbushCategories", () => {
 
     expect(queries.from).toHaveBeenCalledWith("ambush_categories");
     expect(queries.from).toHaveBeenCalledWith("ambush_signals");
+    expect(queries.from).toHaveBeenCalledWith("ambush_signal_assets");
     expect(queries.categorySelect).toHaveBeenCalledWith("*");
     expect(queries.signalSelect).toHaveBeenCalledWith("*");
+    expect(queries.assetSelect).toHaveBeenCalledWith(
+      "signal_id, kind, url, caption, source_channel, verified, captured_at"
+    );
     expect(queries.categoryOrder).toHaveBeenCalledWith("sort_order", {
       ascending: true,
     });
@@ -207,6 +227,7 @@ describe("getAmbushCategories", () => {
       recordId: "11111111-1111-4111-8111-111111111111",
       ambusher: "Example Bank",
       reviewState: "pending",
+      media_assets: [],
     });
   });
 
@@ -214,6 +235,16 @@ describe("getAmbushCategories", () => {
     const error = new Error("signal query failed");
     setDatabaseResults({ data: [], error: null }, { data: null, error });
 
+    await expect(getAmbushCategories()).rejects.toBe(error);
+  });
+
+  it("throws an asset query error", async () => {
+    const error = new Error("asset query failed");
+    setDatabaseResults(
+      { data: [], error: null },
+      { data: [], error: null },
+      { data: null, error }
+    );
     await expect(getAmbushCategories()).rejects.toBe(error);
   });
 });

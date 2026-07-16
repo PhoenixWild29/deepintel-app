@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element -- captured source domains cannot use a fixed Next image allowlist. */
+
 // Ambush Radar tab, v0 seeded demo surface.
 //
 // This is the outward, competitor-facing mirror of DeepIntel's framework:
@@ -30,6 +32,15 @@ interface Provenance {
   note: string;
 }
 
+interface MediaAsset {
+  kind: "image" | "video" | "page" | "other";
+  url: string;
+  caption: string;
+  source_channel: string;
+  verified: boolean;
+  captured_at: string;
+}
+
 interface Signal {
   id: string;
   recordId: string;
@@ -48,6 +59,7 @@ interface Signal {
   corroboration: string;
   calibration: string;
   reviewState: ReviewState;
+  media_assets: MediaAsset[];
 }
 
 interface ScoreBar {
@@ -191,6 +203,11 @@ function SignalCard({ signal, onOpen }: { signal: Signal; onOpen: () => void }) 
       <div className="flex items-center gap-2 flex-wrap mb-2">
         <GradeBadge grade={signal.grade} />
         <ReviewBadge state={signal.reviewState} />
+        {signal.media_assets.some((asset) => asset.kind === "image") && (
+          <span className="inline-flex items-center rounded border border-accent-blue/40 bg-accent-blue/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-accent-blue">
+            CREATIVE CAPTURED
+          </span>
+        )}
         <span className="text-xs text-stadium-muted">·</span>
         <span className="text-xs text-stadium-muted">
           <span className="text-rose-300 font-semibold">{signal.ambusher}</span> vs <span className="text-accent-blue font-semibold">{signal.official}</span>
@@ -322,6 +339,41 @@ function SignalDrawer({
         </div>
 
         <div className="mt-4"><ConfidenceMeter value={signal.confidence} /></div>
+
+        {signal.media_assets.length > 0 && (
+          <Section title="Captured creative">
+            <div className="space-y-3">
+              {signal.media_assets.map((asset) =>
+                asset.kind === "image" ? (
+                  <img
+                    key={asset.url}
+                    src={asset.url}
+                    alt={asset.caption || signal.headline}
+                    loading="lazy"
+                    className="max-h-64 w-full rounded-lg border border-stadium-border object-cover"
+                  />
+                ) : (
+                  <a
+                    key={asset.url}
+                    href={asset.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-2 rounded-lg border border-stadium-border bg-stadium-bg/50 p-3 text-xs text-accent-blue hover:border-accent-blue/50"
+                  >
+                    <span className={`inline-flex rounded border px-1.5 py-0.5 text-[9px] font-semibold tracking-wider ${
+                      asset.verified
+                        ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/40"
+                        : "bg-amber-500/10 text-accent-gold border-amber-500/30"
+                    }`}>
+                      {asset.verified ? "VERIFIED" : "UNVERIFIED"}
+                    </span>
+                    <span>{asset.kind.toUpperCase()} · {asset.source_channel || asset.url}</span>
+                  </a>
+                )
+              )}
+            </div>
+          </Section>
+        )}
 
         <Section title="Why this graded this way">
           <p className="text-sm text-stadium-text/85 leading-relaxed">{signal.reasoning}</p>
