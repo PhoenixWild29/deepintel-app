@@ -113,7 +113,11 @@ export function renderSalesIntelDigest(
     ...renderSection(
       "Hot leads",
       [],
-      emptyLine("No new items in this window", digestDate),
+      {
+        text: "Hot-leads sourcing is not yet connected; pending the buy-signals document.",
+        sourceName: "DeepIntel dependency registry",
+        date: digestDate,
+      },
     ),
     ...renderSection(
       "Top to Act On",

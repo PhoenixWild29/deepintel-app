@@ -20,7 +20,7 @@ Source: DeepIntel morning brief generator; Date: 2026-07-11
 
 ## Hot leads
 
-- No new items in this window - Source: DeepIntel digest window; Date: 2026-07-11
+- Hot-leads sourcing is not yet connected; pending the buy-signals document. - Source: DeepIntel dependency registry; Date: 2026-07-11
 
 ## Top to Act On
 

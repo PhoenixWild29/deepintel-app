@@ -81,8 +81,8 @@ describe("renderSalesIntelDigest", () => {
       venueOpportunities: [],
     }));
 
-    expect(result.markdown.match(/No new items in this window/g)).toHaveLength(5);
-    expect(result.markdown).not.toContain("pending buy-signals document");
+    expect(result.markdown.match(/No new items in this window/g)).toHaveLength(4);
+    expect(result.markdown).toContain("Hot-leads sourcing is not yet connected; pending the buy-signals document.");
     expect(result.markdown).not.toContain("pending Workstream");
   });
 });
