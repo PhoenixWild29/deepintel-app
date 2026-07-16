@@ -7,6 +7,7 @@ export type DigestEmail = {
 export type DigestEmailResult =
   | { status: "disabled" }
   | { status: "delivered"; deliveredAt: string }
+  | { status: "sent_unaudited"; error: string }
   | { status: "failed"; error: string };
 
 export type ResendMessage = {
@@ -161,7 +162,13 @@ export async function deliverDigestEmail(
     try {
       await store.recordDelivered(digest.id, deliveredAt);
     } catch {
-      return { status: "failed", error: "delivery_audit_update_failed" };
+      const error = "sent_but_delivery_audit_failed";
+      try {
+        await store.recordError(digest.id, error);
+      } catch {
+        // The message was sent. Audit failure remains fail-soft.
+      }
+      return { status: "sent_unaudited", error };
     }
     return { status: "delivered", deliveredAt };
   }

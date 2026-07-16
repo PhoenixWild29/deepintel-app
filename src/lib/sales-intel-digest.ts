@@ -1,12 +1,26 @@
+import type { BriefInputItem } from "@/lib/morning-brief";
+
 export type CitedDigestLine = {
   text: string;
   sourceName: string;
   date: string;
 };
 
+export const FOCUS_AREA_KEYS = [
+  "charlotte-market",
+  "college-athletics",
+  "golf-premium",
+] as const;
+
+export type FocusAreaKey = (typeof FOCUS_AREA_KEYS)[number];
+
 export type DigestSections = {
+  briefingNarrative: string;
   topItems: CitedDigestLine[];
   sponsorships: CitedDigestLine[];
+  recommendedActions: CitedDigestLine[];
+  ambushRadar: CitedDigestLine[];
+  focusAreas: Record<FocusAreaKey, CitedDigestLine[]>;
   renewals: CitedDigestLine[];
   venueOpportunities?: CitedDigestLine[];
 };
@@ -22,7 +36,12 @@ export type GeneratedDigest = {
 
 type DigestMode = "scheduled" | "on_demand";
 
-const SALES_PERSONAS = ["steve", "dave", "sarah"];
+const SALES_PERSONAS = ["steve", "dave", "sarah", "ryan", "michael"];
+const FOCUS_PERSONA_MAP: Record<string, FocusAreaKey> = {
+  ryan: "charlotte-market",
+  dave: "college-athletics",
+  michael: "golf-premium",
+};
 const SEVERITY_ORDER: Record<string, number> = {
   critical: 0,
   high: 1,
@@ -37,55 +56,89 @@ function day(value: string | null | undefined, fallback: string): string {
 }
 
 function line(entry: CitedDigestLine): string {
-  return `- ${entry.text} — Source: ${entry.sourceName}; Date: ${entry.date}`;
+  return `- ${entry.text} - Source: ${entry.sourceName}; Date: ${entry.date}`;
 }
 
 function renderSection(title: string, entries: CitedDigestLine[], empty: CitedDigestLine): string[] {
   return [`## ${title}`, "", ...(entries.length ? entries.map(line) : [line(empty)]), ""];
 }
 
+function emptyLine(text: string, digestDate: string): CitedDigestLine {
+  return {
+    text,
+    sourceName: "DeepIntel digest window",
+    date: digestDate,
+  };
+}
+
+function renderFocusAreas(
+  digestDate: string,
+  focusAreas: Record<FocusAreaKey, CitedDigestLine[]>,
+): string[] {
+  const rows = ["## Focus areas", ""];
+  for (const key of FOCUS_AREA_KEYS) {
+    const entries = focusAreas[key];
+    rows.push(`### ${key}`, "");
+    rows.push(...(entries.length ? entries.map(line) : [line(emptyLine("No new items in this window", digestDate))]));
+    rows.push("");
+  }
+  return rows;
+}
+
 export function renderSalesIntelDigest(
   digestDate: string,
   sections: DigestSections,
 ): { markdown: string; sectionCounts: Record<string, number> } {
-  const dependencyLine = (text: string): CitedDigestLine => ({
-    text,
-    sourceName: "DeepIntel dependency registry",
-    date: digestDate,
-  });
-
   const rows = [
     "# Daily Sales Intelligence Digest",
     "",
-    `Generated for ${digestDate}. File output only; no delivery or send action was performed.`,
+    `Generated for ${digestDate}. Internal delivery is controlled by the digest email gate.`,
+    "",
+    "## Briefing narrative",
+    "",
+    sections.briefingNarrative || "No new items in this window",
+    "",
+    `Source: DeepIntel morning brief generator; Date: ${digestDate}`,
     "",
     ...renderSection(
       "Top items by severity for sales personas",
       sections.topItems,
-      dependencyLine("No qualifying sales-persona items were found in the source window."),
+      emptyLine("No qualifying sales-persona items were found in the source window.", digestDate),
     ),
     ...renderSection(
       "New sponsorship detections",
       sections.sponsorships,
-      dependencyLine("No new sponsorship detections were found in the source window."),
+      emptyLine("No new sponsorship detections were found in the source window.", digestDate),
     ),
     ...renderSection(
       "Hot leads",
-      [dependencyLine("pending buy-signals document")],
-      dependencyLine("pending buy-signals document"),
+      [],
+      emptyLine("No new items in this window", digestDate),
     ),
+    ...renderSection(
+      "Top to Act On",
+      sections.recommendedActions,
+      emptyLine("No recommended actions in this window", digestDate),
+    ),
+    ...renderSection(
+      "Ambush radar",
+      sections.ambushRadar,
+      emptyLine("No competitor or ambush signals in this window", digestDate),
+    ),
+    ...renderFocusAreas(digestDate, sections.focusAreas),
     ...renderSection(
       "Renewals due and overdue",
       sections.renewals,
-      dependencyLine("No renewals due or overdue were found."),
+      emptyLine("No renewals due or overdue were found.", digestDate),
     ),
     ...renderSection(
       "Venue opportunities",
       sections.venueOpportunities ?? [],
-      dependencyLine(
+      emptyLine(
         sections.venueOpportunities === undefined
-          ? "pending Workstream F venue-opportunity query"
+          ? "Venue opportunity data is unavailable."
           : "No reviewed venue opportunities were found.",
+        digestDate,
       ),
     ),
   ];
@@ -93,25 +146,73 @@ export function renderSalesIntelDigest(
   return {
     markdown: `${rows.join("\n").trim()}\n`,
     sectionCounts: {
+      briefing_narrative: sections.briefingNarrative ? 1 : 0,
       top_items: sections.topItems.length,
       sponsorship_detections: sections.sponsorships.length,
       hot_leads: 0,
+      recommended_actions: sections.recommendedActions.length,
+      ambush_radar: sections.ambushRadar.length,
+      focus_area_charlotte_market: sections.focusAreas["charlotte-market"].length,
+      focus_area_college_athletics: sections.focusAreas["college-athletics"].length,
+      focus_area_golf_premium: sections.focusAreas["golf-premium"].length,
       renewals: sections.renewals.length,
       venue_opportunities: sections.venueOpportunities?.length ?? 0,
     },
   };
 }
 
+function sortedItems(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return [...rows].sort((a, b) => {
+    const severity = (SEVERITY_ORDER[String(a.severity)] ?? 99) - (SEVERITY_ORDER[String(b.severity)] ?? 99);
+    if (severity) return severity;
+    return String(b.published_at ?? "").localeCompare(String(a.published_at ?? ""));
+  });
+}
+
+function itemLine(item: Record<string, unknown>, digestDate: string): CitedDigestLine {
+  return {
+    text: `[${String(item.severity).toUpperCase()}] ${String(item.headline)}`,
+    sourceName: String(item.source_name || item.source || "Unknown source"),
+    date: day(item.published_at as string | null, digestDate),
+  };
+}
+
+export function itemFocusAreas(item: Record<string, unknown>): FocusAreaKey[] {
+  const tags = Array.isArray(item.tags) ? item.tags.map(String) : [];
+  const personas = Array.isArray(item.persona_relevance) ? item.persona_relevance.map(String) : [];
+  return FOCUS_AREA_KEYS.filter((key) =>
+    tags.includes(key)
+    || tags.includes(`focus-area:${key}`)
+    || personas.some((persona) => FOCUS_PERSONA_MAP[persona] === key),
+  );
+}
+
+function dealSource(notes: unknown): string {
+  const value = String(notes || "");
+  return value.toLowerCase().includes("demo seed")
+    ? "DeepIntel Deal Ops (DEMO-SEEDED: public knowledge, manual entry)"
+    : "DeepIntel Deal Ops";
+}
+
 async function collectSections(windowStart: string, windowEnd: string): Promise<DigestSections> {
   const { getServiceClient } = await import("@/lib/supabase");
+  const { generateMorningBrief } = await import("@/lib/morning-brief");
   const { getVenueOpportunities, venueOpportunitiesToDigestLines } = await import("@/lib/venue-opportunities");
   const supa = getServiceClient();
   const digestDate = windowEnd.slice(0, 10);
 
-  const [itemsResult, detectionsResult, renewalsResult, tasksResult, venueOpportunities] = await Promise.all([
+  const [
+    itemsResult,
+    detectionsResult,
+    renewalsResult,
+    tasksResult,
+    ambushResult,
+    activationsResult,
+    venueOpportunities,
+  ] = await Promise.all([
     supa
       .from("items")
-      .select("id, headline, severity, source, source_name, published_at, url, persona_relevance")
+      .select("id, headline, severity, source, source_category, source_name, published_at, url, persona_relevance, ai_summary, ai_actions, tags")
       .gte("published_at", windowStart)
       .lte("published_at", windowEnd)
       .overlaps("persona_relevance", SALES_PERSONAS)
@@ -138,56 +239,126 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
       .lte("due_date", digestDate)
       .order("due_date", { ascending: true })
       .limit(20),
+    supa
+      .from("ambush_signals")
+      .select("id, source_item_id, ambusher, official, headline, confidence, review_state, created_at")
+      .gte("created_at", windowStart)
+      .lte("created_at", windowEnd)
+      .order("created_at", { ascending: false })
+      .limit(20),
+    supa
+      .from("activation_signals")
+      .select("id, source_item_id, headline, confidence, status, source_label, observed_at, created_at")
+      .eq("is_ambush_candidate", true)
+      .eq("is_deleted", false)
+      .gte("created_at", windowStart)
+      .lte("created_at", windowEnd)
+      .order("created_at", { ascending: false })
+      .limit(20),
     getVenueOpportunities(),
   ]);
 
-  for (const result of [itemsResult, detectionsResult, renewalsResult, tasksResult]) {
+  for (const result of [itemsResult, detectionsResult, renewalsResult, tasksResult, ambushResult, activationsResult]) {
     if (result.error) throw new Error(`Digest query failed: ${result.error.message}`);
   }
 
-  const items = ((itemsResult.data ?? []) as Record<string, unknown>[])
-    .sort((a, b) => {
-      const severity = (SEVERITY_ORDER[String(a.severity)] ?? 99) - (SEVERITY_ORDER[String(b.severity)] ?? 99);
-      if (severity) return severity;
-      return String(b.published_at ?? "").localeCompare(String(a.published_at ?? ""));
-    })
-    .slice(0, 10);
+  const allItems = sortedItems((itemsResult.data ?? []) as Record<string, unknown>[]);
+  const topItems = allItems.slice(0, 10);
+  const narrativeInput: BriefInputItem[] = topItems.map((item) => ({
+    severity: String(item.severity),
+    source_category: String(item.source_category || "sales-intelligence"),
+    headline: String(item.headline),
+    ai_summary: typeof item.ai_summary === "string" ? item.ai_summary : null,
+    action_for_them: typeof item.ai_actions === "object" && item.ai_actions
+      ? String((item.ai_actions as Record<string, unknown>).dave || "") || null
+      : null,
+  }));
+  const briefingNarrative = narrativeInput.length
+    ? await generateMorningBrief(
+        "dave",
+        "Dave",
+        "Sales and college athletics",
+        narrativeInput,
+      )
+    : null;
 
-  const itemIds = ((detectionsResult.data ?? []) as Record<string, unknown>[])
-    .map((row) => row.source_item_id)
-    .filter((id): id is string => typeof id === "string");
-  const detectionItems = new Map<string, Record<string, unknown>>();
-  if (itemIds.length) {
+  const relatedItemIds = new Set<string>();
+  for (const row of [...(detectionsResult.data ?? []), ...(ambushResult.data ?? [])] as Record<string, unknown>[]) {
+    if (typeof row.source_item_id === "string") relatedItemIds.add(row.source_item_id);
+  }
+  const relatedItems = new Map<string, Record<string, unknown>>();
+  if (relatedItemIds.size) {
     const result = await supa
       .from("items")
       .select("id, headline, source, source_name, published_at")
-      .in("id", itemIds);
-    if (result.error) throw new Error(`Digest detection source query failed: ${result.error.message}`);
-    for (const item of (result.data ?? []) as Record<string, unknown>[]) detectionItems.set(String(item.id), item);
+      .in("id", [...relatedItemIds]);
+    if (result.error) throw new Error(`Digest source query failed: ${result.error.message}`);
+    for (const item of (result.data ?? []) as Record<string, unknown>[]) relatedItems.set(String(item.id), item);
   }
 
-  return {
-    topItems: items.map((item) => ({
-      text: `[${String(item.severity).toUpperCase()}] ${String(item.headline)}`,
-      sourceName: String(item.source_name || item.source || "Unknown source"),
-      date: day(item.published_at as string | null, digestDate),
-    })),
-    sponsorships: ((detectionsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
-      const sourceItem = detectionItems.get(String(row.source_item_id)) ?? {};
-      const entities = [row.candidate_new_brand_name, row.candidate_new_property_name].filter(Boolean).join(" × ");
+  const recommendedActions: CitedDigestLine[] = [];
+  for (const item of topItems) {
+    if (!item.ai_actions || typeof item.ai_actions !== "object") continue;
+    for (const [persona, action] of Object.entries(item.ai_actions as Record<string, unknown>)) {
+      if (typeof action !== "string" || !action.trim()) continue;
+      recommendedActions.push({
+        text: `[${String(item.severity).toUpperCase()}] ${String(item.headline)} | FOR: ${persona.toUpperCase()} - ${action.trim()}`,
+        sourceName: String(item.source_name || item.source || "Unknown source"),
+        date: day(item.published_at as string | null, digestDate),
+      });
+    }
+  }
+
+  const focusAreas: Record<FocusAreaKey, CitedDigestLine[]> = {
+    "charlotte-market": [],
+    "college-athletics": [],
+    "golf-premium": [],
+  };
+  for (const item of allItems) {
+    for (const focusArea of itemFocusAreas(item)) focusAreas[focusArea].push(itemLine(item, digestDate));
+  }
+
+  const ambushRadar: CitedDigestLine[] = [
+    ...((ambushResult.data ?? []) as Record<string, unknown>[]).map((row) => {
+      const sourceItem = relatedItems.get(String(row.source_item_id)) ?? {};
+      const seeded = !row.source_item_id;
       return {
-        text: entities || String(sourceItem.headline || "Sponsorship event awaiting entity review"),
+        text: `${seeded ? "[SEEDED DEMO DATA] " : ""}${String(row.headline)} | Ambusher: ${String(row.ambusher)} | Official: ${String(row.official)} | Confidence: ${Math.round(Number(row.confidence) * 100)}% | Review: ${String(row.review_state)}`,
+        sourceName: seeded
+          ? "DeepIntel Ambush Radar demo seed"
+          : String(sourceItem.source_name || sourceItem.source || "DeepIntel Ambush Radar"),
+        date: day(sourceItem.published_at as string | null, day(row.created_at as string | null, digestDate)),
+      };
+    }),
+    ...((activationsResult.data ?? []) as Record<string, unknown>[]).map((row) => ({
+      text: `${String(row.headline)} | Confidence: ${Math.round(Number(row.confidence) * 100)}% | Review: ${String(row.status)}`,
+      sourceName: String(row.source_label || "DeepIntel activation classifier"),
+      date: day(row.observed_at as string | null, day(row.created_at as string | null, digestDate)),
+    })),
+  ];
+
+  return {
+    briefingNarrative: briefingNarrative?.text ?? "",
+    topItems: topItems.map((item) => itemLine(item, digestDate)),
+    sponsorships: ((detectionsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
+      const sourceItem = relatedItems.get(String(row.source_item_id)) ?? {};
+      const entities = [row.candidate_new_brand_name, row.candidate_new_property_name].filter(Boolean).join(" x ");
+      return {
+        text: `${entities || String(sourceItem.headline || "Sponsorship event awaiting entity review")} | Review: ${String(row.review_status)}`,
         sourceName: String(sourceItem.source_name || sourceItem.source || "DeepIntel sponsorship resolver"),
         date: day(sourceItem.published_at as string | null, day(row.created_at as string | null, digestDate)),
       };
     }),
+    recommendedActions,
+    ambushRadar,
+    focusAreas,
     renewals: [
       ...((renewalsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
         const account = Array.isArray(row.accounts) ? row.accounts[0] : row.accounts;
         const accountName = account && typeof account === "object" ? (account as Record<string, unknown>).canonical_name : null;
         return {
           text: `${accountName ? `${accountName}: ` : ""}${String(row.deal_name)} renewal target ${String(row.renewal_target_date)}`,
-          sourceName: String(row.notes || "DeepIntel Deal Ops"),
+          sourceName: dealSource(row.notes),
           date: day(row.renewal_target_date as string | null, digestDate),
         };
       }),
@@ -198,7 +369,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
         const accountName = account && typeof account === "object" ? (account as Record<string, unknown>).canonical_name : null;
         return {
           text: `OVERDUE: ${accountName ? `${accountName}: ` : ""}${String(dealRecord.deal_name || "Deal task")} was due ${String(row.due_date)}`,
-          sourceName: String(dealRecord.notes || row.source || "DeepIntel Deal Ops"),
+          sourceName: dealSource(dealRecord.notes),
           date: day(row.due_date as string | null, digestDate),
         };
       }),

@@ -1,25 +1,53 @@
-<!-- Local contract sample generated from synthetic fixtures. It is not production-run evidence; production generation is blocked by the Vercel access failure recorded in the batch verification report. -->
+<!-- Synthetic renderer contract fixture. This is not production-run evidence. -->
 
 # Daily Sales Intelligence Digest
 
-Generated for 2026-07-11. File output only; no delivery or send action was performed.
+Generated for 2026-07-11. Internal delivery is controlled by the digest email gate.
+
+## Briefing narrative
+
+What matters today: act on the partner signal and monitor the renewal.
+
+Source: DeepIntel morning brief generator; Date: 2026-07-11
 
 ## Top items by severity for sales personas
 
-- [HIGH] Fixture: WNBA partner activation expands — Source: NBA PR; Date: 2026-07-11
+- [HIGH] Fixture: WNBA partner activation expands - Source: NBA PR; Date: 2026-07-11
 
 ## New sponsorship detections
 
-- Fixture Brand x Fixture Arena — Source: GlobeNewswire Sports; Date: 2026-07-10
+- Fixture Brand x Fixture Arena | Review: pending - Source: GlobeNewswire Sports; Date: 2026-07-10
 
 ## Hot leads
 
-- pending buy-signals document — Source: DeepIntel dependency registry; Date: 2026-07-11
+- No new items in this window - Source: DeepIntel digest window; Date: 2026-07-11
+
+## Top to Act On
+
+- [HIGH] Fixture signal | FOR: DAVE - Review the rights package. - Source: NBA PR; Date: 2026-07-11
+
+## Ambush radar
+
+- [SEEDED DEMO DATA] Fixture ambush | Confidence: 91% | Review: confirmed - Source: DeepIntel Ambush Radar demo seed; Date: 2026-07-11
+
+## Focus areas
+
+### charlotte-market
+
+- No new items in this window - Source: DeepIntel digest window; Date: 2026-07-11
+
+### college-athletics
+
+- [MEDIUM] College rights move - Source: ACC News; Date: 2026-07-11
+
+### golf-premium
+
+- No new items in this window - Source: DeepIntel digest window; Date: 2026-07-11
 
 ## Renewals due and overdue
 
-- DEMO-SEEDED Fixture renewal target 2026-08-01 — Source: DeepIntel Deal Ops fixture; Date: 2026-08-01
+- Fixture renewal target 2026-08-01 - Source: DeepIntel Deal Ops (DEMO-SEEDED: public knowledge, manual entry); Date: 2026-08-01
 
 ## Venue opportunities
 
-- Fixture Brand (Tier 1) is official partner at Fixture Arena — Source: DeepIntel entity graph fixture; Date: 2026-07-11
+- Fixture Brand at Fixture Arena - Source: DeepIntel entity graph fixture; Date: 2026-07-11
