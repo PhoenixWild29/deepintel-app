@@ -11,6 +11,7 @@ import { getServiceClient } from "./supabase";
 type ServiceClient = ReturnType<typeof getServiceClient>;
 type AmbushGrade = "weak" | "strong" | "strongest";
 type ClassifierStatus = "ok" | "timeout" | "parse_error" | "error";
+type MatchKind = "property" | "official" | "watchlist";
 
 const ITEM_FETCH_BATCH = 50;
 const MAX_PER_RUN = 20;
@@ -39,6 +40,7 @@ const AMBUSH_TASK_SCOPING_BLOCK = `Task scoping (additive; does not override the
 
 - For this specialized classifier call, the exact JSON schema in the Ambush classifier block replaces any general Reasoner output schema in the cached context.
 - The next user message contains the item fields followed by TRACKED_PROPERTIES. Each tracked property has category_id, label, property, and official.
+- KNOWN_COMPETITORS lists brands tracked for the category; prefer attributing the ambusher to a listed brand when the item supports it, but never force a match.
 - category_id must be one of the provided ids or an empty string.
 - Output exactly one JSON object. No code fence. No preamble. No explanation. The first character must be { and the last character must be }.`;
 
@@ -47,6 +49,23 @@ interface TrackedCategory {
   label: string;
   property: string;
   official: string;
+  context_terms: string[];
+}
+
+interface TrackedWatchlistBrand {
+  category_id: string;
+  brand: string;
+  aliases: string[];
+}
+
+interface ItemMatch {
+  kind: MatchKind;
+  categoryIds: string[];
+}
+
+interface Candidate {
+  item: ItemRow;
+  categoryIds: string[];
 }
 
 interface ItemRow {
@@ -82,6 +101,7 @@ interface ClassifierResult {
 export interface AmbushDetectStats {
   scanned: number;
   skipped_no_property: number;
+  watchlist_matched: number;
   candidates: number;
   llm_invoked: number;
   inserted: number;
@@ -113,6 +133,7 @@ function emptyStats(): AmbushDetectStats {
   return {
     scanned: 0,
     skipped_no_property: 0,
+    watchlist_matched: 0,
     candidates: 0,
     llm_invoked: 0,
     inserted: 0,
@@ -244,12 +265,22 @@ export function parseAmbushClassifierResponse(
   };
 }
 
-function buildUserPrompt(item: ItemRow, categories: TrackedCategory[]): string {
+function buildUserPrompt(
+  item: ItemRow,
+  categories: TrackedCategory[],
+  knownCompetitors: TrackedWatchlistBrand[]
+): string {
   const tracked = categories
     .map(
       (category) =>
         `- category_id: ${category.id}\n  label: ${category.label}\n  property: ${category.property}\n  official: ${category.official}`
     )
+    .join("\n");
+  const competitors = knownCompetitors
+    .map((entry) => {
+      const aliases = entry.aliases.length > 0 ? `; aliases: ${entry.aliases.join(", ")}` : "";
+      return `- category_id: ${entry.category_id}; brand: ${entry.brand}${aliases}`;
+    })
     .join("\n");
   return [
     "ITEM:",
@@ -260,6 +291,9 @@ function buildUserPrompt(item: ItemRow, categories: TrackedCategory[]): string {
     "",
     `TRACKED_PROPERTIES (${categories.length}):`,
     tracked || "(none)",
+    "",
+    `KNOWN_COMPETITORS (${knownCompetitors.length}):`,
+    competitors || "(none)",
     "",
     "Emit the verdict object now. Strict JSON only.",
   ].join("\n");
@@ -279,31 +313,69 @@ function trackedPropertyTerms(category: TrackedCategory): string[] {
   return [...terms].filter(Boolean);
 }
 
-function trackedMatchKind(
+function sameBrandName(left: string, right: string): boolean {
+  return left.trim().localeCompare(right.trim(), undefined, { sensitivity: "base" }) === 0;
+}
+
+function trackedItemMatch(
   item: ItemRow,
-  categories: TrackedCategory[]
-): "property" | "official" | null {
+  categories: TrackedCategory[],
+  watchlist: TrackedWatchlistBrand[]
+): ItemMatch | null {
   const haystack = `${item.headline}\n${item.ai_summary ?? ""}`;
-  if (
-    categories.some((category) =>
+  const propertyCategoryIds = categories
+    .filter((category) =>
       trackedPropertyTerms(category).some((term) => buildMatcher(term).test(haystack))
     )
-  ) {
-    return "property";
+    .map((category) => category.id);
+  if (propertyCategoryIds.length > 0) {
+    return { kind: "property", categoryIds: propertyCategoryIds };
   }
-  if (categories.some((category) => buildMatcher(category.official).test(haystack))) {
-    return "official";
+
+  const officialCategoryIds = categories
+    .filter((category) => buildMatcher(category.official).test(haystack))
+    .map((category) => category.id);
+  if (officialCategoryIds.length > 0) {
+    return { kind: "official", categoryIds: officialCategoryIds };
+  }
+
+  const categoriesById = new Map(categories.map((category) => [category.id, category]));
+  const watchlistCategoryIds = new Set<string>();
+  for (const entry of watchlist) {
+    const category = categoriesById.get(entry.category_id);
+    if (!category || sameBrandName(entry.brand, category.official)) continue;
+    const brandMatched = [entry.brand, ...entry.aliases]
+      .filter((term) => term.length > 0 && !sameBrandName(term, category.official))
+      .some((term) => buildMatcher(term).test(haystack));
+    const contextMatched = category.context_terms.some((term) => buildMatcher(term).test(haystack));
+    if (brandMatched && contextMatched) watchlistCategoryIds.add(category.id);
+  }
+  if (watchlistCategoryIds.size > 0) {
+    return { kind: "watchlist", categoryIds: [...watchlistCategoryIds] };
   }
   return null;
 }
 
-function hasTrackedProperty(item: ItemRow, categories: TrackedCategory[]): boolean {
-  return trackedMatchKind(item, categories) !== null;
+function trackedMatchKind(
+  item: ItemRow,
+  categories: TrackedCategory[],
+  watchlist: TrackedWatchlistBrand[] = []
+): MatchKind | null {
+  return trackedItemMatch(item, categories, watchlist)?.kind ?? null;
+}
+
+function hasTrackedProperty(
+  item: ItemRow,
+  categories: TrackedCategory[],
+  watchlist: TrackedWatchlistBrand[] = []
+): boolean {
+  return trackedItemMatch(item, categories, watchlist) !== null;
 }
 
 async function callClassifier(
   item: ItemRow,
-  categories: TrackedCategory[]
+  categories: TrackedCategory[],
+  knownCompetitors: TrackedWatchlistBrand[]
 ): Promise<ClassifierResult> {
   const abortController = new AbortController();
   const timeoutHandle = setTimeout(() => abortController.abort(), LLM_TIMEOUT_MS);
@@ -318,7 +390,9 @@ async function callClassifier(
           { type: "text", text: AMBUSH_CLASSIFIER_VERBATIM_SYSTEM_PROMPT },
           { type: "text", text: AMBUSH_TASK_SCOPING_BLOCK },
         ],
-        messages: [{ role: "user", content: buildUserPrompt(item, categories) }],
+        messages: [
+          { role: "user", content: buildUserPrompt(item, categories, knownCompetitors) },
+        ],
       },
       { signal: abortController.signal }
     );
@@ -348,17 +422,46 @@ async function fetchCategories(
   try {
     const { data, error } = await supa
       .from("ambush_categories")
-      .select("id, label, property, official");
+      .select("id, label, property, official, context_terms");
     if (error) {
       stats.errors++;
       console.warn("[ambush_detector] categories fetch error:", error.message);
       return null;
     }
-    return (data as TrackedCategory[] | null) ?? [];
+    return ((data as TrackedCategory[] | null) ?? []).map((category) => ({
+      ...category,
+      context_terms: Array.isArray(category.context_terms) ? category.context_terms : [],
+    }));
   } catch (error: unknown) {
     stats.errors++;
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[ambush_detector] categories fetch threw:", message);
+    return null;
+  }
+}
+
+async function fetchWatchlist(
+  supa: ServiceClient,
+  stats: AmbushDetectStats
+): Promise<TrackedWatchlistBrand[] | null> {
+  try {
+    const { data, error } = await supa
+      .from("ambush_watchlist")
+      .select("category_id, brand, aliases")
+      .eq("active", true);
+    if (error) {
+      stats.errors++;
+      console.warn("[ambush_detector] watchlist fetch error:", error.message);
+      return null;
+    }
+    return ((data as TrackedWatchlistBrand[] | null) ?? []).map((entry) => ({
+      ...entry,
+      aliases: Array.isArray(entry.aliases) ? entry.aliases : [],
+    }));
+  } catch (error: unknown) {
+    stats.errors++;
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn("[ambush_detector] watchlist fetch threw:", message);
     return null;
   }
 }
@@ -483,6 +586,7 @@ async function writeBatchAuditLog(
         item_count: itemCount,
         scanned: stats.scanned,
         skipped_no_property: stats.skipped_no_property,
+        watchlist_matched: stats.watchlist_matched,
         candidates: stats.candidates,
         llm_invoked: stats.llm_invoked,
         inserted: stats.inserted,
@@ -508,19 +612,24 @@ export async function detectAmbushSignals(
   const stats = emptyStats();
   const uniqueItemIds = [...new Set(itemIds.filter(Boolean))];
 
-  const categories = await fetchCategories(supa, stats);
+  const [categories, fetchedWatchlist] = await Promise.all([
+    fetchCategories(supa, stats),
+    fetchWatchlist(supa, stats),
+  ]);
   if (categories === null || categories.length === 0 || uniqueItemIds.length === 0) {
     await writeBatchAuditLog(supa, uniqueItemIds.length, stats, Date.now() - started);
     return stats;
   }
+  const watchlist = fetchedWatchlist ?? [];
 
   const [{ existing, unavailable }, items] = await Promise.all([
     fetchExistingItemIds(uniqueItemIds, supa, stats),
     fetchItems(uniqueItemIds, supa, stats),
   ]);
 
-  const propertyCandidates: ItemRow[] = [];
-  const officialOnlyCandidates: ItemRow[] = [];
+  const propertyCandidates: Candidate[] = [];
+  const officialOnlyCandidates: Candidate[] = [];
+  const watchlistCandidates: Candidate[] = [];
   for (const item of items) {
     stats.scanned++;
     if (unavailable.has(item.id)) {
@@ -530,31 +639,46 @@ export async function detectAmbushSignals(
       stats.skipped_existing++;
       continue;
     }
-    const matchKind = trackedMatchKind(item, categories);
-    if (matchKind === null) {
+    const match = trackedItemMatch(item, categories, watchlist);
+    if (match === null) {
       stats.skipped_no_property++;
       continue;
     }
     stats.candidates++;
-    if (matchKind === "property") {
-      propertyCandidates.push(item);
+    const candidate = { item, categoryIds: match.categoryIds };
+    if (match.kind === "property") {
+      propertyCandidates.push(candidate);
+    } else if (match.kind === "official") {
+      officialOnlyCandidates.push(candidate);
     } else {
-      officialOnlyCandidates.push(item);
+      stats.watchlist_matched++;
+      watchlistCandidates.push(candidate);
     }
   }
 
   // Property-derived matches get the bounded classifier budget first. The
-  // AR-3 contract also admits official-name matches, but those lower-signal
-  // candidates may use only capacity left after direct property matches.
-  const candidates = [...propertyCandidates, ...officialOnlyCandidates];
+  // Lower-signal candidates may use only capacity left after direct property
+  // and official-name matches. This keeps the bounded budget deterministic.
+  const candidates = [...propertyCandidates, ...officialOnlyCandidates, ...watchlistCandidates];
   const categoriesById = new Map(categories.map((category) => [category.id, category]));
+  const watchlistByCategory = new Map<string, TrackedWatchlistBrand[]>();
+  for (const entry of watchlist) {
+    const category = categoriesById.get(entry.category_id);
+    if (!category || sameBrandName(entry.brand, category.official)) continue;
+    const current = watchlistByCategory.get(entry.category_id) ?? [];
+    current.push(entry);
+    watchlistByCategory.set(entry.category_id, current);
+  }
   const selectedCandidates = candidates.slice(0, MAX_PER_RUN);
   for (let index = 0; index < selectedCandidates.length; index += CLASSIFIER_CONCURRENCY) {
     const batch = selectedCandidates.slice(index, index + CLASSIFIER_CONCURRENCY);
     await Promise.all(
-      batch.map(async (item) => {
+      batch.map(async ({ item, categoryIds }) => {
         stats.llm_invoked++;
-        const verdict = await callClassifier(item, categories);
+        const knownCompetitors = categoryIds.flatMap(
+          (categoryId) => watchlistByCategory.get(categoryId) ?? []
+        );
+        const verdict = await callClassifier(item, categories, knownCompetitors);
         if (verdict.status !== "ok") {
           stats.errors++;
           return;
@@ -587,5 +711,6 @@ export async function detectAmbushSignals(
 
 export const ambushDetectorTestHooks = {
   hasTrackedProperty,
+  trackedMatchKind,
   parseAmbushClassifierResponse,
 };

@@ -28,6 +28,7 @@ interface FixtureRow {
 interface FixtureData {
   ambush_categories?: FixtureRow[];
   ambush_signals?: FixtureRow[];
+  ambush_watchlist?: FixtureRow[];
   items?: FixtureRow[];
   readErrors?: Record<string, { message: string; code?: string }>;
 }
@@ -37,6 +38,7 @@ function makeSupaFixture(data: FixtureData) {
   const tableData: Record<string, FixtureRow[]> = {
     ambush_categories: data.ambush_categories ?? [],
     ambush_signals: data.ambush_signals ?? [],
+    ambush_watchlist: data.ambush_watchlist ?? [],
     items: data.items ?? [],
     audit_log: [],
   };
@@ -62,6 +64,10 @@ function makeSupaFixture(data: FixtureData) {
           },
           in(col: string, values: unknown[]) {
             filters.push({ col, values });
+            return builder;
+          },
+          eq(col: string, value: unknown) {
+            filters.push({ col, values: [value] });
             return builder;
           },
           insert(rows: FixtureRow | FixtureRow[]) {
@@ -102,6 +108,30 @@ const categories = [
     label: "PAYMENTS",
     property: "FIFA World Cup 2026",
     official: "Visa",
+    context_terms: [],
+  },
+];
+
+const beerCategory = {
+  id: "beer",
+  label: "BEER",
+  property: "FIFA World Cup",
+  official: "Budweiser",
+  context_terms: ["soccer", "football", "futbol", "World Cup", "FIFA", "watch party", "match"],
+};
+
+const beerWatchlist = [
+  {
+    category_id: "beer",
+    brand: "Modelo",
+    aliases: ["Modelo Especial", "Casa Modelo"],
+    active: true,
+  },
+  {
+    category_id: "beer",
+    brand: "Pabst Blue Ribbon",
+    aliases: ["PBR"],
+    active: true,
   },
 ];
 
@@ -231,6 +261,54 @@ describe("ambushDetectorTestHooks", () => {
       )
     ).toBe(false);
   });
+
+  it("requires a competitor brand and category context for watchlist gating", () => {
+    const brandAndContext = item({
+      headline: "Modelo launches a soccer watch party",
+      ai_summary: "The beer brand is activating around the summer tournament.",
+    });
+    const brandWithoutContext = item({
+      headline: "Modelo refreshes its packaging",
+      ai_summary: "The beer brand introduced a new can design.",
+    });
+
+    expect(
+      ambushDetectorTestHooks.trackedMatchKind(
+        brandAndContext as never,
+        [beerCategory] as never,
+        beerWatchlist as never
+      )
+    ).toBe("watchlist");
+    expect(
+      ambushDetectorTestHooks.trackedMatchKind(
+        brandWithoutContext as never,
+        [beerCategory] as never,
+        beerWatchlist as never
+      )
+    ).toBeNull();
+  });
+
+  it("matches aliases but never routes the official sponsor through watchlist gating", () => {
+    expect(
+      ambushDetectorTestHooks.trackedMatchKind(
+        item({ headline: "PBR hosts a soccer watch party", ai_summary: "" }) as never,
+        [beerCategory] as never,
+        beerWatchlist as never
+      )
+    ).toBe("watchlist");
+
+    const watchlistWithOfficial = [
+      ...beerWatchlist,
+      { category_id: "beer", brand: "Budweiser", aliases: [], active: true },
+    ];
+    expect(
+      ambushDetectorTestHooks.trackedMatchKind(
+        item({ headline: "Budweiser soccer campaign", ai_summary: "" }) as never,
+        [beerCategory] as never,
+        watchlistWithOfficial as never
+      )
+    ).toBe("official");
+  });
 });
 
 describe("detectAmbushSignals", () => {
@@ -312,6 +390,58 @@ describe("detectAmbushSignals", () => {
         },
       ],
     });
+    expect(request.system[2].text).toContain(
+      "KNOWN_COMPETITORS lists brands tracked for the category; prefer attributing the ambusher to a listed brand when the item supports it, but never force a match."
+    );
+    expect(request.messages[0].content).toContain("KNOWN_COMPETITORS (0):\n(none)");
+  });
+
+  it("classifies a watchlisted brand only when category context is present", async () => {
+    mockVerdict(
+      verdict({
+        category_id: "beer",
+        ambusher: "Modelo",
+        usage_type: "Soccer watch party",
+      })
+    );
+    const supa = fixture({
+      ambush_categories: [beerCategory],
+      ambush_watchlist: beerWatchlist,
+      items: [
+        item({
+          headline: "Modelo launches a soccer watch party",
+          ai_summary: "The beer brand is activating around the summer tournament.",
+        }),
+      ],
+    });
+
+    const stats = await detectAmbushSignals(["item-1"], supa.client as never);
+
+    expect(stats).toMatchObject({
+      scanned: 1,
+      watchlist_matched: 1,
+      candidates: 1,
+      llm_invoked: 1,
+      inserted: 1,
+      errors: 0,
+    });
+    expect(supa.inserts.ambush_signals?.[0]).toMatchObject({
+      category_id: "beer",
+      ambusher: "Modelo",
+      official: "Budweiser",
+      review_state: "pending",
+    });
+    expect(supa.inserts.audit_log?.[0]).toMatchObject({
+      args: expect.objectContaining({ watchlist_matched: 1 }),
+    });
+    const [request] = claudeCreateMock.mock.calls[0];
+    expect(request.messages[0].content).toContain("KNOWN_COMPETITORS (2):");
+    expect(request.messages[0].content).toContain(
+      "category_id: beer; brand: Modelo; aliases: Modelo Especial, Casa Modelo"
+    );
+    expect(request.messages[0].content).toContain(
+      "category_id: beer; brand: Pabst Blue Ribbon; aliases: PBR"
+    );
   });
 
   it("writes no signal for an is_ambush false verdict", async () => {
@@ -381,6 +511,29 @@ describe("detectAmbushSignals", () => {
     expect(supa.inserts.ambush_signals).toBeUndefined();
     expect(supa.inserts.audit_log?.[0]).toMatchObject({
       args: expect.objectContaining({ errors: 1, llm_invoked: 0 }),
+    });
+  });
+
+  it("keeps property detection fail-soft when the watchlist read is unavailable", async () => {
+    mockVerdict(verdict());
+    const supa = fixture({
+      readErrors: {
+        ambush_watchlist: { message: "watchlist unavailable", code: "PGRST001" },
+      },
+    });
+
+    const stats = await detectAmbushSignals(["item-1"], supa.client as never);
+
+    expect(stats).toMatchObject({
+      scanned: 1,
+      candidates: 1,
+      llm_invoked: 1,
+      inserted: 1,
+      watchlist_matched: 0,
+      errors: 1,
+    });
+    expect(supa.inserts.audit_log?.[0]).toMatchObject({
+      args: expect.objectContaining({ errors: 1, watchlist_matched: 0 }),
     });
   });
 
