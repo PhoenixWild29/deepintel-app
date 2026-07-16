@@ -109,19 +109,35 @@ const API_CATEGORIES = [
   },
 ];
 
+const LANDSCAPE_CATEGORIES = API_CATEGORIES.map((category) => ({
+  category: { id: category.id },
+  risk_factor: {
+    score: 0,
+    level: "LOW",
+    raw: 0,
+    ceiling: 134,
+    breakdown: {},
+  },
+  watchlist: [],
+}));
+
 function mockApiResponse() {
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockImplementation((_input: string, init?: RequestInit) =>
-      Promise.resolve(
-        init?.method === "POST"
-          ? { ok: true, json: async () => ({ ok: true }) }
-          : {
-              ok: true,
-              json: async () => ({ categories: API_CATEGORIES }),
-            }
-      )
-    )
+    vi.fn().mockImplementation((input: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({
+          categories:
+            input === "/api/ambush/landscape"
+              ? LANDSCAPE_CATEGORIES
+              : API_CATEGORIES,
+        }),
+      });
+    })
   );
 }
 
@@ -134,17 +150,22 @@ afterEach(() => {
 
 describe("AmbushRadar API-backed surface", () => {
   it("renders loading before populating categories returned by the API", async () => {
-    let resolveFetch!: (value: {
+    let resolveSignals!: (value: {
       json: () => Promise<{ categories: typeof API_CATEGORIES }>;
     }) => void;
     vi.stubGlobal(
       "fetch",
-      vi.fn(
-        () =>
-          new Promise((resolve) => {
-            resolveFetch = resolve;
-          })
-      )
+      vi.fn().mockImplementation((input: string) => {
+        if (input === "/api/ambush/landscape") {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ categories: LANDSCAPE_CATEGORIES }),
+          });
+        }
+        return new Promise((resolve) => {
+          resolveSignals = resolve;
+        });
+      })
     );
 
     render(React.createElement(AmbushRadar));
@@ -152,7 +173,7 @@ describe("AmbushRadar API-backed surface", () => {
     expect(screen.getByText("Loading ambush radar…")).toBeTruthy();
 
     await act(async () => {
-      resolveFetch({
+      resolveSignals({
         json: async () => ({ categories: API_CATEGORIES }),
       });
     });
@@ -168,6 +189,48 @@ describe("AmbushRadar API-backed surface", () => {
       )
     ).toBeTruthy();
     expect(fetch).toHaveBeenCalledWith("/api/ambush/signals");
+    expect(fetch).toHaveBeenCalledWith("/api/ambush/landscape");
+    expect(
+      screen.getByText(
+        "COMPETITOR & AMBUSH RADAR · LIVE PIPELINE + SEEDED CASE STUDIES"
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Competitor field not yet mapped for this category. Risk Factor activates when the watchlist is seeded."
+      )
+    ).toBeTruthy();
+  });
+
+  it("keeps the signals surface available when the landscape request fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string) => {
+        if (input === "/api/ambush/landscape") {
+          return Promise.reject(new Error("Landscape unavailable"));
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ categories: API_CATEGORIES }),
+        });
+      })
+    );
+
+    render(React.createElement(AmbushRadar));
+
+    expect(
+      await screen.findByRole("button", {
+        name: "PAYMENTS: Visa versus the field",
+      })
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Mastercard drives World Cup spend-races through local banks"
+      )
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("heading", { name: "RISK FACTOR" })
+    ).toBeNull();
   });
 
   it("traps focus in the signal dialog, closes on Escape, and restores focus", async () => {
@@ -220,7 +283,12 @@ describe("AmbushRadar API-backed surface", () => {
         }
         return Promise.resolve({
           ok: true,
-          json: async () => ({ categories: API_CATEGORIES }),
+          json: async () => ({
+            categories:
+              _input === "/api/ambush/landscape"
+                ? LANDSCAPE_CATEGORIES
+                : API_CATEGORIES,
+          }),
         });
       })
     );
