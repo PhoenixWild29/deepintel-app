@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { claudeCreateMock } = vi.hoisted(() => ({
+const { claudeCreateMock, captureSignalAssetsMock } = vi.hoisted(() => ({
   claudeCreateMock: vi.fn(),
+  captureSignalAssetsMock: vi.fn(),
+}));
+
+vi.mock("@/lib/ambush-asset-capture", () => ({
+  captureSignalAssets: captureSignalAssetsMock,
 }));
 
 vi.mock("@/lib/claude", () => ({
@@ -58,6 +63,7 @@ function makeSupaFixture(data: FixtureData) {
     client: {
       from(table: string) {
         const filters: Array<{ col: string; values: unknown[] }> = [];
+        let lastInserted: FixtureRow | null = null;
         const builder = {
           select() {
             return builder;
@@ -72,9 +78,19 @@ function makeSupaFixture(data: FixtureData) {
           },
           insert(rows: FixtureRow | FixtureRow[]) {
             const batch = Array.isArray(rows) ? rows : [rows];
-            inserts[table] = [...(inserts[table] ?? []), ...batch];
-            tableData[table] = [...(tableData[table] ?? []), ...batch];
-            return Promise.resolve({ data: null, error: null });
+            const stored = batch.map((row, index) => ({
+              ...(table === "ambush_signals" && !row.id
+                ? { id: `signal-${(tableData[table] ?? []).length + index + 1}` }
+                : {}),
+              ...row,
+            }));
+            lastInserted = stored[0] ?? null;
+            inserts[table] = [...(inserts[table] ?? []), ...stored];
+            tableData[table] = [...(tableData[table] ?? []), ...stored];
+            return builder;
+          },
+          single() {
+            return Promise.resolve({ data: lastInserted, error: null });
           },
           then<TResult1 = unknown, TResult2 = never>(
             onfulfilled?:
@@ -137,6 +153,7 @@ const beerWatchlist = [
 
 const item = (overrides: FixtureRow = {}): FixtureRow => ({
   id: "item-1",
+  url: "https://press.test/example-bank-campaign",
   headline: "Example Bank launches FIFA World Cup fan campaign",
   ai_summary:
     "Example Bank is promoting a World Cup spend-to-win campaign through its social channels.",
@@ -187,6 +204,7 @@ function mockVerdict(value: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  captureSignalAssetsMock.mockResolvedValue({ captured: 2, status: "ok" });
 });
 
 describe("parseAmbushClassifierResponse", () => {
@@ -324,6 +342,7 @@ describe("detectAmbushSignals", () => {
       candidates: 1,
       llm_invoked: 1,
       inserted: 1,
+      assets_captured: 2,
       not_ambush: 0,
       skipped_existing: 0,
       errors: 0,
@@ -365,12 +384,18 @@ describe("detectAmbushSignals", () => {
       args: expect.objectContaining({
         correlation_id: stats.correlation_id,
         inserted: 1,
+        assets_captured: 2,
         errors: 0,
       }),
       security_flags: [],
     });
 
     expect(claudeCreateMock).toHaveBeenCalledTimes(1);
+    expect(captureSignalAssetsMock).toHaveBeenCalledWith(
+      "signal-1",
+      "https://press.test/example-bank-campaign",
+      supa.client
+    );
     const [request] = claudeCreateMock.mock.calls[0];
     expect(request).toMatchObject({
       model: "test-model",

@@ -5,6 +5,7 @@
 // candidates per invocation, and writes only pending review candidates.
 
 import { randomUUID } from "node:crypto";
+import { captureSignalAssets } from "./ambush-asset-capture";
 import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
 import { getServiceClient } from "./supabase";
 
@@ -70,6 +71,7 @@ interface Candidate {
 
 interface ItemRow {
   id: string;
+  url: string | null;
   headline: string;
   ai_summary: string | null;
   source_name: string | null;
@@ -105,6 +107,7 @@ export interface AmbushDetectStats {
   candidates: number;
   llm_invoked: number;
   inserted: number;
+  assets_captured: number;
   not_ambush: number;
   skipped_existing: number;
   errors: number;
@@ -137,6 +140,7 @@ function emptyStats(): AmbushDetectStats {
     candidates: 0,
     llm_invoked: 0,
     inserted: 0,
+    assets_captured: 0,
     not_ambush: 0,
     skipped_existing: 0,
     errors: 0,
@@ -510,7 +514,7 @@ async function fetchItems(
     try {
       const { data, error } = await supa
         .from("items")
-        .select("id, headline, ai_summary, source_name, published_at")
+        .select("id, url, headline, ai_summary, source_name, published_at")
         .in("id", chunk);
       if (error) {
         stats.errors++;
@@ -533,9 +537,9 @@ async function insertPendingSignal(
   verdict: ClassifierResult,
   supa: ServiceClient,
   stats: AmbushDetectStats
-): Promise<void> {
+): Promise<string | null> {
   try {
-    const { error } = await supa.from("ambush_signals").insert({
+    const insert = supa.from("ambush_signals").insert({
       slug: null,
       source_item_id: item.id,
       category_id: category.id,
@@ -556,8 +560,10 @@ async function insertPendingSignal(
       review_state: "pending",
       sort_order: 1000,
     });
+    const { data, error } = await insert.select("id").single();
     if (!error) {
       stats.inserted++;
+      return typeof data?.id === "string" ? data.id : null;
     } else if (error.code === "23505") {
       stats.skipped_existing++;
     } else {
@@ -569,6 +575,7 @@ async function insertPendingSignal(
     const message = error instanceof Error ? error.message : String(error);
     console.warn("[ambush_detector] signal insert threw:", message);
   }
+  return null;
 }
 
 async function writeBatchAuditLog(
@@ -590,6 +597,7 @@ async function writeBatchAuditLog(
         candidates: stats.candidates,
         llm_invoked: stats.llm_invoked,
         inserted: stats.inserted,
+        assets_captured: stats.assets_captured,
         not_ambush: stats.not_ambush,
         skipped_existing: stats.skipped_existing,
         errors: stats.errors,
@@ -700,7 +708,11 @@ export async function detectAmbushSignals(
           stats.not_ambush++;
           return;
         }
-        await insertPendingSignal(item, category, verdict, supa, stats);
+        const signalId = await insertPendingSignal(item, category, verdict, supa, stats);
+        if (signalId && item.url) {
+          const capture = await captureSignalAssets(signalId, item.url, supa);
+          stats.assets_captured += capture.captured;
+        }
       })
     );
   }

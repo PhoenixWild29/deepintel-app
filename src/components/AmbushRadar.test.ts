@@ -57,6 +57,16 @@ const API_CATEGORIES = [
         corroboration: "Multiple partner banks.",
         calibration: "Strongest-grade exemplar.",
         reviewState: "confirmed",
+        media_assets: [
+          {
+            kind: "image",
+            url: "https://cdn.test/mastercard.jpg",
+            caption: "Mastercard campaign creative",
+            source_channel: "press.test",
+            verified: false,
+            captured_at: "2026-07-16T12:00:00Z",
+          },
+        ],
       },
       {
         id: "pay-paypal",
@@ -82,6 +92,7 @@ const API_CATEGORIES = [
         corroboration: "Sustained engagement.",
         calibration: "Pending reviewer calibration.",
         reviewState: "pending",
+        media_assets: [],
       },
     ],
     activation: {
@@ -249,6 +260,9 @@ describe("AmbushRadar API-backed surface", () => {
     const closeButton = within(dialog).getByRole("button", { name: "Close" });
 
     expect(document.activeElement).toBe(closeButton);
+    expect(within(trigger).getByText("CREATIVE CAPTURED")).toBeTruthy();
+    expect(within(dialog).getByText("CAPTURED CREATIVE")).toBeTruthy();
+    expect(within(dialog).getByRole("img", { name: "Mastercard campaign creative" })).toBeTruthy();
     expect(
       within(dialog).queryByRole("button", { name: "Confirm ambush" })
     ).toBeNull();
@@ -303,6 +317,7 @@ describe("AmbushRadar API-backed surface", () => {
     const dialog = screen.getByRole("dialog", {
       name: /PayPal leads payment-brand engagement/i,
     });
+    expect(within(dialog).queryByText("CAPTURED CREATIVE")).toBeNull();
     const confirm = within(dialog).getByRole("button", {
       name: "Confirm ambush",
     });

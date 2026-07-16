@@ -23,12 +23,18 @@ const signal = (id: string, category_id: string, ambusher: string) => ({
   reasoning: "Reasoning", provenance: [{ channel: "Press", verified: true, note: "Report" }],
   corroboration: "Corroborated", review_state: "pending",
 });
+const assets = [{
+  signal_id: "sig-beer", kind: "image", url: "https://cdn.test/beer.jpg",
+  caption: "Beer campaign", source_channel: "press.test", verified: false,
+  captured_at: "2026-07-16T17:00:00Z",
+}];
 
 function setDatabaseRows() {
   const rows: Record<string, unknown[]> = {
     ambush_categories: categories,
     ambush_watchlist: watchlist,
     ambush_signals: [signal("sig-pay", "payments", "PayPal"), signal("sig-beer", "beer", "Modelo")],
+    ambush_signal_assets: assets,
   };
   const from = vi.fn((table: string) => ({
     select: vi.fn().mockResolvedValue({ data: rows[table], error: null }),
@@ -48,7 +54,7 @@ describe("getAmbushLandscape", () => {
     const from = setDatabaseRows();
     const result = await getAmbushLandscape();
 
-    expect(from).toHaveBeenCalledTimes(3);
+    expect(from).toHaveBeenCalledTimes(4);
     expect(result.map((entry) => [entry.category.id, entry.signals.map((s) => s.id)])).toEqual([
       ["payments", ["sig-pay"]],
       ["beer", ["sig-beer"]],
@@ -70,9 +76,18 @@ describe("getAmbushLandscape", () => {
         { brand: "Guinness", stratum: "strong", weight: 5, active: true },
         { brand: "Craft Beer", stratum: "boutique", weight: 0.5, active: true },
       ],
-      signals: [expect.objectContaining({ id: "sig-beer", ambusher: "Modelo", confidence: 0.8 })],
+      signals: [expect.objectContaining({
+        id: "sig-beer", ambusher: "Modelo", confidence: 0.8,
+        media_assets: [expect.objectContaining({ url: "https://cdn.test/beer.jpg" })],
+      })],
       generated_at: "2026-07-16T18:00:00.000Z",
     });
+  });
+
+  it("defaults signals without captured assets to an empty array", async () => {
+    setDatabaseRows();
+    const result = await getAmbushLandscape("payments");
+    expect(result[0].signals[0].media_assets).toEqual([]);
   });
 
   it("filters to one category", async () => {

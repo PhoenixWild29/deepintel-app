@@ -6,6 +6,16 @@ export interface AmbushProvenance {
   note: string;
 }
 
+export interface AmbushMediaAsset {
+  kind: string;
+  url: string;
+  caption: string;
+  source_channel: string;
+  verified: boolean;
+  captured_at: string;
+}
+type AmbushMediaRow = AmbushMediaAsset & { signal_id: string };
+
 export interface AmbushSignal {
   id: string;
   recordId: string;
@@ -24,6 +34,7 @@ export interface AmbushSignal {
   corroboration: string;
   calibration: string;
   reviewState: string;
+  media_assets: AmbushMediaAsset[];
 }
 
 export interface AmbushCategory {
@@ -40,7 +51,11 @@ export interface AmbushCategory {
 
 export async function getAmbushCategories(): Promise<AmbushCategory[]> {
   const db = getServiceClient();
-  const [{ data: cats, error: catErr }, { data: sigs, error: sigErr }] =
+  const [
+    { data: cats, error: catErr },
+    { data: sigs, error: sigErr },
+    { data: assets, error: assetErr },
+  ] =
     await Promise.all([
       db
         .from("ambush_categories")
@@ -50,9 +65,18 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
         .from("ambush_signals")
         .select("*")
         .order("sort_order", { ascending: true }),
+      db
+        .from("ambush_signal_assets")
+        .select("signal_id, kind, url, caption, source_channel, verified, captured_at"),
     ]);
   if (catErr) throw catErr;
   if (sigErr) throw sigErr;
+  if (assetErr) throw assetErr;
+
+  const assetsBySignal = new Map<string, AmbushMediaAsset[]>();
+  for (const { signal_id, ...asset } of (assets ?? []) as AmbushMediaRow[]) {
+    assetsBySignal.set(signal_id, [...(assetsBySignal.get(signal_id) ?? []), asset]);
+  }
 
   const byCat = new Map<string, AmbushSignal[]>();
   for (const s of sigs ?? []) {
@@ -75,6 +99,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
       corroboration: s.corroboration,
       calibration: s.calibration,
       reviewState: s.review_state,
+      media_assets: assetsBySignal.get(s.id) ?? [],
     });
     byCat.set(s.category_id, arr);
   }
