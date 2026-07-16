@@ -10,7 +10,10 @@ interface Query {
   q: string;
   category: RawItem["source_category"];
   tags: string[];
+  focusArea?: FocusArea;
 }
+
+type FocusArea = "charlotte-market" | "college-athletics" | "golf-premium";
 
 const CORE_QUERIES: Query[] = [
   { q: '"Wells Fargo" sponsorship', category: "client", tags: ["wells-fargo"] },
@@ -64,6 +67,41 @@ const EXPANSION_QUERIES: Query[] = [
   { q: '"Sports Business Journal" Europe sponsorship', category: "deals", tags: ["sbj-europe", "paywall-proxy"] },
 ];
 
+const FOCUS_AREA_QUERY_GROUPS: Record<FocusArea, Query[]> = {
+  "charlotte-market": [
+    { q: '"Carolina Panthers" sponsorship OR partnership', category: "deals", tags: ["panthers"], focusArea: "charlotte-market" },
+    { q: '"Charlotte Hornets" sponsorship OR partnership', category: "deals", tags: ["hornets"], focusArea: "charlotte-market" },
+    { q: '"Charlotte Knights" sponsorship OR partnership', category: "deals", tags: ["knights"], focusArea: "charlotte-market" },
+    { q: '"Charlotte Checkers" sponsorship OR partnership', category: "deals", tags: ["checkers"], focusArea: "charlotte-market" },
+    { q: '"Charlotte FC" sponsorship OR partnership', category: "deals", tags: ["charlotte-fc"], focusArea: "charlotte-market" },
+    { q: '"Charlotte Motor Speedway" sponsorship OR partnership', category: "deals", tags: ["charlotte-motor-speedway"], focusArea: "charlotte-market" },
+    { q: '("Queens University of Charlotte" OR "Queens Royals") sponsorship', category: "property", tags: ["queens"], focusArea: "charlotte-market" },
+    { q: '("Davidson College" OR "Davidson Wildcats") sponsorship', category: "property", tags: ["davidson"], focusArea: "charlotte-market" },
+    { q: '("UNC Charlotte" OR "Charlotte 49ers") sponsorship', category: "property", tags: ["unc-charlotte"], focusArea: "charlotte-market" },
+    { q: 'Charlotte (venue OR arena OR stadium) (sponsorship OR "sports business")', category: "property", tags: ["charlotte", "venues"], focusArea: "charlotte-market" },
+  ],
+  "college-athletics": [
+    { q: 'ACC sponsorship OR "official partner"', category: "deals", tags: ["acc"], focusArea: "college-athletics" },
+    { q: 'SEC sponsorship OR "official partner"', category: "deals", tags: ["sec"], focusArea: "college-athletics" },
+    { q: '"Big Ten" sponsorship OR "official partner"', category: "deals", tags: ["big-ten"], focusArea: "college-athletics" },
+    { q: '"Big 12" sponsorship OR "official partner"', category: "deals", tags: ["big-12"], focusArea: "college-athletics" },
+    { q: '"NIL deal" college OR collegiate', category: "athlete", tags: ["nil", "deals"], focusArea: "college-athletics" },
+    { q: '"College Football Playoff" sponsorship', category: "deals", tags: ["college-football-playoff"], focusArea: "college-athletics" },
+    { q: 'college ("naming rights" OR "multimedia rights")', category: "property", tags: ["college-rights"], focusArea: "college-athletics" },
+  ],
+  "golf-premium": [
+    { q: '"PGA TOUR" sponsorship OR "official partner"', category: "deals", tags: ["pga-tour"], focusArea: "golf-premium" },
+    { q: 'LPGA sponsorship OR "official partner"', category: "deals", tags: ["lpga"], focusArea: "golf-premium" },
+    { q: '"LIV Golf" sponsorship OR partnership', category: "deals", tags: ["liv-golf"], focusArea: "golf-premium" },
+    { q: '(Masters OR "U.S. Open" OR "The Open Championship" OR "PGA Championship") sponsorship', category: "deals", tags: ["golf-majors"], focusArea: "golf-premium" },
+    { q: 'golf hospitality sponsorship', category: "deals", tags: ["golf-hospitality"], focusArea: "golf-premium" },
+    { q: 'golf ("premium event" OR "premium-event") sponsorship', category: "deals", tags: ["premium-events"], focusArea: "golf-premium" },
+    { q: 'golf "tournament title sponsorship"', category: "deals", tags: ["title-sponsorship"], focusArea: "golf-premium" },
+  ],
+};
+
+const FOCUS_AREA_QUERIES = Object.values(FOCUS_AREA_QUERY_GROUPS).flat();
+
 // Eight client/market queries remain fixed. Four rotating slots retain A2
 // league/paywall-proxy coverage while bounding the per-run request volume.
 const QUERY_BUDGET = 12;
@@ -73,7 +111,7 @@ const ROTATING_PER_RUN = QUERY_BUDGET - CORE_QUERIES.length;
 const ROTATION_WINDOW_MS = 4 * 60 * 60 * 1000;
 
 function selectQueriesForRun(atMs = Date.now()): Query[] {
-  const pool = [...EXISTING_ROTATING_QUERIES, ...EXPANSION_QUERIES];
+  const pool = [...EXISTING_ROTATING_QUERIES, ...EXPANSION_QUERIES, ...FOCUS_AREA_QUERIES];
   const slot = Math.floor(atMs / ROTATION_WINDOW_MS);
   const start = (slot * ROTATING_PER_RUN) % pool.length;
   const rotating = Array.from(
@@ -143,7 +181,10 @@ function transform(rss: RssItem, query: Query): RawItem {
     headline: String(rss.title || "").trim(),
     raw_summary: cleanDesc,
     published_at: new Date(rss.pubDate || Date.now()).toISOString(),
-    tags: query.tags,
+    tags: Array.from(new Set([
+      ...query.tags,
+      ...(query.focusArea ? [query.focusArea, `focus-area:${query.focusArea}`] : []),
+    ])),
   };
 }
 
@@ -168,9 +209,12 @@ export async function fetchGoogleNews(): Promise<RawItem[]> {
 
 export const googleNewsTestHooks = {
   expansionQueries: EXPANSION_QUERIES,
+  focusAreaQueryGroups: FOCUS_AREA_QUERY_GROUPS,
+  rotatingPoolLength: EXISTING_ROTATING_QUERIES.length + EXPANSION_QUERIES.length + FOCUS_AREA_QUERIES.length,
   queryBudget: QUERY_BUDGET,
   perQueryLimit: PER_QUERY_LIMIT,
   fetchResultCap: FETCH_RESULT_CAP,
   rotationWindowMs: ROTATION_WINDOW_MS,
   selectQueriesForRun,
+  transform,
 };
