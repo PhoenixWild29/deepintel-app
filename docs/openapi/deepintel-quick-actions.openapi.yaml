@@ -1,13 +1,14 @@
-openapi: 3.1.0
+openapi: 3.0.3
 info:
   title: DeepIntel Read-Only Sales Intelligence Actions
-  version: 0.1.0
+  version: 0.2.0
   description: >-
-    Read-only preparation contract for a future Amazon Quick Action connector.
-    This file does not create or link a connector. Every response includes
-    source names and dates, and every authorized call is audit-logged.
+    Read-only contract for the Amazon Quick custom connector. All six operations
+    use the dedicated bearer service token, return cited records, disable response
+    caching, and write a metadata-only audit entry. The API has no write operation
+    and no outreach send path.
 servers:
-  - url: https://REPLACE_WITH_SPORTSBIZ_OWNED_DEEPINTEL_HOST
+  - url: https://deepintel-app.vercel.app
 security:
   - bearerAuth: []
 paths:
@@ -18,56 +19,104 @@ paths:
       parameters:
         - $ref: '#/components/parameters/query'
       responses:
-        '200': { $ref: '#/components/responses/ActionResponse' }
+        '200':
+          description: Matching items and reviewed knowledge
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AskResponse' }
         '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-account-portfolio:
     get:
       operationId: getAccountPortfolio
       summary: Get sponsorship and activation portfolio for an account
+      description: Supply exactly one usable account identifier. If both are supplied, account_id takes precedence.
       parameters:
         - $ref: '#/components/parameters/accountId'
         - $ref: '#/components/parameters/accountName'
       responses:
-        '200': { $ref: '#/components/responses/ActionResponse' }
+        '200':
+          description: Account, brands, sponsorships, and activation flags
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AccountPortfolioResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-people:
     get:
       operationId: getAccountPeople
       summary: Get verified decision-makers and reviewed warm paths
+      description: Supply exactly one usable account identifier. If both are supplied, account_id takes precedence.
       parameters:
         - $ref: '#/components/parameters/accountId'
         - $ref: '#/components/parameters/accountName'
       responses:
-        '200': { $ref: '#/components/responses/ActionResponse' }
+        '200':
+          description: Canonical people and non-pending warm paths for the account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PeopleResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-renewals:
     get:
       operationId: getRenewals
       summary: Get upcoming, overdue, and escalated Deal Ops records
       responses:
-        '200': { $ref: '#/components/responses/ActionResponse' }
+        '200':
+          description: Active renewals in the next 200 days plus overdue and aged tasks
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RenewalsResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
   /api/actions/get-comms-history:
     get:
       operationId: getAccountCommsHistory
       summary: Get prior reviewed outreach touches for an account
+      description: Returns at most 50 stored touches. This operation cannot send outreach.
       parameters:
         - $ref: '#/components/parameters/accountId'
         - $ref: '#/components/parameters/accountName'
       responses:
-        '200': { $ref: '#/components/responses/ActionResponse' }
+        '200':
+          description: Prior reviewed outreach records for the account
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommsHistoryResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
         '401': { $ref: '#/components/responses/ErrorResponse' }
         '404': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
+  /api/actions/get-ambush-signals:
+    get:
+      operationId: getAmbushSignals
+      summary: Get ambush and activation signals with review status
+      description: >-
+        Returns at most 100 curated Ambush Radar records and 100 live
+        activation-classifier records. Dismissed ambush records and rejected or
+        archived activation records are excluded. Seeded Ambush Radar demo rows
+        are explicitly identified by seeded_demo_data.
+      responses:
+        '200':
+          description: Ambush and activation signal collections
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AmbushSignalsResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '503': { $ref: '#/components/responses/ErrorResponse' }
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: opaque-service-token
-      description: QUICK_ACTION_SERVICE_TOKEN; must be distinct from CRON_SECRET.
+      description: QUICK_ACTION_SERVICE_TOKEN. It must contain at least 32 characters and differ from CRON_SECRET.
   parameters:
     query:
       name: q
@@ -85,39 +134,276 @@ components:
       in: query
       required: false
       schema: { type: string, maxLength: 200 }
-      description: Exact canonical account name; supply account_id or account_name.
+      description: Exact canonical account name. Supply account_id or account_name.
   schemas:
+    NullableString: { type: string, nullable: true }
+    NullableDate: { type: string, format: date, nullable: true }
+    NullableDateTime: { type: string, format: date-time, nullable: true }
+    NullableUri: { type: string, format: uri, nullable: true }
     Citation:
       type: object
       required: [source_name, source_date, source_url]
       properties:
         source_name: { type: string }
         source_date: { type: string, format: date }
-        source_url: { type: [string, 'null'], format: uri }
-    ActionEnvelope:
+        source_url: { $ref: '#/components/schemas/NullableUri' }
+      additionalProperties: false
+    EnvelopeBase:
       type: object
       required: [action, request_id, generated_at, data, citations, record_count]
       properties:
-        action: { type: string }
+        action:
+          type: string
+          enum: [ask, get-account-portfolio, get-people, get-renewals, get-comms-history, get-ambush-signals]
         request_id: { type: string, format: uuid }
         generated_at: { type: string, format: date-time }
-        data: { type: object, additionalProperties: true }
         citations:
           type: array
           items: { $ref: '#/components/schemas/Citation' }
         record_count: { type: integer, minimum: 0 }
+    Account:
+      type: object
+      required: [id, canonical_name]
+      properties:
+        id: { type: string, format: uuid }
+        canonical_name: { type: string }
+        domain: { $ref: '#/components/schemas/NullableString' }
+        industry: { $ref: '#/components/schemas/NullableString' }
+        region: { $ref: '#/components/schemas/NullableString' }
+        is_anchor: { type: boolean }
+    CitedRecord:
+      type: object
+      required: [source_name, source_date, source_url]
+      properties:
+        source_name: { type: string }
+        source_date: { type: string, format: date }
+        source_url: { $ref: '#/components/schemas/NullableUri' }
+    AskRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, kind, title, summary]
+          properties:
+            id: { type: string, format: uuid }
+            kind: { type: string, enum: [item, knowledge_item] }
+            title: { type: string }
+            summary: { type: string }
+            severity: { $ref: '#/components/schemas/NullableString' }
+            verification_status: { $ref: '#/components/schemas/NullableString' }
+    AskResponse:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeBase'
+        - type: object
+          properties:
+            action: { type: string, enum: [ask] }
+            data:
+              type: object
+              required: [query, results]
+              properties:
+                query: { type: string }
+                results: { type: array, items: { $ref: '#/components/schemas/AskRecord' } }
+    Brand:
+      type: object
+      required: [id, canonical_name]
+      properties:
+        id: { type: string, format: uuid }
+        canonical_name: { type: string }
+        vertical: { $ref: '#/components/schemas/NullableString' }
+        public_website: { $ref: '#/components/schemas/NullableUri' }
+    SponsorshipRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, property, designation, status]
+          properties:
+            id: { type: string, format: uuid }
+            property: { type: string }
+            designation: { type: string }
+            status: { type: string }
+            start_date: { $ref: '#/components/schemas/NullableDate' }
+            end_date: { $ref: '#/components/schemas/NullableDate' }
+            renewal_target_date: { $ref: '#/components/schemas/NullableDate' }
+    PortfolioActivationRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, asset_kind, headline, summary, status]
+          properties:
+            id: { type: string, format: uuid }
+            asset_kind: { type: string }
+            headline: { type: string }
+            summary: { type: string }
+            status: { type: string, enum: [review_pending, confirmed, rejected, archived] }
+    AccountPortfolioResponse:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeBase'
+        - type: object
+          properties:
+            action: { type: string, enum: [get-account-portfolio] }
+            data:
+              type: object
+              required: [account, brands, sponsorships, activation_flags]
+              properties:
+                account: { $ref: '#/components/schemas/Account' }
+                brands: { type: array, items: { $ref: '#/components/schemas/Brand' } }
+                sponsorships: { type: array, items: { $ref: '#/components/schemas/SponsorshipRecord' } }
+                activation_flags: { type: array, items: { $ref: '#/components/schemas/PortfolioActivationRecord' } }
+    PersonRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, name]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            title: { $ref: '#/components/schemas/NullableString' }
+            department: { $ref: '#/components/schemas/NullableString' }
+            seniority: { $ref: '#/components/schemas/NullableString' }
+    WarmPathRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, status, relationship_strength, elements]
+          properties:
+            id: { type: string, format: uuid }
+            status: { type: string }
+            relationship_strength: { type: number }
+            elements: { type: array, items: { type: object, additionalProperties: true } }
+    PeopleResponse:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeBase'
+        - type: object
+          properties:
+            action: { type: string, enum: [get-people] }
+            data:
+              type: object
+              required: [account, people, warm_paths]
+              properties:
+                account: { $ref: '#/components/schemas/Account' }
+                people: { type: array, items: { $ref: '#/components/schemas/PersonRecord' } }
+                warm_paths: { type: array, items: { $ref: '#/components/schemas/WarmPathRecord' } }
+    RenewalRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [deal_id, deal_name, account_name, renewal_target_date]
+          properties:
+            deal_id: { type: string, format: uuid }
+            deal_name: { type: string }
+            account_name: { type: string }
+            end_date: { $ref: '#/components/schemas/NullableDate' }
+            renewal_target_date: { type: string, format: date }
+            amount: { type: number, nullable: true }
+            currency: { $ref: '#/components/schemas/NullableString' }
+    RenewalTaskRecord:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [task_id, deal_id, deal_name, account_name, due_date, status]
+          properties:
+            task_id: { type: string, format: uuid }
+            deal_id: { type: string, format: uuid, nullable: true }
+            deal_name: { type: string }
+            account_name: { type: string }
+            due_date: { type: string, format: date }
+            status: { type: string }
+            escalation_state: { $ref: '#/components/schemas/NullableString' }
+    RenewalsResponse:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeBase'
+        - type: object
+          properties:
+            action: { type: string, enum: [get-renewals] }
+            data:
+              type: object
+              required: [upcoming, overdue, escalated]
+              properties:
+                upcoming: { type: array, items: { $ref: '#/components/schemas/RenewalRecord' } }
+                overdue: { type: array, items: { $ref: '#/components/schemas/RenewalTaskRecord' } }
+                escalated: { type: array, items: { $ref: '#/components/schemas/RenewalTaskRecord' } }
+    CommsTouch:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, subject, angle_summary, outreach_markdown, persona_id, persona_name]
+          properties:
+            id: { type: string, format: uuid }
+            subject: { type: string }
+            angle_summary: { type: string }
+            outreach_markdown: { type: string }
+            persona_id: { type: string }
+            persona_name: { $ref: '#/components/schemas/NullableString' }
+    CommsHistoryResponse:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeBase'
+        - type: object
+          properties:
+            action: { type: string, enum: [get-comms-history] }
+            data:
+              type: object
+              required: [account, touches]
+              properties:
+                account: { $ref: '#/components/schemas/Account' }
+                touches: { type: array, items: { $ref: '#/components/schemas/CommsTouch' } }
+    AmbushSignal:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, signal_type, seeded_demo_data, category_id, ambusher, official, grade, confidence, usage_type, headline, summary, review_status, reviewed_at]
+          properties:
+            id: { type: string, format: uuid }
+            signal_type: { type: string, enum: [ambush] }
+            seeded_demo_data:
+              type: boolean
+              description: True when source_item_id is null, identifying seeded demo content rather than live intelligence.
+            category_id: { type: string }
+            ambusher: { type: string }
+            official: { type: string }
+            grade: { type: string, enum: [weak, strong, strongest] }
+            confidence: { type: number, minimum: 0, maximum: 1 }
+            usage_type: { type: string }
+            headline: { type: string }
+            summary: { type: string }
+            review_status: { type: string, enum: [pending, confirmed, dismissed] }
+            reviewed_at: { $ref: '#/components/schemas/NullableDateTime' }
+    ActivationSignal:
+      allOf:
+        - $ref: '#/components/schemas/CitedRecord'
+        - type: object
+          required: [id, signal_type, property_id, brand_id, sponsorship_id, is_ambush_candidate, asset_kind, headline, summary, confidence, review_status, reviewed_at]
+          properties:
+            id: { type: string, format: uuid }
+            signal_type: { type: string, enum: [activation] }
+            property_id: { type: string, format: uuid }
+            brand_id: { type: string, format: uuid }
+            sponsorship_id: { type: string, format: uuid, nullable: true }
+            is_ambush_candidate: { type: boolean }
+            asset_kind: { type: string, enum: [commercial_collateral, in_store_promotion, outdoor_advertising, broadcast_spot, digital_campaign, athlete_ambassador, event_presence, other] }
+            headline: { type: string }
+            summary: { type: string }
+            confidence: { type: number, minimum: 0, maximum: 1 }
+            review_status: { type: string, enum: [review_pending, confirmed, rejected, archived] }
+            reviewed_at: { $ref: '#/components/schemas/NullableDateTime' }
+    AmbushSignalsResponse:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeBase'
+        - type: object
+          properties:
+            action: { type: string, enum: [get-ambush-signals] }
+            data:
+              type: object
+              required: [ambush_signals, activation_signals]
+              properties:
+                ambush_signals: { type: array, items: { $ref: '#/components/schemas/AmbushSignal' } }
+                activation_signals: { type: array, items: { $ref: '#/components/schemas/ActivationSignal' } }
     Error:
       type: object
       required: [error, request_id]
       properties:
         error: { type: string }
         request_id: { type: string, format: uuid }
+      additionalProperties: false
   responses:
-    ActionResponse:
-      description: Cited read-only action response
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/ActionEnvelope' }
     ErrorResponse:
       description: Fail-closed error response
       content:
