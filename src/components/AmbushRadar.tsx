@@ -18,6 +18,8 @@
 // surface wires to real feeds without a UI rewrite.
 
 import { useEffect, useRef, useState } from "react";
+import { RiskFactorPanel } from "@/components/RiskFactorPanel";
+import type { RiskFactor } from "@/lib/ambush-risk";
 
 type Grade = "weak" | "strong" | "strongest";
 type ReviewState = "pending" | "confirmed" | "dismissed";
@@ -72,6 +74,17 @@ interface Category {
   bars: ScoreBar[];
   signals: Signal[];
   activation: Activation;
+}
+
+interface LandscapeCategory {
+  category: { id: string };
+  risk_factor: RiskFactor;
+  watchlist: Array<{ active: boolean }>;
+}
+
+interface RiskContext {
+  riskFactor: RiskFactor;
+  watchlist: Array<{ active: boolean }>;
 }
 
 const GRADE: Record<Grade, { label: string; chip: string; dot: string }> = {
@@ -417,6 +430,9 @@ function ActivationPanel({ activation }: { activation: Activation }) {
 
 export default function AmbushRadar() {
   const [categories, setCategories] = useState<Category[]>([]);
+  const [landscapeByCategory, setLandscapeByCategory] = useState<
+    Record<string, RiskContext>
+  >({});
   const [loading, setLoading] = useState(true);
   const [activeCat, setActiveCat] = useState<string | null>(null);
   const [openSignalId, setOpenSignalId] = useState<string | null>(null);
@@ -451,17 +467,46 @@ export default function AmbushRadar() {
   };
 
   useEffect(() => {
-    fetch("/api/ambush/signals")
-      .then((r) => r.json())
-      .then((j) => {
-        const cats: Category[] = Array.isArray(j.categories)
-          ? j.categories
+    let cancelled = false;
+    const signalsRequest = fetch("/api/ambush/signals").then((r) => r.json());
+    const landscapeRequest = fetch("/api/ambush/landscape")
+      .then((r) => {
+        if (!r.ok) throw new Error("Landscape unavailable");
+        return r.json();
+      })
+      .catch(() => null);
+
+    Promise.all([signalsRequest, landscapeRequest])
+      .then(([signalsJson, landscapeJson]) => {
+        if (cancelled) return;
+        const cats: Category[] = Array.isArray(signalsJson.categories)
+          ? signalsJson.categories
           : [];
+        const landscapeCategories: LandscapeCategory[] = Array.isArray(
+          landscapeJson?.categories
+        )
+          ? landscapeJson.categories
+          : [];
+        const nextRiskByCategory: Record<string, RiskContext> = {};
+        for (const entry of landscapeCategories) {
+          if (!entry?.category?.id || !entry.risk_factor) continue;
+          nextRiskByCategory[entry.category.id] = {
+            riskFactor: entry.risk_factor,
+            watchlist: Array.isArray(entry.watchlist) ? entry.watchlist : [],
+          };
+        }
         setCategories(cats);
+        setLandscapeByCategory(nextRiskByCategory);
         setActiveCat(cats[0]?.id ?? null);
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const category =
@@ -498,7 +543,7 @@ export default function AmbushRadar() {
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-rose-500 to-transparent"></div>
         <div className="absolute -right-16 -top-16 w-64 h-64 bg-rose-500/10 rounded-full blur-3xl"></div>
         <div className="relative">
-          <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">COMPETITOR & AMBUSH RADAR · SEEDED DEMO</div>
+          <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">COMPETITOR & AMBUSH RADAR · LIVE PIPELINE + SEEDED CASE STUDIES</div>
           <h1 className="font-display text-4xl tracking-wide text-white mb-3">WHO IS OUT-SHOUTING THE SPONSOR?</h1>
           <p className="text-stadium-text/80 leading-relaxed max-w-3xl">
             The outward mirror of the DeepIntel framework: the same source agents, entity graph, rights layer, and review-gated classifier, pointed at the competitor problem. Monitor how non-sponsors exploit a property in real time, measure the mindshare they steal, and separate brand-led ambush from organic content before anything is named.
@@ -528,6 +573,15 @@ export default function AmbushRadar() {
           </button>
         ))}
       </div>
+
+      {landscapeByCategory[category.id] && (
+        <RiskFactorPanel
+          riskFactor={landscapeByCategory[category.id].riskFactor}
+          watchlistCount={landscapeByCategory[category.id].watchlist.filter(
+            (row) => row.active
+          ).length}
+        />
+      )}
 
       {/* Scorecard */}
       <Scorecard category={category} />
