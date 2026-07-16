@@ -108,4 +108,14 @@ describe("deliverDigestEmail", () => {
     expect(deps.client.send).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(result)).not.toContain(enabledEnv.RESEND_API_KEY);
   });
+
+  it("records a fallback error and reports sent but unaudited after audit failure", async () => {
+    const deps = dependencies([200]);
+    deps.store.recordDelivered.mockRejectedValueOnce(new Error("audit unavailable"));
+
+    const result = await deliverDigestEmail(digest, { ...deps, env: enabledEnv });
+
+    expect(result).toEqual({ status: "sent_unaudited", error: "sent_but_delivery_audit_failed" });
+    expect(deps.store.recordError).toHaveBeenCalledWith(digest.id, "sent_but_delivery_audit_failed");
+  });
 });

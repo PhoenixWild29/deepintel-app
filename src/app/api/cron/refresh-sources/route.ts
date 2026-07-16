@@ -69,9 +69,14 @@ function handle(req: NextRequest) {
         let digest: Record<string, unknown>;
         try {
           const generated = await generateSalesIntelDigest("scheduled");
-          const delivery = generated.reused
-            ? { status: "not_attempted_existing_digest" }
-            : await deliverDigestEmail(generated);
+          let delivery: Record<string, unknown> = { status: "not_attempted_existing_digest" };
+          if (!generated.reused) {
+            try {
+              delivery = await deliverDigestEmail(generated);
+            } catch {
+              delivery = { status: "failed", error: "unexpected_delivery_error" };
+            }
+          }
           digest = {
             status: generated.reused ? "already_generated" : "generated",
             id: generated.id,
