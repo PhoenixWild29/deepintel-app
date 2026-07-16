@@ -2,6 +2,7 @@
 
 import { XMLParser } from "fast-xml-parser";
 import type { RawItem } from "@/types";
+import { FOCUS_AREA_TAG_PREFIX, type FocusAreaKey } from "@/lib/focus-areas";
 import { SOURCE_TIMEOUT_MS, SOURCE_UA } from "./sports-source-utils";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@" });
@@ -10,10 +11,8 @@ interface Query {
   q: string;
   category: RawItem["source_category"];
   tags: string[];
-  focusArea?: FocusArea;
+  focusArea?: FocusAreaKey;
 }
-
-type FocusArea = "charlotte-market" | "college-athletics" | "golf-premium";
 
 const CORE_QUERIES: Query[] = [
   { q: '"Wells Fargo" sponsorship', category: "client", tags: ["wells-fargo"] },
@@ -67,7 +66,7 @@ const EXPANSION_QUERIES: Query[] = [
   { q: '"Sports Business Journal" Europe sponsorship', category: "deals", tags: ["sbj-europe", "paywall-proxy"] },
 ];
 
-const FOCUS_AREA_QUERY_GROUPS: Record<FocusArea, Query[]> = {
+const FOCUS_AREA_QUERY_GROUPS: Record<FocusAreaKey, Query[]> = {
   "charlotte-market": [
     { q: '"Carolina Panthers" sponsorship OR partnership', category: "deals", tags: ["panthers"], focusArea: "charlotte-market" },
     { q: '"Charlotte Hornets" sponsorship OR partnership', category: "deals", tags: ["hornets"], focusArea: "charlotte-market" },
@@ -183,7 +182,7 @@ function transform(rss: RssItem, query: Query): RawItem {
     published_at: new Date(rss.pubDate || Date.now()).toISOString(),
     tags: Array.from(new Set([
       ...query.tags,
-      ...(query.focusArea ? [query.focusArea, `focus-area:${query.focusArea}`] : []),
+      ...(query.focusArea ? [query.focusArea, `${FOCUS_AREA_TAG_PREFIX}${query.focusArea}`] : []),
     ])),
   };
 }

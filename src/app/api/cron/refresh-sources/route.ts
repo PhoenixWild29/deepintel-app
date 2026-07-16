@@ -74,6 +74,7 @@ function handle(req: NextRequest) {
             try {
               delivery = await deliverDigestEmail(generated);
             } catch {
+              console.warn("[cron] digest delivery threw unexpectedly");
               delivery = { status: "failed", error: "unexpected_delivery_error" };
             }
           }

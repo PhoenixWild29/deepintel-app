@@ -73,6 +73,7 @@ describe("refresh-sources digest delivery boundary", () => {
   });
 
   it("contains an unexpected delivery exception after digest persistence", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mocks.deliverDigestEmail.mockRejectedValue(new Error("provider details must not escape"));
 
     const complete = await runCron();
@@ -83,5 +84,7 @@ describe("refresh-sources digest delivery boundary", () => {
       id: "digest-1",
       delivery: { status: "failed", error: "unexpected_delivery_error" },
     });
+    expect(warn).toHaveBeenCalledWith("[cron] digest delivery threw unexpectedly");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("provider details must not escape");
   });
 });

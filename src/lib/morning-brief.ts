@@ -19,7 +19,7 @@ export const EMPTY_BRIEF_FALLBACK =
   "Slow morning — nothing time-sensitive. Use today to clear yesterday's feedback queue or jump into Team Feed.";
 
 export const FAILURE_BRIEF_FALLBACK =
-  "Brief unavailable — see items below.";
+  "Brief unavailable: see items below.";
 
 export interface BriefInputItem {
   severity: string;
