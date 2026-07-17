@@ -20,6 +20,7 @@
 // surface wires to real feeds without a UI rewrite.
 
 import { useEffect, useRef, useState } from "react";
+import { AmbushTourPlayer } from "@/components/AmbushTourPlayer";
 import { RiskFactorPanel } from "@/components/RiskFactorPanel";
 import type { RiskFactor } from "@/lib/ambush-risk";
 
@@ -489,6 +490,7 @@ export default function AmbushRadar() {
   const [activeCat, setActiveCat] = useState<string | null>(null);
   const [openSignalId, setOpenSignalId] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   const handleReview = async (
     signalId: string,
@@ -591,10 +593,17 @@ export default function AmbushRadar() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="relative bg-gradient-to-br from-stadium-panel via-stadium-bg to-stadium-bg border border-rose-500/30 rounded-2xl p-6 overflow-hidden">
+      <div id="ambush-tour-header" className="relative bg-gradient-to-br from-stadium-panel via-stadium-bg to-stadium-bg border border-rose-500/30 rounded-2xl p-6 overflow-hidden">
         <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-rose-500 to-transparent"></div>
         <div className="absolute -right-16 -top-16 w-64 h-64 bg-rose-500/10 rounded-full blur-3xl"></div>
         <div className="relative">
+          <button
+            type="button"
+            onClick={() => setTourOpen(true)}
+            className="mb-4 rounded-lg border border-accent-gold/60 bg-accent-gold/10 px-4 py-2 text-[11px] font-display tracking-widest text-accent-gold hover:bg-accent-gold/20"
+          >
+            GUIDED TOUR
+          </button>
           <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">COMPETITOR & AMBUSH RADAR · LIVE PIPELINE + SEEDED CASE STUDIES</div>
           <h1 className="font-display text-4xl tracking-wide text-white mb-3">WHO IS OUT-SHOUTING THE SPONSOR?</h1>
           <p className="text-stadium-text/80 leading-relaxed max-w-3xl">
@@ -604,7 +613,7 @@ export default function AmbushRadar() {
       </div>
 
       {/* Category selector */}
-      <div className="flex items-center gap-2 flex-wrap">
+      <div id="ambush-tour-categories" className="flex items-center gap-2 flex-wrap">
         {categories.map((c) => (
           <button
             key={c.id}
@@ -627,19 +636,23 @@ export default function AmbushRadar() {
       </div>
 
       {landscapeByCategory[category.id] && (
-        <RiskFactorPanel
-          riskFactor={landscapeByCategory[category.id].riskFactor}
-          watchlistCount={landscapeByCategory[category.id].watchlist.filter(
-            (row) => row.active
-          ).length}
-        />
+        <div id="ambush-tour-risk-factor">
+          <RiskFactorPanel
+            riskFactor={landscapeByCategory[category.id].riskFactor}
+            watchlistCount={landscapeByCategory[category.id].watchlist.filter(
+              (row) => row.active
+            ).length}
+          />
+        </div>
       )}
 
       {/* Scorecard */}
-      <Scorecard category={category} />
+      <div id="ambush-tour-scorecard">
+        <Scorecard category={category} />
+      </div>
 
       {/* Competitor Landscape */}
-      <div>
+      <div id="ambush-tour-landscape">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <div className="w-1 h-6 bg-rose-500 rounded-full"></div>
@@ -659,16 +672,27 @@ export default function AmbushRadar() {
         </div>
       </div>
 
-      {/* Activation Quality */}
-      <ActivationPanel activation={category.activation} />
+      <div id="ambush-tour-activation" className="space-y-6">
+        {/* Activation Quality */}
+        <ActivationPanel activation={category.activation} />
 
-      {/* False-positive guard footer */}
-      <div className="bg-stadium-bg border border-stadium-border rounded-2xl p-5">
-        <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">THE FALSE-POSITIVE GUARD</div>
-        <p className="text-sm text-stadium-text/80 leading-relaxed">
-          Provenance (trace to verified brand channels) plus corroboration (a pattern, not one viral post) plus a human gate before any named accusation, plus calibration over time. Brand-led ambush is separated from organic user content and AI-generated fakes. It is the same governance discipline the approval workflow already uses for creative, applied to competitor monitoring.
-        </p>
+        {/* False-positive guard footer */}
+        <div className="bg-stadium-bg border border-stadium-border rounded-2xl p-5">
+          <div className="text-[10px] font-display tracking-widest text-accent-gold mb-2">THE FALSE-POSITIVE GUARD</div>
+          <p className="text-sm text-stadium-text/80 leading-relaxed">
+            Provenance (trace to verified brand channels) plus corroboration (a pattern, not one viral post) plus a human gate before any named accusation, plus calibration over time. Brand-led ambush is separated from organic user content and AI-generated fakes. It is the same governance discipline the approval workflow already uses for creative, applied to competitor monitoring.
+          </p>
+        </div>
       </div>
+
+      {tourOpen && (
+        <AmbushTourPlayer
+          onClose={() => setTourOpen(false)}
+          onStepStart={(stepId) => {
+            if (stepId === "risk-factor") setActiveCat("beer");
+          }}
+        />
+      )}
 
       {openSignal && (
         <SignalDrawer
