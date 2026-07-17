@@ -16,6 +16,33 @@ export interface AmbushMediaAsset {
 }
 type AmbushMediaRow = AmbushMediaAsset & { signal_id: string };
 
+export interface AmbushAttribution {
+  pct_correct: number;
+  territory: string;
+  method: "survey" | "inferred";
+  reading_date: string;
+  sample_size: number | null;
+}
+
+export type MindshareReadingRow = AmbushAttribution & { category_id: string };
+
+export function latestAttributionByCategory(rows: MindshareReadingRow[]) {
+  const latest = new Map<string, AmbushAttribution>();
+  for (const row of rows) {
+    const current = latest.get(row.category_id);
+    if (!current || row.reading_date > current.reading_date) {
+      latest.set(row.category_id, {
+        pct_correct: Number(row.pct_correct),
+        territory: row.territory,
+        method: row.method,
+        reading_date: row.reading_date,
+        sample_size: row.sample_size == null ? null : Number(row.sample_size),
+      });
+    }
+  }
+  return latest;
+}
+
 export interface AmbushSignal {
   id: string;
   recordId: string;
@@ -46,6 +73,7 @@ export interface AmbushCategory {
   headlineText: string;
   bars: unknown[];
   activation: unknown;
+  attribution: AmbushAttribution | null;
   signals: AmbushSignal[];
 }
 
@@ -55,6 +83,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     { data: cats, error: catErr },
     { data: sigs, error: sigErr },
     { data: assets, error: assetErr },
+    { data: readings, error: readingErr },
   ] =
     await Promise.all([
       db
@@ -68,10 +97,19 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
       db
         .from("ambush_signal_assets")
         .select("signal_id, kind, url, caption, source_channel, verified, captured_at"),
+      db
+        .from("mindshare_readings")
+        .select("category_id, pct_correct, territory, method, reading_date, sample_size")
+        .order("reading_date", { ascending: false }),
     ]);
   if (catErr) throw catErr;
   if (sigErr) throw sigErr;
   if (assetErr) throw assetErr;
+  if (readingErr) throw readingErr;
+
+  const attributionByCategory = latestAttributionByCategory(
+    (readings ?? []) as MindshareReadingRow[]
+  );
 
   const assetsBySignal = new Map<string, AmbushMediaAsset[]>();
   for (const { signal_id, ...asset } of (assets ?? []) as AmbushMediaRow[]) {
@@ -113,6 +151,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     headlineText: c.headline_text,
     bars: (c.bars ?? []) as unknown[],
     activation: (c.activation ?? {}) as unknown,
+    attribution: attributionByCategory.get(c.id) ?? null,
     signals: byCat.get(c.id) ?? [],
   }));
 }

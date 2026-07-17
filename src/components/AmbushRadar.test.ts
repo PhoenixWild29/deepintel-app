@@ -23,6 +23,13 @@ const API_CATEGORIES = [
     official: "Visa",
     headlineNum: "12.9%",
     headlineText: "share of voice captured by a non-sponsor",
+    attribution: {
+      pct_correct: 61,
+      territory: "US",
+      method: "survey",
+      reading_date: "2026-07-10",
+      sample_size: 400,
+    },
     bars: [
       {
         label: "Visa, official",
@@ -109,6 +116,7 @@ const API_CATEGORIES = [
     official: "Adidas",
     headlineNum: "30% vs 14%",
     headlineText: "Nike out-buzzed Adidas",
+    attribution: null,
     bars: [],
     signals: [],
     activation: {
@@ -394,6 +402,22 @@ describe("AmbushRadar API-backed surface", () => {
 
     expect(payments.getAttribute("aria-pressed")).toBe("false");
     expect(apparel.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows survey attribution and the no-reading fallback by category", async () => {
+    const user = userEvent.setup();
+    render(React.createElement(AmbushRadar));
+
+    expect(await screen.findByText("ATTRIBUTION (SURVEY)")).toBeTruthy();
+    expect(screen.getByText("61%")).toBeTruthy();
+    expect(screen.getByText("survey, US, 2026-07-10, n=400")).toBeTruthy();
+    expect(screen.getByText("SHARE OF VOICE (LIVE PROXY)")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", {
+      name: "APPAREL: Adidas versus the field",
+    }));
+    expect(screen.getByText("No survey attribution reading yet for this category.")).toBeTruthy();
+    expect(screen.queryByText("ATTRIBUTION (SURVEY)")).toBeNull();
   });
 
   it("opens, plays, pauses, and closes the guided tour", async () => {

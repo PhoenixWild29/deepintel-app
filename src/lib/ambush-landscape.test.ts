@@ -28,6 +28,10 @@ const assets = [{
   caption: "Beer campaign", source_channel: "press.test", verified: false,
   captured_at: "2026-07-16T17:00:00Z",
 }];
+const readings = [{
+  category_id: "beer", pct_correct: "61", territory: "US", method: "survey",
+  reading_date: "2026-07-10", sample_size: null,
+}];
 
 function setDatabaseRows() {
   const rows: Record<string, unknown[]> = {
@@ -35,9 +39,12 @@ function setDatabaseRows() {
     ambush_watchlist: watchlist,
     ambush_signals: [signal("sig-pay", "payments", "PayPal"), signal("sig-beer", "beer", "Modelo")],
     ambush_signal_assets: assets,
+    mindshare_readings: readings,
   };
   const from = vi.fn((table: string) => ({
-    select: vi.fn().mockResolvedValue({ data: rows[table], error: null }),
+    select: vi.fn(() => table === "mindshare_readings"
+      ? { order: vi.fn().mockResolvedValue({ data: rows[table], error: null }) }
+      : Promise.resolve({ data: rows[table], error: null })),
   }));
   getServiceClientMock.mockReturnValue({ from });
   return from;
@@ -54,13 +61,14 @@ describe("getAmbushLandscape", () => {
     const from = setDatabaseRows();
     const result = await getAmbushLandscape();
 
-    expect(from).toHaveBeenCalledTimes(4);
+    expect(from).toHaveBeenCalledTimes(5);
     expect(result.map((entry) => [entry.category.id, entry.signals.map((s) => s.id)])).toEqual([
       ["payments", ["sig-pay"]],
       ["beer", ["sig-beer"]],
     ]);
     expect(result[1]).toEqual({
       category: { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser" },
+      attribution: { pct_correct: 61, territory: "US", method: "survey", reading_date: "2026-07-10", sample_size: null },
       risk_factor: {
         score: 16, level: "LOW", raw: 21.5, ceiling: 134,
         breakdown: {
@@ -82,6 +90,7 @@ describe("getAmbushLandscape", () => {
       })],
       generated_at: "2026-07-16T18:00:00.000Z",
     });
+    expect(result[0].attribution).toBeNull();
   });
 
   it("defaults signals without captured assets to an empty array", async () => {
