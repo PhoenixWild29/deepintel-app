@@ -26,6 +26,49 @@ export interface AmbushAttribution {
 
 export type MindshareReadingRow = AmbushAttribution & { category_id: string };
 
+export const AMBUSH_MARKETS = [
+  { id: "la", label: "Los Angeles" },
+  { id: "sf", label: "Bay Area" },
+  { id: "sea", label: "Seattle" },
+  { id: "kc", label: "Kansas City" },
+  { id: "dal", label: "Dallas" },
+  { id: "hou", label: "Houston" },
+  { id: "atl", label: "Atlanta" },
+  { id: "mia", label: "Miami" },
+  { id: "nyc", label: "New York / New Jersey" },
+  { id: "phi", label: "Philadelphia" },
+  { id: "bos", label: "Boston" },
+] as const;
+
+export type AmbushMarketId = (typeof AMBUSH_MARKETS)[number]["id"];
+export interface AmbushMarketPresenceRow {
+  category_id: string; brand: string; market: string; intensity: number | string; note: string;
+}
+type AmbushMarket = { label: string; score: number;
+  brands: Array<{ brand: string; intensity: number; note: string }> };
+export interface AmbushMarkets {
+  order: AmbushMarketId[]; byMarket: Record<string, AmbushMarket>;
+}
+
+export function rollUpMarkets(rows: AmbushMarketPresenceRow[]): AmbushMarkets {
+  const labels = new Map<string, string>(AMBUSH_MARKETS.map(({ id, label }) => [id, label]));
+  const validRows = rows.filter((row) => labels.has(row.market));
+  if (validRows.length === 0) return { order: [], byMarket: {} };
+
+  const byMarket: AmbushMarkets["byMarket"] = Object.fromEntries(
+    AMBUSH_MARKETS.map(({ id, label }) => [id, { label, score: 0, brands: [] }])
+  );
+  for (const row of validRows) {
+    const intensity = Number(row.intensity);
+    byMarket[row.market].score += intensity;
+    byMarket[row.market].brands.push({ brand: row.brand, intensity, note: row.note });
+  }
+  for (const market of Object.values(byMarket)) market.brands.sort(
+    (a, b) => b.intensity - a.intensity || a.brand.localeCompare(b.brand)
+  );
+  return { order: AMBUSH_MARKETS.map(({ id }) => id), byMarket };
+}
+
 export function latestAttributionByCategory(rows: MindshareReadingRow[]) {
   const latest = new Map<string, AmbushAttribution>();
   for (const row of rows) {
@@ -74,6 +117,7 @@ export interface AmbushCategory {
   bars: unknown[];
   activation: unknown;
   attribution: AmbushAttribution | null;
+  markets: AmbushMarkets;
   signals: AmbushSignal[];
 }
 
@@ -84,6 +128,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     { data: sigs, error: sigErr },
     { data: assets, error: assetErr },
     { data: readings, error: readingErr },
+    { data: marketRows, error: marketErr },
   ] =
     await Promise.all([
       db
@@ -101,11 +146,14 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
         .from("mindshare_readings")
         .select("category_id, pct_correct, territory, method, reading_date, sample_size")
         .order("reading_date", { ascending: false }),
+      db.from("ambush_market_presence")
+        .select("category_id, brand, market, intensity, note"),
     ]);
   if (catErr) throw catErr;
   if (sigErr) throw sigErr;
   if (assetErr) throw assetErr;
   if (readingErr) throw readingErr;
+  if (marketErr) throw marketErr;
 
   const attributionByCategory = latestAttributionByCategory(
     (readings ?? []) as MindshareReadingRow[]
@@ -152,6 +200,9 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     bars: (c.bars ?? []) as unknown[],
     activation: (c.activation ?? {}) as unknown,
     attribution: attributionByCategory.get(c.id) ?? null,
+    markets: rollUpMarkets(
+      ((marketRows ?? []) as AmbushMarketPresenceRow[]).filter((row) => row.category_id === c.id)
+    ),
     signals: byCat.get(c.id) ?? [],
   }));
 }

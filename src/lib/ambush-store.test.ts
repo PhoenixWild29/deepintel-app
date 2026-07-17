@@ -8,7 +8,7 @@ vi.mock("@/lib/supabase", () => ({
   getServiceClient: getServiceClientMock,
 }));
 
-const { getAmbushCategories, reviewAmbushSignal } = await import(
+const { getAmbushCategories, reviewAmbushSignal, rollUpMarkets } = await import(
   "./ambush-store"
 );
 
@@ -16,7 +16,8 @@ function setDatabaseResults(
   categoriesResult: { data: unknown[] | null; error: unknown },
   signalsResult: { data: unknown[] | null; error: unknown },
   assetsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
-  readingsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
+  readingsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
+  marketsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
 ) {
   const categoryOrder = vi.fn().mockResolvedValue(categoriesResult);
   const signalOrder = vi.fn().mockResolvedValue(signalsResult);
@@ -25,17 +26,19 @@ function setDatabaseResults(
   const assetSelect = vi.fn().mockResolvedValue(assetsResult);
   const readingOrder = vi.fn().mockResolvedValue(readingsResult);
   const readingSelect = vi.fn(() => ({ order: readingOrder }));
+  const marketSelect = vi.fn().mockResolvedValue(marketsResult);
   const from = vi.fn((table: string) => {
     if (table === "ambush_categories") return { select: categorySelect };
     if (table === "ambush_signals") return { select: signalSelect };
     if (table === "ambush_signal_assets") return { select: assetSelect };
     if (table === "mindshare_readings") return { select: readingSelect };
+    if (table === "ambush_market_presence") return { select: marketSelect };
     throw new Error(`Unexpected table: ${table}`);
   });
 
   getServiceClientMock.mockReturnValue({ from });
 
-  return { from, categorySelect, signalSelect, assetSelect, readingSelect, categoryOrder, signalOrder, readingOrder };
+  return { from, categorySelect, signalSelect, assetSelect, readingSelect, marketSelect, categoryOrder, signalOrder, readingOrder };
 }
 
 describe("getAmbushCategories", () => {
@@ -123,6 +126,7 @@ describe("getAmbushCategories", () => {
         bars: [{ label: "Visa", widthPct: 23 }],
         activation: { quality: "diluted" },
         attribution: { pct_correct: 61, territory: "US", method: "survey", reading_date: "2026-07-10", sample_size: 400 },
+        markets: { order: [], byMarket: {} },
         signals: [
           {
             id: "pay-mc",
@@ -162,6 +166,7 @@ describe("getAmbushCategories", () => {
         bars: [],
         activation: {},
         attribution: null,
+        markets: { order: [], byMarket: {} },
         signals: [],
       },
     ]);
@@ -170,6 +175,7 @@ describe("getAmbushCategories", () => {
     expect(queries.from).toHaveBeenCalledWith("ambush_signals");
     expect(queries.from).toHaveBeenCalledWith("ambush_signal_assets");
     expect(queries.from).toHaveBeenCalledWith("mindshare_readings");
+    expect(queries.from).toHaveBeenCalledWith("ambush_market_presence");
     expect(queries.categorySelect).toHaveBeenCalledWith("*");
     expect(queries.signalSelect).toHaveBeenCalledWith("*");
     expect(queries.assetSelect).toHaveBeenCalledWith(
@@ -181,6 +187,9 @@ describe("getAmbushCategories", () => {
     expect(queries.readingOrder).toHaveBeenCalledWith("reading_date", {
       ascending: false,
     });
+    expect(queries.marketSelect).toHaveBeenCalledWith(
+      "category_id, brand, market, intensity, note"
+    );
     expect(queries.categoryOrder).toHaveBeenCalledWith("sort_order", {
       ascending: true,
     });
@@ -266,6 +275,36 @@ describe("getAmbushCategories", () => {
       { data: null, error }
     );
     await expect(getAmbushCategories()).rejects.toBe(error);
+  });
+
+  it("attaches rolled-up markets", async () => {
+    setDatabaseResults(
+      { data: [{ id: "beer", label: "BEER", property: "World Cup", official: "Budweiser", headline_num: "+558%", headline_text: "buzz", bars: [], activation: {} }], error: null },
+      { data: [], error: null }, { data: [], error: null }, { data: [], error: null },
+      { data: [{ category_id: "beer", brand: "Modelo", market: "mia", intensity: "5", note: "Leader" }], error: null }
+    );
+    const categories = await getAmbushCategories();
+    expect(categories[0].markets.byMarket.mia).toMatchObject({
+      label: "Miami", score: 5, brands: [{ brand: "Modelo", intensity: 5, note: "Leader" }],
+    });
+  });
+});
+
+describe("rollUpMarkets", () => {
+  it("uses fixed host ordering, sums scores, and sorts brands by intensity", () => {
+    const markets = rollUpMarkets([
+      { category_id: "beer", brand: "Corona", market: "mia", intensity: 4, note: "" },
+      { category_id: "beer", brand: "Modelo", market: "mia", intensity: "5", note: "Leader" },
+    ]);
+    expect(markets.order).toEqual(["la", "sf", "sea", "kc", "dal", "hou", "atl", "mia", "nyc", "phi", "bos"]);
+    expect(markets.byMarket.mia).toEqual({
+      label: "Miami", score: 9,
+      brands: [
+        { brand: "Modelo", intensity: 5, note: "Leader" },
+        { brand: "Corona", intensity: 4, note: "" },
+      ],
+    });
+    expect(rollUpMarkets([])).toEqual({ order: [], byMarket: {} });
   });
 });
 

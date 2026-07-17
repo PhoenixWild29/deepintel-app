@@ -21,6 +21,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AmbushTourPlayer } from "@/components/AmbushTourPlayer";
+import { AmbushMarketMap, type AmbushMarketMapData } from "@/components/AmbushMarketMap";
 import { RiskFactorPanel } from "@/components/RiskFactorPanel";
 import type { RiskFactor } from "@/lib/ambush-risk";
 
@@ -94,6 +95,7 @@ interface Category {
   headlineText: string;
   bars: ScoreBar[];
   attribution: Attribution | null;
+  markets?: AmbushMarketMapData;
   signals: Signal[];
   activation: Activation;
 }
@@ -701,6 +703,8 @@ export default function AmbushRadar() {
           ))}
         </div>
       </div>
+
+      <AmbushMarketMap markets={category.markets} />
 
       <div id="ambush-tour-activation" className="space-y-6">
         {/* Activation Quality */}
