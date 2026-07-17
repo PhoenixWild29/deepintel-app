@@ -32,6 +32,10 @@ const readings = [{
   category_id: "beer", pct_correct: "61", territory: "US", method: "survey",
   reading_date: "2026-07-10", sample_size: null,
 }];
+const marketPresence = [
+  { category_id: "beer", brand: "Corona", market: "mia", intensity: 4, note: "" },
+  { category_id: "beer", brand: "Modelo", market: "mia", intensity: 5, note: "Leader" },
+];
 
 function setDatabaseRows() {
   const rows: Record<string, unknown[]> = {
@@ -40,6 +44,7 @@ function setDatabaseRows() {
     ambush_signals: [signal("sig-pay", "payments", "PayPal"), signal("sig-beer", "beer", "Modelo")],
     ambush_signal_assets: assets,
     mindshare_readings: readings,
+    ambush_market_presence: marketPresence,
   };
   const from = vi.fn((table: string) => ({
     select: vi.fn(() => table === "mindshare_readings"
@@ -61,7 +66,7 @@ describe("getAmbushLandscape", () => {
     const from = setDatabaseRows();
     const result = await getAmbushLandscape();
 
-    expect(from).toHaveBeenCalledTimes(5);
+    expect(from).toHaveBeenCalledTimes(6);
     expect(result.map((entry) => [entry.category.id, entry.signals.map((s) => s.id)])).toEqual([
       ["payments", ["sig-pay"]],
       ["beer", ["sig-beer"]],
@@ -69,6 +74,15 @@ describe("getAmbushLandscape", () => {
     expect(result[1]).toEqual({
       category: { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser" },
       attribution: { pct_correct: 61, territory: "US", method: "survey", reading_date: "2026-07-10", sample_size: null },
+      markets: expect.objectContaining({
+        order: ["la", "sf", "sea", "kc", "dal", "hou", "atl", "mia", "nyc", "phi", "bos"],
+        byMarket: expect.objectContaining({
+          mia: { label: "Miami", score: 9, brands: [
+            { brand: "Modelo", intensity: 5, note: "Leader" },
+            { brand: "Corona", intensity: 4, note: "" },
+          ] },
+        }),
+      }),
       risk_factor: {
         score: 16, level: "LOW", raw: 21.5, ceiling: 134,
         breakdown: {
@@ -91,6 +105,7 @@ describe("getAmbushLandscape", () => {
       generated_at: "2026-07-16T18:00:00.000Z",
     });
     expect(result[0].attribution).toBeNull();
+    expect(result[0].markets).toEqual({ order: [], byMarket: {} });
   });
 
   it("defaults signals without captured assets to an empty array", async () => {

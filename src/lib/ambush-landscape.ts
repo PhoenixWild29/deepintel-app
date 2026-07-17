@@ -1,7 +1,10 @@
 import { computeRiskFactor, type RiskFactor } from "@/lib/ambush-risk";
 import {
   latestAttributionByCategory,
+  rollUpMarkets,
   type AmbushAttribution,
+  type AmbushMarketPresenceRow,
+  type AmbushMarkets,
   type AmbushMediaAsset,
   type AmbushProvenance,
   type MindshareReadingRow,
@@ -37,6 +40,7 @@ export interface AmbushLandscapeCategory {
   category: { id: string; label: string; property: string; official: string };
   risk_factor: RiskFactor;
   attribution: AmbushAttribution | null;
+  markets: AmbushMarkets;
   share_of_voice: unknown[];
   watchlist: Array<{ brand: string; stratum: string; weight: number; active: boolean }>;
   signals: AmbushLandscapeSignal[];
@@ -51,7 +55,7 @@ export async function getAmbushLandscape(
   categoryId?: string
 ): Promise<AmbushLandscapeCategory[]> {
   const db: ServiceClient = getServiceClient();
-  const [categoryResult, watchlistResult, signalResult, assetResult, readingResult] = await Promise.all([
+  const [categoryResult, watchlistResult, signalResult, assetResult, readingResult, marketResult] = await Promise.all([
     db.from("ambush_categories").select("id, label, property, official, bars, sort_order"),
     db.from("ambush_watchlist").select("category_id, brand, stratum, weight, active"),
     db.from("ambush_signals").select(
@@ -63,12 +67,15 @@ export async function getAmbushLandscape(
     db.from("mindshare_readings")
       .select("category_id, pct_correct, territory, method, reading_date, sample_size")
       .order("reading_date", { ascending: false }),
+    db.from("ambush_market_presence")
+      .select("category_id, brand, market, intensity, note"),
   ]);
   if (categoryResult.error) throw categoryResult.error;
   if (watchlistResult.error) throw watchlistResult.error;
   if (signalResult.error) throw signalResult.error;
   if (assetResult.error) throw assetResult.error;
   if (readingResult.error) throw readingResult.error;
+  if (marketResult.error) throw marketResult.error;
 
   const categories = ((categoryResult.data as CategoryRow[] | null) ?? [])
     .filter((row) => !categoryId || row.id === categoryId)
@@ -128,6 +135,10 @@ export async function getAmbushLandscape(
       },
       risk_factor: computeRiskFactor(categoryWatchlist),
       attribution: attributionByCategory.get(category.id) ?? null,
+      markets: rollUpMarkets(
+        ((marketResult.data as AmbushMarketPresenceRow[] | null) ?? [])
+          .filter((row) => row.category_id === category.id)
+      ),
       share_of_voice: (category.bars ?? []) as unknown[],
       watchlist: activeWatchlist,
       signals: categorySignals,
