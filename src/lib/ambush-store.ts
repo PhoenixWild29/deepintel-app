@@ -26,6 +26,48 @@ export interface AmbushAttribution {
 
 export type MindshareReadingRow = AmbushAttribution & { category_id: string };
 
+export interface AmbushActivation {
+  headline: string;
+  assets: string;
+  landing: string;
+  quality: "strong" | "diluted" | "at_risk";
+  integration_score?: number | null;
+  placement_count?: number | null;
+  reading_date?: string;
+}
+
+export type AmbushActivationReading = AmbushActivation & {
+  integration_score: number | null;
+  placement_count: number | null;
+  reading_date: string;
+};
+
+export type ActivationReadingRow = Omit<AmbushActivation, "integration_score" | "placement_count" | "reading_date"> & {
+  category_id: string;
+  integration_score: number | string | null;
+  placement_count: number | string | null;
+  reading_date: string;
+};
+
+export function latestActivationByCategory(rows: ActivationReadingRow[]) {
+  const latest = new Map<string, AmbushActivationReading>();
+  for (const row of rows) {
+    const current = latest.get(row.category_id);
+    if (!current || row.reading_date > current.reading_date) {
+      latest.set(row.category_id, {
+        headline: row.headline,
+        assets: row.assets,
+        landing: row.landing,
+        quality: row.quality,
+        integration_score: row.integration_score == null ? null : Number(row.integration_score),
+        placement_count: row.placement_count == null ? null : Number(row.placement_count),
+        reading_date: row.reading_date,
+      });
+    }
+  }
+  return latest;
+}
+
 export const AMBUSH_MARKETS = [
   { id: "la", label: "Los Angeles" },
   { id: "sf", label: "Bay Area" },
@@ -115,7 +157,7 @@ export interface AmbushCategory {
   headlineNum: string;
   headlineText: string;
   bars: unknown[];
-  activation: unknown;
+  activation: AmbushActivation;
   attribution: AmbushAttribution | null;
   markets: AmbushMarkets;
   signals: AmbushSignal[];
@@ -129,6 +171,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     { data: assets, error: assetErr },
     { data: readings, error: readingErr },
     { data: marketRows, error: marketErr },
+    { data: activationRows, error: activationErr },
   ] =
     await Promise.all([
       db
@@ -148,15 +191,22 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
         .order("reading_date", { ascending: false }),
       db.from("ambush_market_presence")
         .select("category_id, brand, market, intensity, note"),
+      db.from("activation_readings")
+        .select("category_id, headline, assets, landing, quality, integration_score, placement_count, reading_date")
+        .order("reading_date", { ascending: false }),
     ]);
   if (catErr) throw catErr;
   if (sigErr) throw sigErr;
   if (assetErr) throw assetErr;
   if (readingErr) throw readingErr;
   if (marketErr) throw marketErr;
+  if (activationErr) throw activationErr;
 
   const attributionByCategory = latestAttributionByCategory(
     (readings ?? []) as MindshareReadingRow[]
+  );
+  const activationByCategory = latestActivationByCategory(
+    (activationRows ?? []) as ActivationReadingRow[]
   );
 
   const assetsBySignal = new Map<string, AmbushMediaAsset[]>();
@@ -198,7 +248,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     headlineNum: c.headline_num,
     headlineText: c.headline_text,
     bars: (c.bars ?? []) as unknown[],
-    activation: (c.activation ?? {}) as unknown,
+    activation: activationByCategory.get(c.id) ?? (c.activation ?? {}) as AmbushActivation,
     attribution: attributionByCategory.get(c.id) ?? null,
     markets: rollUpMarkets(
       ((marketRows ?? []) as AmbushMarketPresenceRow[]).filter((row) => row.category_id === c.id)
