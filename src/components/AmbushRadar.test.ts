@@ -139,6 +139,7 @@ function mockApiResponse() {
       if (init?.method === "POST") {
         return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
       }
+      if (init?.method === "HEAD") return Promise.resolve({ ok: false });
       return Promise.resolve({
         ok: true,
         json: async () => ({
@@ -152,7 +153,28 @@ function mockApiResponse() {
   );
 }
 
-beforeEach(() => mockApiResponse());
+beforeEach(() => {
+  mockApiResponse();
+  vi.stubGlobal("SpeechSynthesisUtterance", class {
+    rate = 1;
+    voice: SpeechSynthesisVoice | null = null;
+    onend: (() => void) | null = null;
+    constructor(public text: string) {}
+  });
+  vi.stubGlobal("speechSynthesis", {
+    getVoices: vi.fn(() => []),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    speak: vi.fn(),
+    cancel: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -372,5 +394,19 @@ describe("AmbushRadar API-backed surface", () => {
 
     expect(payments.getAttribute("aria-pressed")).toBe("false");
     expect(apparel.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("opens, plays, pauses, and closes the guided tour", async () => {
+    const user = userEvent.setup();
+    render(React.createElement(AmbushRadar));
+
+    await user.click(await screen.findByRole("button", { name: "GUIDED TOUR" }));
+    expect(screen.getByRole("region", { name: "Guided tour player" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Play guided tour" }));
+    expect(await screen.findByRole("button", { name: "Pause guided tour" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Close guided tour" }));
+    expect(screen.queryByRole("region", { name: "Guided tour player" })).toBeNull();
   });
 });
