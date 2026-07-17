@@ -6,8 +6,10 @@ vi.mock("@/lib/supabase", () => ({ getServiceClient: getServiceClientMock }));
 const { getAmbushLandscape } = await import("./ambush-landscape");
 
 const categories = [
-  { id: "payments", label: "PAYMENTS", property: "World Cup", official: "Visa", bars: [], sort_order: 0 },
-  { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser", bars: [{ label: "Budweiser" }], sort_order: 2 },
+  { id: "payments", label: "PAYMENTS", property: "World Cup", official: "Visa", bars: [],
+    activation: { headline: "Seed Visa", quality: "diluted" }, sort_order: 0 },
+  { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser", bars: [{ label: "Budweiser" }],
+    activation: { headline: "Seed beer", quality: "at_risk" }, sort_order: 2 },
 ];
 const watchlist = [
   { category_id: "beer", brand: "Craft Beer", stratum: "boutique", weight: "0.5", active: true },
@@ -36,6 +38,9 @@ const marketPresence = [
   { category_id: "beer", brand: "Corona", market: "mia", intensity: 4, note: "" },
   { category_id: "beer", brand: "Modelo", market: "mia", intensity: 5, note: "Leader" },
 ];
+const activationReadings = [{ category_id: "beer", headline: "Current beer", assets: "Rights",
+  landing: "Needs voice", quality: "at_risk", integration_score: 30, placement_count: 4,
+  reading_date: "2026-07-10" }];
 
 function setDatabaseRows() {
   const rows: Record<string, unknown[]> = {
@@ -45,9 +50,10 @@ function setDatabaseRows() {
     ambush_signal_assets: assets,
     mindshare_readings: readings,
     ambush_market_presence: marketPresence,
+    activation_readings: activationReadings,
   };
   const from = vi.fn((table: string) => ({
-    select: vi.fn(() => table === "mindshare_readings"
+    select: vi.fn(() => table === "mindshare_readings" || table === "activation_readings"
       ? { order: vi.fn().mockResolvedValue({ data: rows[table], error: null }) }
       : Promise.resolve({ data: rows[table], error: null })),
   }));
@@ -66,7 +72,7 @@ describe("getAmbushLandscape", () => {
     const from = setDatabaseRows();
     const result = await getAmbushLandscape();
 
-    expect(from).toHaveBeenCalledTimes(6);
+    expect(from).toHaveBeenCalledTimes(7);
     expect(result.map((entry) => [entry.category.id, entry.signals.map((s) => s.id)])).toEqual([
       ["payments", ["sig-pay"]],
       ["beer", ["sig-beer"]],
@@ -74,6 +80,8 @@ describe("getAmbushLandscape", () => {
     expect(result[1]).toEqual({
       category: { id: "beer", label: "BEER", property: "World Cup", official: "Budweiser" },
       attribution: { pct_correct: 61, territory: "US", method: "survey", reading_date: "2026-07-10", sample_size: null },
+      activation: { headline: "Current beer", assets: "Rights", landing: "Needs voice",
+        quality: "at_risk", integration_score: 30, placement_count: 4, reading_date: "2026-07-10" },
       markets: expect.objectContaining({
         order: ["la", "sf", "sea", "kc", "dal", "hou", "atl", "mia", "nyc", "phi", "bos"],
         byMarket: expect.objectContaining({
@@ -105,6 +113,7 @@ describe("getAmbushLandscape", () => {
       generated_at: "2026-07-16T18:00:00.000Z",
     });
     expect(result[0].attribution).toBeNull();
+    expect(result[0].activation).toEqual({ headline: "Seed Visa", quality: "diluted" });
     expect(result[0].markets).toEqual({ order: [], byMarket: {} });
   });
 

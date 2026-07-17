@@ -107,6 +107,9 @@ const API_CATEGORIES = [
       assets: "Cashless stadiums",
       landing: "Distribution is winning.",
       quality: "diluted",
+      integration_score: 70,
+      placement_count: 18,
+      reading_date: "2026-07-10",
     },
   },
   {
@@ -124,6 +127,8 @@ const API_CATEGORIES = [
       assets: "Match ball",
       landing: "Owns the pitch.",
       quality: "at_risk",
+      integration_score: null,
+      placement_count: null,
     },
   },
 ];
@@ -418,6 +423,19 @@ describe("AmbushRadar API-backed surface", () => {
     }));
     expect(screen.getByText("No survey attribution reading yet for this category.")).toBeTruthy();
     expect(screen.queryByText("ATTRIBUTION (SURVEY)")).toBeNull();
+  });
+
+  it("shows activation metrics when present and omits null metrics", async () => {
+    const user = userEvent.setup();
+    render(React.createElement(AmbushRadar));
+
+    expect(await screen.findByText("70/100")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Integration score" }).getAttribute("aria-valuenow")).toBe("70");
+    expect(screen.getByText("OBSERVED PLACEMENTS").nextElementSibling?.textContent).toBe("18");
+
+    await user.click(screen.getByRole("button", { name: "APPAREL: Adidas versus the field" }));
+    expect(screen.queryByText("INTEGRATION SCORE")).toBeNull();
+    expect(screen.queryByText("OBSERVED PLACEMENTS")).toBeNull();
   });
 
   it("opens, plays, pauses, and closes the guided tour", async () => {

@@ -76,6 +76,9 @@ interface Activation {
   assets: string;
   landing: string;
   quality: "strong" | "diluted" | "at_risk";
+  integration_score?: number | null;
+  placement_count?: number | null;
+  reading_date?: string;
 }
 
 interface Attribution {
@@ -505,6 +508,30 @@ function ActivationPanel({ activation }: { activation: Activation }) {
       </div>
       <h3 className="font-semibold text-white mb-1.5">{activation.headline}</h3>
       <p className="text-sm text-stadium-text/80 leading-relaxed mb-3">{activation.assets}</p>
+      {(activation.integration_score != null || activation.placement_count != null) && (
+        <div className="mb-4 grid gap-3 sm:grid-cols-2">
+          {activation.integration_score != null && (
+            <div className="rounded-lg border border-stadium-border bg-stadium-bg/50 p-3">
+              <div className="flex items-center justify-between text-[10px] font-display tracking-widest">
+                <span className="text-stadium-muted">INTEGRATION SCORE</span>
+                <span className="text-accent-blue">{activation.integration_score}/100</span>
+              </div>
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-stadium-panel">
+                <div role="progressbar" aria-label="Integration score"
+                  aria-valuemin={0} aria-valuemax={100} aria-valuenow={activation.integration_score}
+                  className="h-full rounded-full bg-accent-blue"
+                  style={{ width: `${activation.integration_score}%` }} />
+              </div>
+            </div>
+          )}
+          {activation.placement_count != null && (
+            <div className="rounded-lg border border-stadium-border bg-stadium-bg/50 p-3">
+              <div className="text-[10px] font-display tracking-widest text-stadium-muted">OBSERVED PLACEMENTS</div>
+              <div className="mt-1 font-mono text-xl text-accent-gold">{activation.placement_count}</div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="bg-stadium-bg/60 border-l-2 border-accent-blue rounded-r-lg p-3">
         <div className="text-[10px] font-display tracking-widest text-accent-blue mb-1">IS THE OFFICIAL SPONSOR LANDING?</div>
         <div className="text-sm text-white leading-relaxed">{activation.landing}</div>
