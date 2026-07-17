@@ -77,6 +77,14 @@ interface Activation {
   quality: "strong" | "diluted" | "at_risk";
 }
 
+interface Attribution {
+  pct_correct: number;
+  territory: string;
+  method: "survey" | "inferred";
+  reading_date: string;
+  sample_size: number | null;
+}
+
 interface Category {
   id: string;
   label: string;
@@ -85,6 +93,7 @@ interface Category {
   headlineNum: string;
   headlineText: string;
   bars: ScoreBar[];
+  attribution: Attribution | null;
   signals: Signal[];
   activation: Activation;
 }
@@ -163,6 +172,27 @@ function Scorecard({ category }: { category: Category }) {
         <div className="w-1 h-6 bg-accent-gold rounded-full"></div>
         <h2 className="font-display text-xl tracking-widest text-white">MINDSHARE SCORECARD</h2>
       </div>
+      {category.attribution ? (
+        <div className="mb-5 rounded-xl border border-accent-blue/40 bg-stadium-bg/60 p-4">
+          <div className="text-[10px] font-display tracking-widest text-accent-blue">ATTRIBUTION (SURVEY)</div>
+          <div className="mt-1 flex items-baseline gap-3">
+            <span className="font-display text-5xl tracking-wide text-accent-blue">{category.attribution.pct_correct}%</span>
+            <span className="text-sm text-stadium-text/80">of fans correctly identify the official partner</span>
+          </div>
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-stadium-panel">
+            <div className="h-full rounded-full bg-accent-blue" style={{ width: `${category.attribution.pct_correct}%` }} />
+          </div>
+          <div className="mt-2 text-[10px] text-stadium-muted">
+            {category.attribution.method}, {category.attribution.territory}, {category.attribution.reading_date}
+            {category.attribution.sample_size ? `, n=${category.attribution.sample_size}` : ""}
+          </div>
+        </div>
+      ) : (
+        <p className="mb-4 text-xs text-stadium-muted">No survey attribution reading yet for this category.</p>
+      )}
+      {category.attribution && (
+        <div className="mb-2 text-[10px] font-display tracking-widest text-stadium-muted">SHARE OF VOICE (LIVE PROXY)</div>
+      )}
       <div className="flex items-baseline gap-3 mb-1">
         <span className="font-display text-5xl tracking-wide text-rose-400">{category.headlineNum}</span>
         <span className="text-sm text-stadium-text/80 leading-snug">{category.headlineText}</span>

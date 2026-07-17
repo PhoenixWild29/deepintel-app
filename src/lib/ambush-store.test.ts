@@ -15,23 +15,27 @@ const { getAmbushCategories, reviewAmbushSignal } = await import(
 function setDatabaseResults(
   categoriesResult: { data: unknown[] | null; error: unknown },
   signalsResult: { data: unknown[] | null; error: unknown },
-  assetsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
+  assetsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
+  readingsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
 ) {
   const categoryOrder = vi.fn().mockResolvedValue(categoriesResult);
   const signalOrder = vi.fn().mockResolvedValue(signalsResult);
   const categorySelect = vi.fn(() => ({ order: categoryOrder }));
   const signalSelect = vi.fn(() => ({ order: signalOrder }));
   const assetSelect = vi.fn().mockResolvedValue(assetsResult);
+  const readingOrder = vi.fn().mockResolvedValue(readingsResult);
+  const readingSelect = vi.fn(() => ({ order: readingOrder }));
   const from = vi.fn((table: string) => {
     if (table === "ambush_categories") return { select: categorySelect };
     if (table === "ambush_signals") return { select: signalSelect };
     if (table === "ambush_signal_assets") return { select: assetSelect };
+    if (table === "mindshare_readings") return { select: readingSelect };
     throw new Error(`Unexpected table: ${table}`);
   });
 
   getServiceClientMock.mockReturnValue({ from });
 
-  return { from, categorySelect, signalSelect, assetSelect, categoryOrder, signalOrder };
+  return { from, categorySelect, signalSelect, assetSelect, readingSelect, categoryOrder, signalOrder, readingOrder };
 }
 
 describe("getAmbushCategories", () => {
@@ -98,6 +102,13 @@ describe("getAmbushCategories", () => {
           captured_at: "2026-07-16T12:00:00Z",
         }],
         error: null,
+      },
+      {
+        data: [
+          { category_id: "payments", pct_correct: "45", territory: "US", method: "survey", reading_date: "2026-07-01", sample_size: 200 },
+          { category_id: "payments", pct_correct: "61", territory: "US", method: "survey", reading_date: "2026-07-10", sample_size: 400 },
+        ],
+        error: null,
       }
     );
 
@@ -111,6 +122,7 @@ describe("getAmbushCategories", () => {
         headlineText: "share of voice captured by a non-sponsor",
         bars: [{ label: "Visa", widthPct: 23 }],
         activation: { quality: "diluted" },
+        attribution: { pct_correct: 61, territory: "US", method: "survey", reading_date: "2026-07-10", sample_size: 400 },
         signals: [
           {
             id: "pay-mc",
@@ -149,6 +161,7 @@ describe("getAmbushCategories", () => {
         headlineText: "Bavaria beat Budweiser",
         bars: [],
         activation: {},
+        attribution: null,
         signals: [],
       },
     ]);
@@ -156,11 +169,18 @@ describe("getAmbushCategories", () => {
     expect(queries.from).toHaveBeenCalledWith("ambush_categories");
     expect(queries.from).toHaveBeenCalledWith("ambush_signals");
     expect(queries.from).toHaveBeenCalledWith("ambush_signal_assets");
+    expect(queries.from).toHaveBeenCalledWith("mindshare_readings");
     expect(queries.categorySelect).toHaveBeenCalledWith("*");
     expect(queries.signalSelect).toHaveBeenCalledWith("*");
     expect(queries.assetSelect).toHaveBeenCalledWith(
       "signal_id, kind, url, caption, source_channel, verified, captured_at"
     );
+    expect(queries.readingSelect).toHaveBeenCalledWith(
+      "category_id, pct_correct, territory, method, reading_date, sample_size"
+    );
+    expect(queries.readingOrder).toHaveBeenCalledWith("reading_date", {
+      ascending: false,
+    });
     expect(queries.categoryOrder).toHaveBeenCalledWith("sort_order", {
       ascending: true,
     });

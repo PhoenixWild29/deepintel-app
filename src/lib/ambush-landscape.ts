@@ -1,5 +1,11 @@
 import { computeRiskFactor, type RiskFactor } from "@/lib/ambush-risk";
-import type { AmbushMediaAsset, AmbushProvenance } from "@/lib/ambush-store";
+import {
+  latestAttributionByCategory,
+  type AmbushAttribution,
+  type AmbushMediaAsset,
+  type AmbushProvenance,
+  type MindshareReadingRow,
+} from "@/lib/ambush-store";
 import { getServiceClient } from "@/lib/supabase";
 
 type ServiceClient = ReturnType<typeof getServiceClient>;
@@ -30,6 +36,7 @@ export interface AmbushLandscapeSignal {
 export interface AmbushLandscapeCategory {
   category: { id: string; label: string; property: string; official: string };
   risk_factor: RiskFactor;
+  attribution: AmbushAttribution | null;
   share_of_voice: unknown[];
   watchlist: Array<{ brand: string; stratum: string; weight: number; active: boolean }>;
   signals: AmbushLandscapeSignal[];
@@ -44,7 +51,7 @@ export async function getAmbushLandscape(
   categoryId?: string
 ): Promise<AmbushLandscapeCategory[]> {
   const db: ServiceClient = getServiceClient();
-  const [categoryResult, watchlistResult, signalResult, assetResult] = await Promise.all([
+  const [categoryResult, watchlistResult, signalResult, assetResult, readingResult] = await Promise.all([
     db.from("ambush_categories").select("id, label, property, official, bars, sort_order"),
     db.from("ambush_watchlist").select("category_id, brand, stratum, weight, active"),
     db.from("ambush_signals").select(
@@ -53,11 +60,15 @@ export async function getAmbushLandscape(
     db.from("ambush_signal_assets").select(
       "signal_id, kind, url, caption, source_channel, verified, captured_at"
     ),
+    db.from("mindshare_readings")
+      .select("category_id, pct_correct, territory, method, reading_date, sample_size")
+      .order("reading_date", { ascending: false }),
   ]);
   if (categoryResult.error) throw categoryResult.error;
   if (watchlistResult.error) throw watchlistResult.error;
   if (signalResult.error) throw signalResult.error;
   if (assetResult.error) throw assetResult.error;
+  if (readingResult.error) throw readingResult.error;
 
   const categories = ((categoryResult.data as CategoryRow[] | null) ?? [])
     .filter((row) => !categoryId || row.id === categoryId)
@@ -67,6 +78,9 @@ export async function getAmbushLandscape(
     weight: Number(row.weight),
   }));
   const signals = (signalResult.data as SignalRow[] | null) ?? [];
+  const attributionByCategory = latestAttributionByCategory(
+    (readingResult.data as MindshareReadingRow[] | null) ?? []
+  );
   const assetsBySignal = new Map<string, AmbushMediaAsset[]>();
   for (const { signal_id, ...asset } of (assetResult.data as AssetRow[] | null) ?? []) {
     assetsBySignal.set(signal_id, [...(assetsBySignal.get(signal_id) ?? []), asset]);
@@ -113,6 +127,7 @@ export async function getAmbushLandscape(
         official: category.official,
       },
       risk_factor: computeRiskFactor(categoryWatchlist),
+      attribution: attributionByCategory.get(category.id) ?? null,
       share_of_voice: (category.bars ?? []) as unknown[],
       watchlist: activeWatchlist,
       signals: categorySignals,
