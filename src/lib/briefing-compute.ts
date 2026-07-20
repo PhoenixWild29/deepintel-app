@@ -9,6 +9,7 @@ import { getServiceClient } from "./supabase";
 export interface ComputedBriefing {
   top_three: Item[];
   sections: Record<string, Item[]>;
+  worth_a_scan: Item[];
   // Flat priority-ordered list (top_three then section items in the same
   // weighted order). Morning-brief generator consumes this — it wants the
   // top N items in priority order, regardless of section breakdown.
@@ -71,11 +72,37 @@ export async function computeBriefingForPersona(
     sections[key].push(i);
   }
 
+  let worth_a_scan: Item[] = [];
+  if (weighted.length === 0) {
+    const { data: fallbackItems, error: fallbackError } = await supa
+      .from("items")
+      .select("*")
+      .gte("published_at", since)
+      .order("published_at", { ascending: false })
+      .limit(80);
+    if (fallbackError) throw new Error(fallbackError.message);
+
+    const selectedIds = new Set([
+      ...top_three.map((item) => item.id),
+      ...Object.values(sections).flatMap((items) => items.map((item) => item.id)),
+    ]);
+    worth_a_scan = ((fallbackItems as Item[] | null) || []).map((it) => {
+      const w = sourceWeights[it.source_category] ?? 0.5;
+      const sevScore = 4 - (SEVERITY_RANK[it.severity] ?? 3);
+      return { item: it, _score: sevScore * w };
+    })
+      .sort((a, b) => b._score - a._score)
+      .filter(({ item }) => !selectedIds.has(item.id))
+      .slice(0, 5)
+      .map(({ item }) => item);
+  }
+
   return {
     profile,
     computed: {
       top_three,
       sections,
+      worth_a_scan,
       ordered_items: weighted,
     },
   };
