@@ -121,6 +121,7 @@ interface BriefingResponse {
   morning_brief: string | null;
   top_three: Item[];
   sections: Record<string, Item[]>;
+  worth_a_scan: Item[];
   sales_context?: SalesContextMap;
   total_items: number;
   source?: "stored" | "live";
@@ -488,7 +489,7 @@ function UserBadge({ userId, userName, userRole }: { userId: string; userName: s
   );
 }
 
-function MyBriefing({ personaId }: { personaId: string }) {
+export function MyBriefing({ personaId }: { personaId: string }) {
   const [data, setData] = useState<BriefingResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -561,6 +562,7 @@ function MyBriefing({ personaId }: { personaId: string }) {
   const sectionKeys = Object.keys(data.sections || {}).sort(
     (a, b) => Object.keys(SOURCES).indexOf(a) - Object.keys(SOURCES).indexOf(b)
   );
+  const worthAScan = data.worth_a_scan || [];
 
   return (
     <div className="space-y-8">
@@ -583,6 +585,11 @@ function MyBriefing({ personaId }: { personaId: string }) {
               No new items above your threshold. We&apos;ll keep watching.
             </p>
           )}
+          {data.morning_brief && data.total_items === 0 && worthAScan.length > 0 && (
+            <p className="mt-3 text-stadium-text/80 leading-relaxed">
+              No new items above your threshold. We&apos;ll keep watching.
+            </p>
+          )}
         </div>
       </div>
 
@@ -595,6 +602,23 @@ function MyBriefing({ personaId }: { personaId: string }) {
           <div className="space-y-3">
             {data.top_three.map((it: Item) => (
               <ItemCard key={it.id} item={it} compact={false} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} onOwnerCorrect={(uid) => sendOwnerCorrection(it.id, uid)} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {data.total_items === 0 && worthAScan.length > 0 && (
+        <div>
+          <div className="flex items-center gap-3 mb-2">
+            <div className="w-1 h-6 bg-accent-blue rounded-full"></div>
+            <h2 className="font-display text-xl tracking-widest text-white">WORTH A SCAN</h2>
+          </div>
+          <p className="mb-4 text-xs text-stadium-muted">
+            Below your threshold, included so the picture is never blank.
+          </p>
+          <div className="space-y-3">
+            {worthAScan.map((it: Item) => (
+              <ItemCard key={it.id} item={it} compact={true} viewerPersona={personaId} salesContext={data.sales_context?.[it.id]} onFeedback={(a) => sendFeedback(it.id, a)} onOwnerCorrect={(uid) => sendOwnerCorrection(it.id, uid)} />
             ))}
           </div>
         </div>

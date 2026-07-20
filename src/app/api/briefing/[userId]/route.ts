@@ -79,16 +79,6 @@ async function renderFromStored(
     ...(stored.top_three_ids || []),
     ...Object.values(stored.section_ids || {}).flat(),
   ];
-  if (allIds.length === 0) {
-    return NextResponse.json({
-      user: { id: profile.user_id, name: profile.name, role: profile.role },
-      generated_at: stored.generated_at,
-      morning_brief: stored.morning_brief,
-      top_three: [],
-      sections: {},
-      total_items: 0,
-    });
-  }
 
   // Chunk the IN query — same PostgREST URL-length workaround used in
   // the reasoner's dedup pre-check.
@@ -121,7 +111,18 @@ async function renderFromStored(
     ...top_three.map((i) => i.id),
     ...Object.values(sections).flatMap((arr) => arr.map((i) => i.id)),
   ];
-  const sales_context = await getSalesContextBulk(allRenderedIds, supa);
+  const total_items = allRenderedIds.length;
+  const liveFallback = total_items === 0
+    ? await computeBriefingForPersona(userId)
+    : null;
+  const worth_a_scan = liveFallback?.computed.worth_a_scan ?? [];
+  const contextIds = [
+    ...allRenderedIds,
+    ...worth_a_scan.map((item) => item.id),
+  ];
+  const sales_context = contextIds.length > 0
+    ? await getSalesContextBulk(contextIds, supa)
+    : {};
 
   return NextResponse.json({
     user: { id: profile.user_id, name: profile.name, role: profile.role },
@@ -129,8 +130,9 @@ async function renderFromStored(
     morning_brief: stored.morning_brief,
     top_three,
     sections,
+    worth_a_scan,
     sales_context,
-    total_items: top_three.length + Object.values(sections).reduce((acc, arr) => acc + arr.length, 0),
+    total_items,
     source: "stored",
   });
 }
@@ -143,6 +145,7 @@ async function renderFromLive(userId: PersonaId) {
   const allRenderedIds = [
     ...computed.top_three.map((i) => i.id),
     ...Object.values(computed.sections).flatMap((arr) => arr.map((i) => i.id)),
+    ...computed.worth_a_scan.map((i) => i.id),
   ];
   const sales_context = await getSalesContextBulk(allRenderedIds, supa);
   return NextResponse.json({
@@ -151,6 +154,7 @@ async function renderFromLive(userId: PersonaId) {
     morning_brief: null,
     top_three: computed.top_three,
     sections: computed.sections,
+    worth_a_scan: computed.worth_a_scan,
     sales_context,
     total_items: computed.ordered_items.length,
     source: "live",

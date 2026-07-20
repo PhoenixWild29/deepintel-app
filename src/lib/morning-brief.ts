@@ -16,7 +16,7 @@ import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
 import type { PersonaId } from "@/types";
 
 export const EMPTY_BRIEF_FALLBACK =
-  "Slow morning — nothing time-sensitive. Use today to clear yesterday's feedback queue or jump into Team Feed.";
+  "A quiet news window. Nothing cleared your threshold; a few items worth a scan are below.";
 
 export const FAILURE_BRIEF_FALLBACK =
   "Brief unavailable: see items below.";
