@@ -32,6 +32,8 @@ import { fetchMlsNews } from "./mls-news";
 import { fetchPgaTourNews } from "./pga-tour-news";
 import { fetchNascarNews } from "./nascar-news";
 import { fetchNcaaNews } from "./ncaa-news";
+import { fetchSportsBusinessVentures } from "./sports-business-ventures";
+import { fetchSportsTechX } from "./sportstechx";
 
 export { runSourceAgents } from "./source-orchestration";
 export type {
@@ -64,6 +66,8 @@ export const SOURCE_AGENTS: SourceAgent[] = [
   { name: "mls_news", fetch: fetchMlsNews, cap: 4, priority: 2 },
   { name: "pga_tour_news", fetch: fetchPgaTourNews, cap: 3, priority: 2 },
   { name: "nascar_news", fetch: fetchNascarNews, cap: 3, priority: 2 },
+  { name: "sports_business_ventures", fetch: fetchSportsBusinessVentures, cap: 3, priority: 2 },
+  { name: "sportstechx", fetch: fetchSportsTechX, cap: 3, priority: 2 },
 
   { name: "google_news", fetch: fetchGoogleNews, cap: 5, priority: 3 },
   { name: "mlb_news", fetch: fetchMlbNews, cap: 3, priority: 3 },

@@ -10,6 +10,7 @@ import { sportcalSource } from "./sportcal";
 import { nbaPrSource } from "./nba-pr";
 import { mlbNewsSource } from "./mlb-news";
 import { formulaOneSource } from "./formula-one";
+import { sportsBusinessVenturesSource } from "./sports-business-ventures";
 
 const SOURCES = [
   globeNewswireSource,
@@ -21,6 +22,7 @@ const SOURCES = [
   nbaPrSource,
   mlbNewsSource,
   formulaOneSource,
+  sportsBusinessVenturesSource,
 ];
 
 const FIXTURE_NAMES: Record<string, string> = {
@@ -33,6 +35,7 @@ const FIXTURE_NAMES: Record<string, string> = {
   nba_pr: "nba-pr.xml",
   mlb_news: "mlb-news.xml",
   formula_one: "formula-one.xml",
+  sports_business_ventures: "sports-business-ventures.xml",
 };
 
 function rssItems(items: string): string {
