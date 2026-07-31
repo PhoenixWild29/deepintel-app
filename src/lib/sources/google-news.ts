@@ -7,14 +7,14 @@ import { SOURCE_TIMEOUT_MS, SOURCE_UA } from "./sports-source-utils";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@" });
 
-interface Query {
+export interface GoogleNewsQuery {
   q: string;
   category: RawItem["source_category"];
   tags: string[];
   focusArea?: FocusAreaKey;
 }
 
-const CORE_QUERIES: Query[] = [
+const CORE_QUERIES: GoogleNewsQuery[] = [
   { q: '"Wells Fargo" sponsorship', category: "client", tags: ["wells-fargo"] },
   { q: '"Wells Fargo Championship"', category: "client", tags: ["wells-fargo", "pga"] },
   { q: '"Prudential" sponsorship sports', category: "client", tags: ["prudential"] },
@@ -25,7 +25,7 @@ const CORE_QUERIES: Query[] = [
   { q: 'sponsorship deal sports "extends" OR "renews" OR "signs"', category: "deals", tags: ["deals"] },
 ];
 
-const EXISTING_ROTATING_QUERIES: Query[] = [
+const EXISTING_ROTATING_QUERIES: GoogleNewsQuery[] = [
   { q: "NFL sponsorship deal", category: "deals", tags: ["nfl", "deals"] },
   { q: "PGA TOUR sponsorship deal OR partnership", category: "deals", tags: ["pga", "deals"] },
   { q: "NIL deal collegiate", category: "athlete", tags: ["nil", "athlete"] },
@@ -57,7 +57,7 @@ const LEAGUE_PROXY_TARGETS = [
   { term: '"College Football Playoff"', tag: "college-football-playoff" },
 ] as const;
 
-const EXPANSION_QUERIES: Query[] = [
+const EXPANSION_QUERIES: GoogleNewsQuery[] = [
   ...LEAGUE_PROXY_TARGETS.flatMap(({ term, tag }) => [
     { q: `${term} "sponsorship announcement"`, category: "deals" as const, tags: [tag, "deals"] },
     { q: `${term} "official partner"`, category: "deals" as const, tags: [tag, "deals"] },
@@ -66,7 +66,7 @@ const EXPANSION_QUERIES: Query[] = [
   { q: '"Sports Business Journal" Europe sponsorship', category: "deals", tags: ["sbj-europe", "paywall-proxy"] },
 ];
 
-const FOCUS_AREA_QUERY_GROUPS: Record<FocusAreaKey, Query[]> = {
+export const FOCUS_AREA_QUERY_GROUPS: Record<FocusAreaKey, GoogleNewsQuery[]> = {
   "charlotte-market": [
     { q: '"Carolina Panthers" sponsorship OR partnership', category: "deals", tags: ["panthers"], focusArea: "charlotte-market" },
     { q: '"Charlotte Hornets" sponsorship OR partnership', category: "deals", tags: ["hornets"], focusArea: "charlotte-market" },
@@ -99,8 +99,6 @@ const FOCUS_AREA_QUERY_GROUPS: Record<FocusAreaKey, Query[]> = {
   ],
 };
 
-const FOCUS_AREA_QUERIES = Object.values(FOCUS_AREA_QUERY_GROUPS).flat();
-
 // Eight client/market queries remain fixed. Four rotating slots retain A2
 // league/paywall-proxy coverage while bounding the per-run request volume.
 const QUERY_BUDGET = 12;
@@ -109,8 +107,8 @@ const FETCH_RESULT_CAP = 10;
 const ROTATING_PER_RUN = QUERY_BUDGET - CORE_QUERIES.length;
 const ROTATION_WINDOW_MS = 4 * 60 * 60 * 1000;
 
-function selectQueriesForRun(atMs = Date.now()): Query[] {
-  const pool = [...EXISTING_ROTATING_QUERIES, ...EXPANSION_QUERIES, ...FOCUS_AREA_QUERIES];
+function selectQueriesForRun(atMs = Date.now()): GoogleNewsQuery[] {
+  const pool = [...EXISTING_ROTATING_QUERIES, ...EXPANSION_QUERIES];
   const slot = Math.floor(atMs / ROTATION_WINDOW_MS);
   const start = (slot * ROTATING_PER_RUN) % pool.length;
   const rotating = Array.from(
@@ -136,7 +134,12 @@ interface RssItem {
   guid?: string;
 }
 
-async function fetchOne(query: Query, perQueryLimit = PER_QUERY_LIMIT): Promise<RawItem[]> {
+async function fetchOne(
+  query: GoogleNewsQuery,
+  perQueryLimit: number,
+  source: string,
+  logPrefix: string,
+): Promise<RawItem[]> {
   let res: Response;
   try {
     res = await fetch(buildUrl(query.q), {
@@ -145,22 +148,22 @@ async function fetchOne(query: Query, perQueryLimit = PER_QUERY_LIMIT): Promise<
     });
   } catch (error: unknown) {
     if (error instanceof Error && /abort|timeout/i.test(`${error.name} ${error.message}`)) {
-      console.warn(`[google-news] fetch timeout after ${SOURCE_TIMEOUT_MS}ms`);
+      console.warn(`[${logPrefix}] fetch timeout after ${SOURCE_TIMEOUT_MS}ms`);
       return [];
     }
     throw error;
   }
   if (!res.ok) {
-    console.warn(`[google-news] ${query.q}: HTTP ${res.status}`);
+    console.warn(`[${logPrefix}] ${query.q}: HTTP ${res.status}`);
     return [];
   }
   const parsed = parser.parse(await res.text());
   const raw = parsed?.rss?.channel?.item || [];
   const items: RssItem[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  return items.slice(0, perQueryLimit).map((item) => transform(item, query));
+  return items.slice(0, perQueryLimit).map((item) => transform(item, query, source));
 }
 
-function transform(rss: RssItem, query: Query): RawItem {
+function transform(rss: RssItem, query: GoogleNewsQuery, source = "google_news"): RawItem {
   const cleanDesc = String(rss.description || "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
@@ -173,7 +176,7 @@ function transform(rss: RssItem, query: Query): RawItem {
         : "Google News";
   return {
     external_id: `gn:${rss.link || rss.guid}`,
-    source: "google_news",
+    source,
     source_category: query.category,
     source_name: sourceName,
     url: rss.link,
@@ -187,15 +190,18 @@ function transform(rss: RssItem, query: Query): RawItem {
   };
 }
 
-export async function fetchGoogleNews(): Promise<RawItem[]> {
+export async function fetchGoogleNewsQueries(
+  queries: readonly GoogleNewsQuery[],
+  options: { perQueryLimit: number; source: string; logPrefix: string },
+): Promise<RawItem[]> {
   const all: RawItem[] = [];
-  for (const query of selectQueriesForRun()) {
+  for (const query of queries) {
     try {
-      all.push(...(await fetchOne(query)));
+      all.push(...(await fetchOne(query, options.perQueryLimit, options.source, options.logPrefix)));
       await new Promise((resolve) => setTimeout(resolve, 250));
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[google-news] error on "${query.q}":`, message);
+      console.warn(`[${options.logPrefix}] error on "${query.q}":`, message);
     }
   }
   const seen = new Set<string>();
@@ -203,13 +209,21 @@ export async function fetchGoogleNews(): Promise<RawItem[]> {
     if (seen.has(item.external_id)) return false;
     seen.add(item.external_id);
     return true;
-  }).slice(0, FETCH_RESULT_CAP);
+  });
+}
+
+export async function fetchGoogleNews(): Promise<RawItem[]> {
+  const all = await fetchGoogleNewsQueries(selectQueriesForRun(), {
+    perQueryLimit: PER_QUERY_LIMIT,
+    source: "google_news",
+    logPrefix: "google-news",
+  });
+  return all.slice(0, FETCH_RESULT_CAP);
 }
 
 export const googleNewsTestHooks = {
   expansionQueries: EXPANSION_QUERIES,
-  focusAreaQueryGroups: FOCUS_AREA_QUERY_GROUPS,
-  rotatingPoolLength: EXISTING_ROTATING_QUERIES.length + EXPANSION_QUERIES.length + FOCUS_AREA_QUERIES.length,
+  rotatingPoolLength: EXISTING_ROTATING_QUERIES.length + EXPANSION_QUERIES.length,
   queryBudget: QUERY_BUDGET,
   perQueryLimit: PER_QUERY_LIMIT,
   fetchResultCap: FETCH_RESULT_CAP,

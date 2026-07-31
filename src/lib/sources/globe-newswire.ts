@@ -7,7 +7,7 @@ export const globeNewswireSource = createRssSource({
   feedUrl: "https://www.globenewswire.com/RssFeed/subjectcode/38-Sports/feedTitle/GlobeNewswire%20-%20Sports",
   category: "deals",
   tags: ["globe-newswire", "sports"],
-  cap: 5,
+  cap: 2,
 });
 
 export const fetchGlobeNewswire = globeNewswireSource.fetch;

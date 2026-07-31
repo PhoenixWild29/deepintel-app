@@ -11,4 +11,12 @@ export const nascarNewsSource = createHtmlIndexSource({
   sponsorshipGate: true,
 });
 
-export const fetchNascarNews = nascarNewsSource.fetch;
+// Disabled by default after repeated HTTP 403 responses. Do not add browser
+// automation or challenge bypasses; opt in only when public access works.
+export function nascarNewsEnabled(): boolean {
+  return process.env.NASCAR_NEWS_ENABLED === "1";
+}
+
+export async function fetchNascarNews() {
+  return nascarNewsEnabled() ? nascarNewsSource.fetch() : [];
+}

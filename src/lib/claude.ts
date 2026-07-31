@@ -2,6 +2,11 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { RawItem, Severity, PersonaId, SourceCategory } from "@/types";
 import { PERSONA_IDS } from "@/lib/personas";
+import {
+  FOCUS_AREA_KEYS,
+  FOCUS_AREA_PERSONAS,
+  FOCUS_AREA_TAG_PREFIX,
+} from "@/lib/focus-areas";
 
 const apiKey = process.env.ANTHROPIC_API_KEY;
 if (!apiKey && typeof window === "undefined") {
@@ -63,7 +68,7 @@ DeepIntel renders a personalized morning briefing for six people. Score persona_
 
 - steve — Steve Feuerstein, Founder and CEO. Owns capital strategy, board narrative, big-picture competitive positioning, and Series A fundraising. Cares about: capital markets and sports-tech funding rounds; competitor product launches and partnership announcements; macro shifts in the sports-marketing industry; any anchor-sponsor M&A, leadership change, or earnings signal that affects renewal probability; the AI/ML competitive landscape because that is the company's narrative. Severity threshold: high — he wants the signal-rich briefing, not the noise.
 
-- dave — Dave Whorton, CMO and Founding Partner. Owns the named-account relationships, brand-safety review, and deliverable quality across all six anchors. Cares about: anything touching an anchor sponsor's brand-safety posture, sponsorship portfolio, or marketing leadership; AssetROI/BrandMatch/SignageLab/etc. deliverables ready for client review; sponsorship deal flow generally because it shapes what we benchmark against in SponsorMax; minor competitive moves that might matter to a specific account even if Steve doesn't need to see them. Severity threshold: high.
+- dave — Dave Whorton, CMO and Founding Partner. Owns the named-account relationships, brand-safety review, college-athletics focus area, and deliverable quality across all six anchors. Cares about: anything touching an anchor sponsor's brand-safety posture, sponsorship portfolio, or marketing leadership; ACC, SEC, Big Ten, Big 12, NIL, College Football Playoff, college naming-rights, jersey-sponsorship, and multimedia-rights signals; AssetROI/BrandMatch/SignageLab/etc. deliverables ready for client review; sponsorship deal flow generally because it shapes what we benchmark against in SponsorMax. Route college-athletics commercial signals to dave even when another persona also needs them. Severity threshold: medium.
 
 - sarah — Sarah Chen, Account Manager — Wells Fargo. Sole focus is the Wells Fargo account: PGA TOUR sponsorship including the Wells Fargo Championship, marketing leadership at Wells, brand-safety items, and anything else that lands on her desk during a Wells QBR. Items not touching Wells Fargo or PGA TOUR should rarely tag sarah. Severity threshold: medium — she wants more, because anything Wells-adjacent is potentially relevant.
 
@@ -90,11 +95,15 @@ DeepIntel renders a personalized morning briefing for six people. Score persona_
 ## Severity rubric — pick the most specific that fits, lean lower when in doubt
 
 - critical — Brand-safety incident on an anchor sponsor (Wells Fargo, Prudential, AAA, AWS, HSBC, UnitedHealth). A production-grade competitor launch directly attacking AssetROI's core measurement workflow. A SportsBiz operational anomaly threatening near-term renewal. Sarah, Dave, or Steve should be able to walk into a same-day client or board call with this in hand.
-- high — Anchor-sponsor news that affects an active deal or relationship (leadership changes, M&A, earnings calls with sponsorship-relevant signal, major sponsorship moves). Competitor funding rounds at Series A or later, or major product announcements. Regulatory rulings with under-90-day compliance windows. Items the team needs to react to within the week.
-- medium — Industry context that shapes strategy without demanding immediate action. Second-tier competitor moves. Non-urgent client news (an anchor mentioned in a routine market roundup, for example). Items worth briefing on but not acting on.
+- high — Anchor-sponsor news that affects an active deal or relationship (leadership changes, M&A, earnings calls with sponsorship-relevant signal, major sponsorship moves). A material new or renewed naming-rights, jersey, title-sponsorship, or multimedia-rights deal with direct benchmarking or near-term sales value. Competitor funding rounds at Series A or later, or major product announcements. Regulatory rulings with under-90-day compliance windows. Items the team needs to react to within the week.
+- medium — A standard sponsorship, official-partner, hospitality, venue-commercial, or decision-maker signal with a clear SportsBiz sales hook but no urgent deadline. Industry context that shapes strategy without demanding immediate action. Second-tier competitor moves. Non-urgent client news. Items worth briefing on but not acting on immediately.
 - low — Awareness-only items. Informational, no action expected.
 
 When in doubt between two levels, pick the lower one. Over-flagging burns reader trust faster than under-flagging.
+
+## Sales-routing floor
+
+A clear commercial sports signal must not be stored with an empty persona_relevance array. Sponsorships, official partnerships, naming rights, jersey sponsorships, multimedia rights, hospitality inventory, venue-commercial deals, and relevant decision-maker changes need at least one sales owner. Route focus-area tags deterministically: focus-area:charlotte-market to ryan, focus-area:college-athletics to dave, and focus-area:golf-premium to michael. Use dave for general sponsorship benchmarking when no narrower focus owner applies. Keep persona_relevance empty for routine scores, competition results, governance updates, and other items with no genuine SportsBiz sales or strategy hook; tag those no-sportsbiz-hook.
 
 ## Tagging guidance
 
@@ -217,7 +226,50 @@ HEADLINE: ${item.headline}
 SOURCE: ${item.source_name} (${item.source})
 PUBLISHED: ${item.published_at}
 RAW SUMMARY: ${item.raw_summary}
+INGEST TAGS: ${(item.tags || []).join(", ") || "(none)"}
 URL: ${item.url}`;
+
+const FOCUS_ACTIONS: Record<"ryan" | "dave" | "michael", string> = {
+  ryan: "Review this Charlotte-market signal for a property or account opening and decide whether it belongs in the active sales queue.",
+  dave: "Review this college-athletics signal against current sponsorship benchmarks and named-account priorities.",
+  michael: "Review this golf and premium-event signal for sponsorship, hospitality, or property inventory worth pursuing.",
+};
+
+const COMMERCIAL_SALES_HOOK = /\b(?:sponsor(?:ship|ed|s)?|official partner|naming rights|jersey (?:patch|sponsor(?:ship)?)|title sponsor(?:ship)?|multimedia rights|hospitality|commercial partnership|renew(?:al|s|ed))\b/i;
+const GENERAL_DEAL_ACTION =
+  "Review this commercial signal against current sponsorship benchmarks and decide whether it creates an account or property opportunity.";
+
+export function applyFocusAreaPersonaRouting(item: RawItem, score: ScoredItem): ScoredItem {
+  const ingestTags = new Set(item.tags || []);
+  const focusPersonas: PersonaId[] = FOCUS_AREA_KEYS
+    .filter((focusArea) =>
+      ingestTags.has(focusArea) || ingestTags.has(`${FOCUS_AREA_TAG_PREFIX}${focusArea}`)
+    )
+    .map((focusArea) => FOCUS_AREA_PERSONAS[focusArea]);
+  const persona_relevance: PersonaId[] = [
+    ...focusPersonas,
+    ...score.persona_relevance.filter((persona) => !focusPersonas.includes(persona)),
+  ];
+  const hasCommercialHook = COMMERCIAL_SALES_HOOK.test(
+    `${item.headline} ${item.raw_summary} ${(item.tags || []).join(" ")}`
+  );
+  if (persona_relevance.length === 0 && hasCommercialHook) persona_relevance.push("dave");
+  const ai_actions: Partial<Record<PersonaId, string>> = {};
+  for (const persona of persona_relevance) {
+    const existing = score.ai_actions[persona];
+    if (existing) ai_actions[persona] = existing;
+    else if (persona === "ryan" || persona === "dave" || persona === "michael") {
+      if (focusPersonas.includes(persona)) ai_actions[persona] = FOCUS_ACTIONS[persona];
+    }
+  }
+  if (persona_relevance.includes("dave") && !ai_actions.dave && focusPersonas.length === 0) {
+    ai_actions.dave = GENERAL_DEAL_ACTION;
+  }
+  const tags = persona_relevance.length === 0
+    ? Array.from(new Set([...score.tags, "no-sportsbiz-hook"]))
+    : score.tags.filter((tag) => tag !== "no-sportsbiz-hook");
+  return { ...score, persona_relevance, ai_actions, tags };
+}
 
 export async function scoreItem(item: RawItem): Promise<ScoredItem> {
   // System prompt is sent as a text block with cache_control so calls 2..N
@@ -277,12 +329,12 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
       )
     : [];
 
-  return {
+  return applyFocusAreaPersonaRouting(item, {
     ai_summary: String(parsed.ai_summary || item.raw_summary).slice(0, 800),
     ai_actions,
     severity: (parsed.severity || "low") as Severity,
     source_category: (parsed.source_category || "news") as SourceCategory,
     persona_relevance,
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 5).map(String) : [],
-  };
+  });
 }

@@ -7,7 +7,7 @@ export const frontOfficeSportsSource = createRssSource({
   feedUrl: "https://frontofficesports.com/feed",
   category: "news",
   tags: ["front-office-sports", "sports-business"],
-  cap: 3,
+  cap: 5,
 });
 
 export const fetchFrontOfficeSports = frontOfficeSportsSource.fetch;

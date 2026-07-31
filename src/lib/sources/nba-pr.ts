@@ -7,7 +7,7 @@ export const nbaPrSource = createRssSource({
   feedUrl: "https://pr.nba.com/feed",
   category: "property",
   tags: ["nba", "league-communications"],
-  cap: 5,
+  cap: 2,
 });
 
 export const fetchNbaPr = nbaPrSource.fetch;

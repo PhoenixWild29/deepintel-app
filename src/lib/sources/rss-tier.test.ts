@@ -10,7 +10,7 @@ import { sportcalSource } from "./sportcal";
 import { nbaPrSource } from "./nba-pr";
 import { mlbNewsSource } from "./mlb-news";
 import { formulaOneSource } from "./formula-one";
-import { sportsBusinessVenturesSource } from "./sports-business-ventures";
+import { ncaaNewsSource } from "./ncaa-news";
 
 const SOURCES = [
   globeNewswireSource,
@@ -22,7 +22,7 @@ const SOURCES = [
   nbaPrSource,
   mlbNewsSource,
   formulaOneSource,
-  sportsBusinessVenturesSource,
+  ncaaNewsSource,
 ];
 
 const FIXTURE_NAMES: Record<string, string> = {
@@ -35,7 +35,7 @@ const FIXTURE_NAMES: Record<string, string> = {
   nba_pr: "nba-pr.xml",
   mlb_news: "mlb-news.xml",
   formula_one: "formula-one.xml",
-  sports_business_ventures: "sports-business-ventures.xml",
+  ncaa_news: "ncaa-news.xml",
 };
 
 function rssItems(items: string): string {
@@ -105,4 +105,15 @@ it("uses fetch time for Formula 1 entries without pubDate", () => {
   `);
 
   expect(formulaOneSource.parse(xml, fetchedAt)[0].published_at).toBe("2026-07-10T15:30:00.000Z");
+});
+
+it("keeps NCAA sponsorship items and rejects routine governance news", () => {
+  const fixture = readFileSync(
+    join(process.cwd(), "src", "lib", "sources", "__fixtures__", "rss-live", "ncaa-news.xml"),
+    "utf8",
+  );
+  const parsed = ncaaNewsSource.parse(fixture);
+
+  expect(parsed).toHaveLength(1);
+  expect(parsed[0].headline).toContain("official championship partner");
 });

@@ -5,7 +5,6 @@ import { nflNewsSource } from "./nfl-news";
 import { mlsNewsSource, parseMlsPartners } from "./mls-news";
 import { pgaTourNewsSource } from "./pga-tour-news";
 import { nascarNewsSource } from "./nascar-news";
-import { ncaaNewsSource } from "./ncaa-news";
 import { evaluateRobots } from "./html-index-source";
 
 type FixtureSource = {
@@ -19,7 +18,6 @@ const URLS: Record<string, (index: number) => string> = {
   nfl_news: (index) => `/news/league-announces-official-partner-${index}`,
   pga_tour_news: (index) => `/article/news/latest/2026/07/1${index}/official-partner-${index}`,
   nascar_news: (index) => `/news-media/2026/07/1${index}/official-partner-${index}`,
-  ncaa_news: (index) => `/official-partner-announcement-${index}/`,
 };
 
 const SOURCES: FixtureSource[] = [
@@ -28,14 +26,10 @@ const SOURCES: FixtureSource[] = [
   nflNewsSource,
   pgaTourNewsSource,
   nascarNewsSource,
-  ncaaNewsSource,
 ];
 
 function card(source: FixtureSource, index: number, href = URLS[source.config.source](index)): string {
   const headline = `Official partner announcement ${index}`;
-  if (source.config.source === "ncaa_news") {
-    return `<article><h2 class="news-hero__headline">${headline}</h2><time>July ${10 + index}, 2026</time><a href="${href}">Read More</a></article>`;
-  }
   return `<article><time>July ${10 + index}, 2026</time><a href="${href}">${headline}</a><p>Sponsorship summary ${index}</p></article>`;
 }
 
@@ -66,9 +60,7 @@ describe.each(SOURCES)("$config.source HTML source", (source) => {
   if (source.config.sponsorshipGate) {
     it("rejects index entries that miss the sponsorship keyword gate", () => {
       const href = URLS[source.config.source](1);
-      const html = source.config.source === "ncaa_news"
-        ? `<article><h2 class="news-hero__headline">Team posts a routine score update</h2><a href="${href}">Read More</a></article>`
-        : `<article><a href="${href}">Team posts a routine score update</a><p>Final score and highlights.</p></article>`;
+      const html = `<article><a href="${href}">Team posts a routine score update</a><p>Final score and highlights.</p></article>`;
       expect(source.parse(html)).toEqual([]);
     });
   }

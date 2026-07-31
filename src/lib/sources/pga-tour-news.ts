@@ -5,7 +5,7 @@ export const pgaTourNewsSource = createHtmlIndexSource({
   sourceName: "PGA TOUR News",
   indexUrl: "https://www.pgatour.com/news",
   pathPattern: /^\/article\/news\//i,
-  cap: 3,
+  cap: 5,
   priorityCategory: "deals",
   tags: ["pga-tour", "golf"],
   sponsorshipGate: true,

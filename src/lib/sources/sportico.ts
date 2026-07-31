@@ -7,7 +7,7 @@ export const sporticoSource = createRssSource({
   feedUrl: "https://sportico.com/feed",
   category: "news",
   tags: ["sportico", "sports-business"],
-  cap: 3,
+  cap: 5,
 });
 
 export const fetchSportico = sporticoSource.fetch;

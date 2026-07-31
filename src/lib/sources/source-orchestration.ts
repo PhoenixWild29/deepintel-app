@@ -7,6 +7,8 @@ export interface SourceAgent {
   fetch: () => Promise<RawItem[]>;
   cap: number;
   priority: SourcePriorityTier;
+  enabled?: () => boolean;
+  disabledReason?: string;
 }
 
 export interface SourceRunCount {
@@ -15,8 +17,9 @@ export interface SourceRunCount {
   dropped_by_cap: number;
   cap: number;
   priority_tier: SourcePriorityTier;
-  status: "ok" | "failed";
+  status: "ok" | "failed" | "disabled";
   error?: string;
+  disabled_reason?: string;
 }
 
 export interface FetchAllSourcesResult {
@@ -25,14 +28,31 @@ export interface FetchAllSourcesResult {
 }
 
 export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSourcesResult> {
-  const settled = await Promise.allSettled(agents.map((agent) => agent.fetch()));
+  const enabled = agents.map((agent) => agent.enabled?.() ?? true);
+  const settled = await Promise.allSettled(
+    agents.map((agent, index) => enabled[index] ? agent.fetch() : Promise.resolve([]))
+  );
   const source_counts: Record<string, SourceRunCount> = {};
   const admittedByName = new Map<string, RawItem[]>();
 
   settled.forEach((result, index) => {
     const agent = agents[index];
-    if (result.status === "fulfilled") {
-      const admitted = result.value.slice(0, agent.cap);
+    if (!enabled[index]) {
+      admittedByName.set(agent.name, []);
+      source_counts[agent.name] = {
+        fetched: 0,
+        admitted: 0,
+        dropped_by_cap: 0,
+        cap: agent.cap,
+        priority_tier: agent.priority,
+        status: "disabled",
+        disabled_reason: agent.disabledReason || "disabled by configuration",
+      };
+      console.log(`[sources] ${agent.name}: disabled`);
+    } else if (result.status === "fulfilled") {
+      const admitted = result.value
+        .slice(0, agent.cap)
+        .map((item) => ({ ...item, priority_tier: agent.priority }));
       admittedByName.set(agent.name, admitted);
       source_counts[agent.name] = {
         fetched: result.value.length,

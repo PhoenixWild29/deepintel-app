@@ -7,7 +7,7 @@ export const mlbNewsSource = createRssSource({
   feedUrl: "https://www.mlb.com/feeds/news/rss.xml",
   category: "property",
   tags: ["mlb", "league-news"],
-  cap: 3,
+  cap: 1,
 });
 
 export const fetchMlbNews = mlbNewsSource.fetch;
