@@ -7,6 +7,7 @@ import {
 } from "./source-orchestration";
 import { fetchGoogleNews } from "./google-news";
 import { fetchFocusAreaNews } from "./focus-area-news";
+import { fetchAnchorSponsorNews } from "./anchor-sponsor-news";
 import { fetchSecEdgar } from "./sec-edgar";
 import { fetchFederalRegister } from "./federal-register";
 import { fetchReddit } from "./reddit";
@@ -47,8 +48,7 @@ export type {
 // Reasoner applies its explicit tier reservations to the admitted metadata.
 export const SOURCE_AGENTS: SourceAgent[] = [
   { name: "focus_area_news", fetch: fetchFocusAreaNews, cap: 9, priority: 1 },
-  { name: "sportcal", fetch: fetchSportcal, cap: 3, priority: 1 },
-  { name: "sec_edgar", fetch: fetchSecEdgar, cap: 7, priority: 1 },
+  { name: "anchor_sponsor_news", fetch: fetchAnchorSponsorNews, cap: 8, priority: 1 },
   {
     name: "sports_business_journal",
     fetch: fetchSportsBusinessJournal,
@@ -65,9 +65,8 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     enabled: businessWireSportsEnabled,
     disabledReason: "disabled by default after repeated connection failures",
   },
-  { name: "usopc", fetch: fetchUsopc, cap: 3, priority: 1 },
-  { name: "pga_tour_news", fetch: fetchPgaTourNews, cap: 5, priority: 1 },
-
+  { name: "sec_edgar", fetch: fetchSecEdgar, cap: 5, priority: 2 },
+  { name: "pga_tour_news", fetch: fetchPgaTourNews, cap: 5, priority: 2 },
   { name: "sportspro", fetch: fetchSportsPro, cap: 5, priority: 2 },
   {
     name: "sports_travel",
@@ -79,9 +78,12 @@ export const SOURCE_AGENTS: SourceAgent[] = [
   },
   { name: "front_office_sports", fetch: fetchFrontOfficeSports, cap: 5, priority: 2 },
   { name: "sportico", fetch: fetchSportico, cap: 5, priority: 2 },
+  { name: "bloomberg_sports", fetch: fetchBloombergSports, cap: 5, priority: 2 },
+  { name: "sportstechx", fetch: fetchSportsTechX, cap: 5, priority: 2 },
+  { name: "sportcal", fetch: fetchSportcal, cap: 3, priority: 2 },
+  { name: "usopc", fetch: fetchUsopc, cap: 3, priority: 2 },
   { name: "sports_tech_investments", fetch: fetchSportsTechInvestments, cap: 3, priority: 2 },
   { name: "federal_register", fetch: fetchFederalRegister, cap: 3, priority: 2 },
-  { name: "bloomberg_sports", fetch: fetchBloombergSports, cap: 5, priority: 2 },
   { name: "nfl_news", fetch: fetchNflNews, cap: 3, priority: 2 },
   { name: "mls_news", fetch: fetchMlsNews, cap: 4, priority: 2 },
   {
@@ -92,7 +94,6 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     enabled: nascarNewsEnabled,
     disabledReason: "disabled by default after repeated HTTP 403 responses",
   },
-  { name: "sportstechx", fetch: fetchSportsTechX, cap: 5, priority: 2 },
 
   { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 2, priority: 3 },
   { name: "pr_newswire", fetch: fetchPrNewswire, cap: 2, priority: 3 },

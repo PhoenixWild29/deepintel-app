@@ -31,10 +31,10 @@ describe("Google News query expansion", () => {
     }
   });
 
-  it("keeps the existing Google News request and result caps", () => {
-    expect(googleNewsTestHooks.queryBudget).toBe(12);
+  it("keeps the general Google News rotation bounded after core queries move out", () => {
+    expect(googleNewsTestHooks.queryBudget).toBe(4);
     expect(googleNewsTestHooks.perQueryLimit).toBe(1);
-    expect(googleNewsTestHooks.fetchResultCap).toBe(10);
+    expect(googleNewsTestHooks.fetchResultCap).toBe(4);
   });
 
 });

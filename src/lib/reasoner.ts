@@ -24,6 +24,8 @@ export const SCORING_TIER_RESERVATIONS = {
   3: 2,
 } as const;
 
+const PROTECTED_TIER_ONE_SOURCES = ["focus_area_news", "anchor_sponsor_news"] as const;
+
 /**
  * Preserve a scoring lane for every source tier when all tiers have work.
  * Focus-area items lead tier 1, then the source orchestrator's round-robin
@@ -36,8 +38,12 @@ export function selectItemsForScoring(items: RawItem[]): RawItem[] {
   const byTier: Record<1 | 2 | 3, RawItem[]> = { 1: [], 2: [], 3: [] };
   for (const item of items) byTier[item.priority_tier ?? 3].push(item);
   byTier[1] = [
-    ...byTier[1].filter((item) => item.source === "focus_area_news"),
-    ...byTier[1].filter((item) => item.source !== "focus_area_news"),
+    ...PROTECTED_TIER_ONE_SOURCES.flatMap((source) =>
+      byTier[1].filter((item) => item.source === source)
+    ),
+    ...byTier[1].filter((item) =>
+      !PROTECTED_TIER_ONE_SOURCES.includes(item.source as typeof PROTECTED_TIER_ONE_SOURCES[number])
+    ),
   ];
 
   const selected: RawItem[] = [];

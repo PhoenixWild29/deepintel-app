@@ -14,7 +14,7 @@ export interface GoogleNewsQuery {
   focusArea?: FocusAreaKey;
 }
 
-const CORE_QUERIES: GoogleNewsQuery[] = [
+export const CORE_QUERIES: GoogleNewsQuery[] = [
   { q: '"Wells Fargo" sponsorship', category: "client", tags: ["wells-fargo"] },
   { q: '"Wells Fargo Championship"', category: "client", tags: ["wells-fargo", "pga"] },
   { q: '"Prudential" sponsorship sports', category: "client", tags: ["prudential"] },
@@ -99,12 +99,12 @@ export const FOCUS_AREA_QUERY_GROUPS: Record<FocusAreaKey, GoogleNewsQuery[]> = 
   ],
 };
 
-// Eight client/market queries remain fixed. Four rotating slots retain A2
-// league/paywall-proxy coverage while bounding the per-run request volume.
-const QUERY_BUDGET = 12;
+// Core account monitoring has its own Tier 1 lane. This Tier 3 source keeps
+// four rotating league, competitor, capital, and paywall-proxy queries.
+const QUERY_BUDGET = 4;
 const PER_QUERY_LIMIT = 1;
-const FETCH_RESULT_CAP = 10;
-const ROTATING_PER_RUN = QUERY_BUDGET - CORE_QUERIES.length;
+const FETCH_RESULT_CAP = 4;
+const ROTATING_PER_RUN = QUERY_BUDGET;
 const ROTATION_WINDOW_MS = 4 * 60 * 60 * 1000;
 
 function selectQueriesForRun(atMs = Date.now()): GoogleNewsQuery[] {
@@ -115,7 +115,7 @@ function selectQueriesForRun(atMs = Date.now()): GoogleNewsQuery[] {
     { length: Math.min(ROTATING_PER_RUN, pool.length) },
     (_, index) => pool[(start + index) % pool.length]
   );
-  return [...CORE_QUERIES, ...rotating];
+  return rotating;
 }
 
 const ROOT = "https://news.google.com/rss/search";

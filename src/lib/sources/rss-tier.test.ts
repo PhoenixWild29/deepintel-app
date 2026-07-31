@@ -107,13 +107,14 @@ it("uses fetch time for Formula 1 entries without pubDate", () => {
   expect(formulaOneSource.parse(xml, fetchedAt)[0].published_at).toBe("2026-07-10T15:30:00.000Z");
 });
 
-it("keeps NCAA sponsorship items and rejects routine governance news", () => {
+it("admits bounded NCAA RSS items for Reasoner relevance judgment", () => {
   const fixture = readFileSync(
     join(process.cwd(), "src", "lib", "sources", "__fixtures__", "rss-live", "ncaa-news.xml"),
     "utf8",
   );
   const parsed = ncaaNewsSource.parse(fixture);
 
-  expect(parsed).toHaveLength(1);
+  expect(parsed).toHaveLength(2);
   expect(parsed[0].headline).toContain("official championship partner");
+  expect(parsed[1].headline).toContain("administrative rule update");
 });
