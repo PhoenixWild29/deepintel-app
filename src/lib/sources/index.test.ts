@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RawItem } from "@/types";
+
+vi.mock("@/lib/supabase", () => ({ getServiceClient: vi.fn() }));
+
 import { runSourceAgents, type SourceAgent } from "./source-orchestration";
+import { SOURCE_AGENTS } from "./index";
+import { isSportsBusinessRelevant } from "./relevance-filter";
 
 function raw(source: string, index: number): RawItem {
   return {
@@ -56,6 +61,25 @@ describe("source admission controls", () => {
     expect(result.items.every((item) => item.priority_tier !== undefined)).toBe(true);
   });
 
+  it("filters before applying the cap and reports the dropped count", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const result = await runSourceAgents([{
+      name: "filtered",
+      cap: 1,
+      priority: 2,
+      filter: (entry) => entry.headline.includes("sponsorship"),
+      fetch: async () => [raw("noise", 0), { ...raw("signal", 1), headline: "Title sponsorship" }],
+    }]);
+
+    expect(result.items.map((entry) => entry.source)).toEqual(["signal"]);
+    expect(result.source_counts.filtered).toMatchObject({
+      fetched: 2,
+      admitted: 1,
+      dropped_by_filter: 1,
+      dropped_by_cap: 0,
+    });
+  });
+
   it("records a failed source without blocking successful sources", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -88,5 +112,84 @@ describe("source admission controls", () => {
       status: "disabled",
       disabled_reason: "blocked upstream",
     });
+  });
+});
+
+describe("production source registry", () => {
+  const tierOneNames = [
+    "sportico",
+    "sportspro",
+    "front_office_sports",
+    "sports_business_journal",
+    "sportcal",
+    "bloomberg_sports",
+    "sports_business_ventures",
+    "sec_edgar",
+    "nba_pr",
+    "usopc",
+  ];
+
+  it("keeps Tier 1 below the unchanged Reasoner budget", () => {
+    const tierOne = SOURCE_AGENTS.filter((agent) => agent.priority === 1);
+    expect(tierOne.map((agent) => agent.name)).toEqual(tierOneNames);
+    expect(tierOne.reduce((sum, agent) => sum + agent.cap, 0)).toBe(21);
+    expect(tierOne.reduce((sum, agent) => sum + agent.cap, 0)).toBeLessThan(30);
+  });
+
+  it("retains every registered source exactly once", () => {
+    const names = SOURCE_AGENTS.map((agent) => agent.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect([...names].sort()).toEqual([
+      "anchor_sponsor_news",
+      "bleacher_report",
+      "bloomberg_sports",
+      "business_wire_sports",
+      "espn",
+      "federal_register",
+      "focus_area_news",
+      "formula_one",
+      "front_office_sports",
+      "globe_newswire",
+      "google_news",
+      "hackernews",
+      "mlb_news",
+      "mls_news",
+      "nascar_news",
+      "nba_pr",
+      "ncaa_news",
+      "nfl_news",
+      "pga_tour_news",
+      "pr_newswire",
+      "reddit",
+      "sec_edgar",
+      "sportcal",
+      "sportico",
+      "sports_business_journal",
+      "sports_business_ventures",
+      "sports_tech_investments",
+      "sports_travel",
+      "sportspro",
+      "sportstechx",
+      "usopc",
+    ].sort());
+  });
+
+  it("filters the generic wires and fan-sports feeds", () => {
+    const filtered = SOURCE_AGENTS.filter((agent) => agent.filter === isSportsBusinessRelevant)
+      .map((agent) => agent.name);
+    expect(filtered).toEqual(expect.arrayContaining([
+      "pr_newswire",
+      "globe_newswire",
+      "business_wire_sports",
+      "espn",
+      "bleacher_report",
+      "mlb_news",
+      "nfl_news",
+      "formula_one",
+      "nascar_news",
+      "ncaa_news",
+      "pga_tour_news",
+      "mls_news",
+    ]));
   });
 });

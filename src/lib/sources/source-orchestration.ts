@@ -7,6 +7,7 @@ export interface SourceAgent {
   fetch: () => Promise<RawItem[]>;
   cap: number;
   priority: SourcePriorityTier;
+  filter?: (item: RawItem) => boolean;
   enabled?: () => boolean;
   disabledReason?: string;
 }
@@ -14,6 +15,7 @@ export interface SourceAgent {
 export interface SourceRunCount {
   fetched: number;
   admitted: number;
+  dropped_by_filter: number;
   dropped_by_cap: number;
   cap: number;
   priority_tier: SourcePriorityTier;
@@ -42,6 +44,7 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
       source_counts[agent.name] = {
         fetched: 0,
         admitted: 0,
+        dropped_by_filter: 0,
         dropped_by_cap: 0,
         cap: agent.cap,
         priority_tier: agent.priority,
@@ -50,20 +53,23 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
       };
       console.log(`[sources] ${agent.name}: disabled`);
     } else if (result.status === "fulfilled") {
-      const admitted = result.value
+      const filtered = agent.filter ? result.value.filter(agent.filter) : result.value;
+      const admitted = filtered
         .slice(0, agent.cap)
         .map((item) => ({ ...item, priority_tier: agent.priority }));
       admittedByName.set(agent.name, admitted);
       source_counts[agent.name] = {
         fetched: result.value.length,
         admitted: admitted.length,
-        dropped_by_cap: Math.max(0, result.value.length - admitted.length),
+        dropped_by_filter: result.value.length - filtered.length,
+        dropped_by_cap: Math.max(0, filtered.length - admitted.length),
         cap: agent.cap,
         priority_tier: agent.priority,
         status: "ok",
       };
       console.log(
         `[sources] ${agent.name}: fetched=${result.value.length} admitted=${admitted.length} ` +
+          `dropped_filter=${result.value.length - filtered.length} ` +
           `cap=${agent.cap} priority=${agent.priority}`
       );
     } else {
@@ -72,6 +78,7 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
       source_counts[agent.name] = {
         fetched: 0,
         admitted: 0,
+        dropped_by_filter: 0,
         dropped_by_cap: 0,
         cap: agent.cap,
         priority_tier: agent.priority,
