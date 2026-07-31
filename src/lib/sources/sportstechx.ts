@@ -135,7 +135,7 @@ export const sportstechxSource = {
     source: "sportstechx",
     sourceName: "SportsTechX",
     sitemapUrl: SITEMAP_URL,
-    cap: 3,
+    cap: 5,
   },
   parse: parseSportsTechX,
   fetch: fetchSportsTechXSource,

@@ -7,7 +7,7 @@ export const sportsProSource = createRssSource({
   feedUrl: "https://sportspro.com/feed",
   category: "deals",
   tags: ["sportspro", "sponsorship"],
-  cap: 3,
+  cap: 5,
 });
 
 export const fetchSportsPro = sportsProSource.fetch;

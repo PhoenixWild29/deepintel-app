@@ -57,6 +57,9 @@ export interface RawItem {
   raw_summary: string;
   published_at: string;
   tags?: string[];
+  // Admission metadata added by source orchestration and consumed only by
+  // the Reasoner budget selector. This is intentionally not persisted.
+  priority_tier?: 1 | 2 | 3;
 }
 
 export const SEVERITY_RANK: Record<Severity, number> = {

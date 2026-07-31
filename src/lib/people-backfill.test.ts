@@ -133,6 +133,8 @@ const linkedItem = (id: string, publishedAt = "2026-07-01T00:00:00Z"): FixtureRo
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Keep the 30-day fixture window stable as wall-clock time advances.
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-07-15T00:00:00Z"));
   resolveRelationshipCandidatesMock.mockResolvedValue(makeResolverStats());
 });
 

@@ -44,7 +44,12 @@ vi.mock("@/lib/relationship-resolver", () => ({
   resolveRelationshipCandidates: vi.fn(async () => ({ scanned: 0 })),
 }));
 
-import { reasonAndStore } from "@/lib/reasoner";
+import {
+  MAX_PER_RUN,
+  SCORING_TIER_RESERVATIONS,
+  reasonAndStore,
+  selectItemsForScoring,
+} from "@/lib/reasoner";
 
 interface DbResult {
   data?: unknown;
@@ -88,10 +93,10 @@ function makeSupaStub(opts: {
 
 const isRefetch = (cols: string) => cols.trim().startsWith("id");
 
-function rawItem(id: string): RawItem {
+function rawItem(id: string, priority_tier?: 1 | 2 | 3, source = "google_news"): RawItem {
   return {
     external_id: id,
-    source: "google_news",
+    source,
     source_category: "news",
     source_name: "Test",
     url: `https://example.com/${id}`,
@@ -99,6 +104,7 @@ function rawItem(id: string): RawItem {
     raw_summary: "raw",
     published_at: "2026-06-14T00:00:00Z",
     tags: [],
+    priority_tier,
   };
 }
 
@@ -157,6 +163,25 @@ describe("reasonAndStore", () => {
     expect(scoreItemMock).toHaveBeenCalledTimes(30);
     expect(res.scored).toBe(30);
     expect(res.inserted).toBe(30);
+  });
+
+  it("keeps focus and anchor-sponsor items when all three tiers overflow", () => {
+    const items = [
+      ...Array.from({ length: 9 }, (_, i) => rawItem(`focus-${i}`, 1, "focus_area_news")),
+      ...Array.from({ length: 8 }, (_, i) => rawItem(`anchor-${i}`, 1, "anchor_sponsor_news")),
+      ...Array.from({ length: 25 }, (_, i) => rawItem(`tier1-${i}`, 1, "tier1_bulk")),
+      ...Array.from({ length: 20 }, (_, i) => rawItem(`tier2-${i}`, 2, "tier2")),
+      ...Array.from({ length: 10 }, (_, i) => rawItem(`tier3-${i}`, 3, "tier3")),
+    ];
+
+    const selected = selectItemsForScoring(items);
+
+    expect(selected).toHaveLength(MAX_PER_RUN);
+    expect(selected.filter((item) => item.priority_tier === 1)).toHaveLength(SCORING_TIER_RESERVATIONS[1]);
+    expect(selected.filter((item) => item.priority_tier === 2)).toHaveLength(SCORING_TIER_RESERVATIONS[2]);
+    expect(selected.filter((item) => item.priority_tier === 3)).toHaveLength(SCORING_TIER_RESERVATIONS[3]);
+    expect(selected.filter((item) => item.source === "focus_area_news")).toHaveLength(9);
+    expect(selected.filter((item) => item.source === "anchor_sponsor_news")).toHaveLength(8);
   });
 
   it("(d) embeddings failure still upserts items with null embedding", async () => {

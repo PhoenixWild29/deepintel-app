@@ -54,6 +54,9 @@ describe("Reasoner persona routing", () => {
     expect(SYSTEM_PROMPT).toContain("Charlotte-market commercial signals should tag ryan");
     expect(SYSTEM_PROMPT).toContain("michael - Michael Robichaud, Sales, Golf and Premium Events");
     expect(SYSTEM_PROMPT).toContain("Golf sponsorship, hospitality, and premium-event signals should tag michael");
+    expect(SYSTEM_PROMPT).toContain("Route college-athletics commercial signals to dave");
+    expect(SYSTEM_PROMPT).toContain("A clear commercial sports signal must not be stored with an empty persona_relevance array");
+    expect(SYSTEM_PROMPT).toContain("material new or renewed naming-rights, jersey, title-sponsorship, or multimedia-rights deal");
   });
 
   it("retains Ryan and Michael actions and rejects unknown personas", async () => {
@@ -64,5 +67,87 @@ describe("Reasoner persona routing", () => {
       ryan: "Qualify the Charlotte account.",
       michael: "Review the golf hospitality inventory.",
     });
+  });
+
+  it.each([
+    ["focus-area:charlotte-market", "ryan"],
+    ["focus-area:college-athletics", "dave"],
+    ["focus-area:golf-premium", "michael"],
+  ] as const)("maps %s to %s even when the model omits relevance", async (tag, persona) => {
+    createMock.mockResolvedValueOnce({
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          ai_summary: "Commercial focus signal.",
+          ai_actions: {},
+          severity: "medium",
+          source_category: "deals",
+          persona_relevance: [],
+          tags: ["sponsorship"],
+        }),
+      }],
+      usage: { input_tokens: 10, output_tokens: 10 },
+    });
+
+    const scored = await scoreItem({ ...item, tags: [tag] });
+
+    expect(scored.persona_relevance[0]).toBe(persona);
+    expect(scored.ai_actions[persona]).toBeTruthy();
+    expect(scored.tags).not.toContain("no-sportsbiz-hook");
+  });
+
+  it("preserves honest empty relevance for an item with no sales hook", async () => {
+    createMock.mockResolvedValueOnce({
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          ai_summary: "Routine result.",
+          ai_actions: {},
+          severity: "low",
+          source_category: "property",
+          persona_relevance: [],
+          tags: ["scores"],
+        }),
+      }],
+      usage: { input_tokens: 10, output_tokens: 10 },
+    });
+
+    const scored = await scoreItem({
+      ...item,
+      headline: "Team posts routine final score",
+      raw_summary: "Game result and standings update.",
+      tags: [],
+    });
+
+    expect(scored.persona_relevance).toEqual([]);
+    expect(scored.ai_actions).toEqual({});
+    expect(scored.tags).toContain("no-sportsbiz-hook");
+  });
+
+  it("routes an explicit naming-rights sales hook to Dave when no focus tag applies", async () => {
+    createMock.mockResolvedValueOnce({
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          ai_summary: "Venue naming-rights opportunity.",
+          ai_actions: {},
+          severity: "medium",
+          source_category: "deals",
+          persona_relevance: [],
+          tags: ["naming-rights"],
+        }),
+      }],
+      usage: { input_tokens: 10, output_tokens: 10 },
+    });
+
+    const scored = await scoreItem({
+      ...item,
+      headline: "Regional venue opens naming rights process",
+      raw_summary: "The property is seeking a new commercial partner.",
+      tags: ["naming-rights"],
+    });
+
+    expect(scored.persona_relevance).toEqual(["dave"]);
+    expect(scored.ai_actions.dave).toBeTruthy();
   });
 });

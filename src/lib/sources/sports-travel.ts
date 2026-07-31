@@ -10,4 +10,12 @@ export const sportsTravelSource = createRssSource({
   cap: 5,
 });
 
-export const fetchSportsTravel = sportsTravelSource.fetch;
+// Disabled by default because the public feed currently returns an HTTP 403
+// Cloudflare challenge. DeepIntel does not attempt to bypass that challenge.
+export function sportsTravelEnabled(): boolean {
+  return process.env.SPORTS_TRAVEL_ENABLED === "1";
+}
+
+export async function fetchSportsTravel() {
+  return sportsTravelEnabled() ? sportsTravelSource.fetch() : [];
+}

@@ -17,6 +17,49 @@ import type { RawItem } from "@/types";
 import { PERSONA_IDS } from "@/lib/personas";
 const BRIEF_INPUT_ITEM_LIMIT = 12;
 
+export const MAX_PER_RUN = 30;
+export const SCORING_TIER_RESERVATIONS = {
+  1: 18,
+  2: 10,
+  3: 2,
+} as const;
+
+const PROTECTED_TIER_ONE_SOURCES = ["focus_area_news", "anchor_sponsor_news"] as const;
+
+/**
+ * Preserve a scoring lane for every source tier when all tiers have work.
+ * Focus-area items lead tier 1, then the source orchestrator's round-robin
+ * order prevents any other publisher from monopolizing its tier. Unused
+ * reservations flow back to higher-priority remaining items.
+ */
+export function selectItemsForScoring(items: RawItem[]): RawItem[] {
+  if (!items.some((item) => item.priority_tier)) return items.slice(0, MAX_PER_RUN);
+
+  const byTier: Record<1 | 2 | 3, RawItem[]> = { 1: [], 2: [], 3: [] };
+  for (const item of items) byTier[item.priority_tier ?? 3].push(item);
+  byTier[1] = [
+    ...PROTECTED_TIER_ONE_SOURCES.flatMap((source) =>
+      byTier[1].filter((item) => item.source === source)
+    ),
+    ...byTier[1].filter((item) =>
+      !PROTECTED_TIER_ONE_SOURCES.includes(item.source as typeof PROTECTED_TIER_ONE_SOURCES[number])
+    ),
+  ];
+
+  const selected: RawItem[] = [];
+  const remaining: Record<1 | 2 | 3, RawItem[]> = { 1: [], 2: [], 3: [] };
+  for (const tier of [1, 2, 3] as const) {
+    const reserved = SCORING_TIER_RESERVATIONS[tier];
+    selected.push(...byTier[tier].slice(0, reserved));
+    remaining[tier] = byTier[tier].slice(reserved);
+  }
+  for (const tier of [1, 2, 3] as const) {
+    if (selected.length >= MAX_PER_RUN) break;
+    selected.push(...remaining[tier].slice(0, MAX_PER_RUN - selected.length));
+  }
+  return selected.slice(0, MAX_PER_RUN);
+}
+
 export interface ReasonResult {
   inserted: number;
   scored: number;
@@ -79,9 +122,8 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
   const newItems = rawItems.filter((i) => !existingSet.has(i.external_id));
   result.skipped_existing = rawItems.length - newItems.length;
 
-  // Cap per-run to control LLM spend.
-  const MAX_PER_RUN = 30;
-  const toScore = newItems.slice(0, MAX_PER_RUN);
+  // Apply tier reservations without increasing the existing LLM budget.
+  const toScore = selectItemsForScoring(newItems);
 
   // Score with limited concurrency (3 concurrent Claude calls).
   const CONCURRENCY = 3;

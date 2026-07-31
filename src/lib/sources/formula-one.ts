@@ -8,7 +8,7 @@ export const formulaOneSource = createRssSource({
   feedUrl: "https://www.formula1.com/en/latest/all.xml",
   category: "property",
   tags: ["formula-1", "motorsport"],
-  cap: 3,
+  cap: 1,
 });
 
 export const fetchFormulaOne = formulaOneSource.fetch;

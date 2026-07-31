@@ -1,20 +1,14 @@
-import { createHtmlIndexSource } from "./html-index-source";
+// Official NCAA RSS. The feed is mostly governance and administrative news;
+// admit its bounded items and let the Reasoner preserve honest-empty relevance.
+import { createRssSource } from "./rss-source";
 
-function heroHeadline(anchorText: string, contextHtml: string): string {
-  if (!/^read more$/i.test(anchorText)) return anchorText;
-  return contextHtml.match(/<h2\b[^>]*news-hero__headline[^>]*>([\s\S]*?)<\/h2>/i)?.[1] ?? anchorText;
-}
-
-export const ncaaNewsSource = createHtmlIndexSource({
+export const ncaaNewsSource = createRssSource({
   source: "ncaa_news",
   sourceName: "NCAA News",
-  indexUrl: "https://www.ncaa.org/news/",
-  pathPattern: /^\/(?!news(?:\/|$)|sports(?:\/|$)|about(?:\/|$)|wp-)[a-z0-9][a-z0-9-]+\/?$/i,
-  cap: 2,
-  priorityCategory: "deals",
+  feedUrl: "https://www.ncaa.org/feed",
+  category: "deals",
   tags: ["ncaa", "college-sports"],
-  sponsorshipGate: true,
-  headlineFromContext: heroHeadline,
+  cap: 2,
 });
 
 export const fetchNcaaNews = ncaaNewsSource.fetch;
