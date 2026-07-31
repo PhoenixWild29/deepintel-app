@@ -29,6 +29,13 @@ const EXISTING_ROTATING_QUERIES: GoogleNewsQuery[] = [
   { q: "NFL sponsorship deal", category: "deals", tags: ["nfl", "deals"] },
   { q: "PGA TOUR sponsorship deal OR partnership", category: "deals", tags: ["pga", "deals"] },
   { q: "NIL deal collegiate", category: "athlete", tags: ["nil", "athlete"] },
+  { q: "PGA TOUR media rights", category: "property", tags: ["pga", "rights"] },
+  { q: "NCAA NIL ruling", category: "property", tags: ["ncaa", "nil"] },
+  { q: '"NIL" deal athlete signed', category: "athlete", tags: ["nil"] },
+  { q: '"sports business" sponsorship', category: "news", tags: ["sbj"] },
+];
+
+export const COMPETITOR_QUERIES: GoogleNewsQuery[] = [
   { q: '"Genius Sports"', category: "competitor", tags: ["genius-sports"] },
   { q: '"Relo Metrics"', category: "competitor", tags: ["relo-metrics"] },
   { q: '"TwelveLabs"', category: "competitor", tags: ["twelvelabs"] },
@@ -36,10 +43,6 @@ const EXISTING_ROTATING_QUERIES: GoogleNewsQuery[] = [
   { q: '"GumGum"', category: "competitor", tags: ["gumgum"] },
   { q: '"sports tech" funding OR "Series A" OR "Series B" OR "Series C" OR "Series D"', category: "capital", tags: ["funding"] },
   { q: '"sports technology" acquisition', category: "capital", tags: ["m&a"] },
-  { q: "PGA TOUR media rights", category: "property", tags: ["pga", "rights"] },
-  { q: "NCAA NIL ruling", category: "property", tags: ["ncaa", "nil"] },
-  { q: '"NIL" deal athlete signed', category: "athlete", tags: ["nil"] },
-  { q: '"sports business" sponsorship', category: "news", tags: ["sbj"] },
 ];
 
 const LEAGUE_PROXY_TARGETS = [
@@ -100,7 +103,7 @@ export const FOCUS_AREA_QUERY_GROUPS: Record<FocusAreaKey, GoogleNewsQuery[]> = 
 };
 
 // Core account monitoring has its own Tier 1 lane. This Tier 3 source keeps
-// four rotating league, competitor, capital, and paywall-proxy queries.
+// four rotating league, property, athlete, and paywall-proxy queries.
 const QUERY_BUDGET = 4;
 const PER_QUERY_LIMIT = 1;
 const FETCH_RESULT_CAP = 4;
@@ -223,6 +226,7 @@ export async function fetchGoogleNews(): Promise<RawItem[]> {
 
 export const googleNewsTestHooks = {
   expansionQueries: EXPANSION_QUERIES,
+  competitorQueries: COMPETITOR_QUERIES,
   rotatingPoolLength: EXISTING_ROTATING_QUERIES.length + EXPANSION_QUERIES.length,
   queryBudget: QUERY_BUDGET,
   perQueryLimit: PER_QUERY_LIMIT,

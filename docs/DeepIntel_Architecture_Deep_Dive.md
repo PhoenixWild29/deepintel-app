@@ -167,7 +167,8 @@ From cron tick to user-visible briefing, eight discrete steps:
     hundreds of long Google News URLs would silently return empty data,
     defeating dedup).
 
-5.  New items are capped at MAX_PER_RUN = 30 to control LLM cost. Excess
+5.  New items are capped at MAX_PER_RUN = 40 to control LLM cost. Tier
+    reservations are 24/12/4 for priority tiers 1/2/3. Excess
     items wait for the next cron tick (they\'ll surface again on the
     next refresh).
 
@@ -893,8 +894,8 @@ search_path + grant-only-to-service_role.
 
 What\'s NOT changed
 
-The Reasoner pipeline (dedup chunked queries, MAX_PER_RUN = 30,
-concurrency 3, upsert with ignoreDuplicates) is untouched. The system
+The Reasoner pipeline retains chunked dedup, MAX_PER_RUN = 40,
+concurrency 3, and upsert with ignoreDuplicates. The system
 prompt remains above the cache threshold; cache pricing on scoring +
 morning-brief calls is preserved. match_items() RPC and its return shape
 are unchanged --- every PR audited for that. Demo cookie auth gate is

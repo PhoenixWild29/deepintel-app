@@ -8,6 +8,7 @@ import {
 import { fetchGoogleNews } from "./google-news";
 import { fetchFocusAreaNews } from "./focus-area-news";
 import { fetchAnchorSponsorNews } from "./anchor-sponsor-news";
+import { fetchCompetitorIntelNews } from "./competitor-intel-news";
 import { fetchSecEdgar } from "./sec-edgar";
 import { fetchFederalRegister } from "./federal-register";
 import { fetchReddit } from "./reddit";
@@ -49,6 +50,7 @@ export type {
 export const SOURCE_AGENTS: SourceAgent[] = [
   { name: "focus_area_news", fetch: fetchFocusAreaNews, cap: 9, priority: 1 },
   { name: "anchor_sponsor_news", fetch: fetchAnchorSponsorNews, cap: 8, priority: 1 },
+  { name: "competitor_intel_news", fetch: fetchCompetitorIntelNews, cap: 7, priority: 1 },
   {
     name: "sports_business_journal",
     fetch: fetchSportsBusinessJournal,
@@ -95,17 +97,17 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     disabledReason: "disabled by default after repeated HTTP 403 responses",
   },
 
+  { name: "google_news", fetch: fetchGoogleNews, cap: 4, priority: 3 },
+  { name: "ncaa_news", fetch: fetchNcaaNews, cap: 2, priority: 3 },
   { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 2, priority: 3 },
   { name: "pr_newswire", fetch: fetchPrNewswire, cap: 2, priority: 3 },
   { name: "nba_pr", fetch: fetchNbaPr, cap: 2, priority: 3 },
-  { name: "google_news", fetch: fetchGoogleNews, cap: 5, priority: 3 },
   { name: "mlb_news", fetch: fetchMlbNews, cap: 1, priority: 3 },
   { name: "formula_one", fetch: fetchFormulaOne, cap: 1, priority: 3 },
   { name: "reddit", fetch: fetchReddit, cap: 3, priority: 3 },
   { name: "hackernews", fetch: fetchHackerNews, cap: 1, priority: 3 },
   { name: "bleacher_report", fetch: fetchBleacherReport, cap: 1, priority: 3 },
   { name: "espn", fetch: fetchEspn, cap: 1, priority: 3 },
-  { name: "ncaa_news", fetch: fetchNcaaNews, cap: 2, priority: 3 },
 ];
 
 export function fetchAllSources(): Promise<FetchAllSourcesResult> {
