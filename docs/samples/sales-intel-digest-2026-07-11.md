@@ -18,6 +18,10 @@ Source: DeepIntel morning brief generator; Date: 2026-07-11
 
 - Fixture Brand x Fixture Arena | Review: pending - Source: GlobeNewswire Sports; Date: 2026-07-10
 
+## Buy signals
+
+- No new buy signals in this window. - Source: DeepIntel digest window; Date: 2026-07-11
+
 ## Hot leads
 
 - Hot-leads sourcing is not yet connected; pending the buy-signals document. - Source: DeepIntel dependency registry; Date: 2026-07-11

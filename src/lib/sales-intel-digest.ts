@@ -12,6 +12,7 @@ export type DigestSections = {
   briefingNarrativeIsFallback?: boolean;
   topItems: CitedDigestLine[];
   sponsorships: CitedDigestLine[];
+  buySignals: CitedDigestLine[];
   recommendedActions: CitedDigestLine[];
   ambushRadar: CitedDigestLine[];
   focusAreas: Record<FocusAreaKey, CitedDigestLine[]>;
@@ -105,6 +106,11 @@ export function renderSalesIntelDigest(
       emptyLine("No new sponsorship detections were found in the source window.", digestDate),
     ),
     ...renderSection(
+      "Buy signals",
+      sections.buySignals,
+      emptyLine("No new buy signals in this window.", digestDate),
+    ),
+    ...renderSection(
       "Hot leads",
       [],
       {
@@ -147,6 +153,7 @@ export function renderSalesIntelDigest(
       briefing_narrative: sections.briefingNarrative && !sections.briefingNarrativeIsFallback ? 1 : 0,
       top_items: sections.topItems.length,
       sponsorship_detections: sections.sponsorships.length,
+      buy_signals: sections.buySignals.length,
       hot_leads: 0,
       recommended_actions: sections.recommendedActions.length,
       ambush_radar: sections.ambushRadar.length,
@@ -206,6 +213,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
     tasksResult,
     ambushResult,
     activationsResult,
+    buySignalsResult,
     venueOpportunities,
   ] = await Promise.all([
     supa
@@ -253,11 +261,25 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
       .lte("created_at", windowEnd)
       .order("created_at", { ascending: false })
       .limit(20),
+    supa
+      .from("buy_signals")
+      .select("signal_type, organization, what_happened, source_name, published_at, relevant_passage, created_at")
+      .gte("published_at", windowStart)
+      .lte("published_at", windowEnd)
+      .order("published_at", { ascending: false })
+      .limit(42),
     getVenueOpportunities(),
   ]);
 
   for (const result of [itemsResult, detectionsResult, renewalsResult, tasksResult, ambushResult, activationsResult]) {
     if (result.error) throw new Error(`Digest query failed: ${result.error.message}`);
+  }
+  const buySignalsUnavailable = Boolean(
+    buySignalsResult.error
+    && /buy_signals.*(does not exist|schema cache)|relation.*buy_signals/i.test(buySignalsResult.error.message),
+  );
+  if (buySignalsResult.error && !buySignalsUnavailable) {
+    throw new Error(`Digest buy-signals query failed: ${buySignalsResult.error.message}`);
   }
 
   const allItems = sortedItems((itemsResult.data ?? []) as Record<string, unknown>[]);
@@ -348,6 +370,11 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
         date: day(sourceItem.published_at as string | null, day(row.created_at as string | null, digestDate)),
       };
     }),
+    buySignals: ((buySignalsResult.data ?? []) as Record<string, unknown>[]).map((row) => ({
+      text: `[${String(row.signal_type)}] Organization: ${String(row.organization ?? "")} | ${String(row.what_happened)}${row.relevant_passage ? ` | Passage: ${String(row.relevant_passage)}` : ""}`,
+      sourceName: String(row.source_name || "Unknown source"),
+      date: day(row.published_at as string | null, day(row.created_at as string | null, digestDate)),
+    })),
     recommendedActions,
     ambushRadar,
     focusAreas,
