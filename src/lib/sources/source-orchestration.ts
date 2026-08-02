@@ -1,4 +1,8 @@
 import type { RawItem } from "@/types";
+import {
+  findStoredExternalIds,
+  type StoredExternalIdResult,
+} from "./stored-item-dedup";
 
 export type SourcePriorityTier = 1 | 2 | 3;
 
@@ -8,12 +12,15 @@ export interface SourceAgent {
   cap: number;
   priority: SourcePriorityTier;
   filter?: (item: RawItem) => boolean;
+  selectForAdmission?: (items: RawItem[], cap: number) => RawItem[];
   enabled?: () => boolean;
   disabledReason?: string;
 }
 
 export interface SourceRunCount {
   fetched: number;
+  survived_dedup: number;
+  already_stored: number;
   admitted: number;
   dropped_by_filter: number;
   dropped_by_cap: number;
@@ -27,9 +34,41 @@ export interface SourceRunCount {
 export interface FetchAllSourcesResult {
   items: RawItem[];
   source_counts: Record<string, SourceRunCount>;
+  pre_admission_dedup_errors: string[];
 }
 
-export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSourcesResult> {
+export type StoredExternalIdLookup = (
+  externalIds: readonly string[],
+) => Promise<StoredExternalIdResult>;
+
+/**
+ * Prefer newer unseen candidates only when a source has more usable items than
+ * its cap. The returned items are restored to their original source order so
+ * freshness affects cap selection, not downstream ordering.
+ */
+export function selectUnseenItemsWithinCap(items: RawItem[], cap: number): RawItem[] {
+  if (items.length <= cap) return items.slice();
+
+  const selectedIndexes = new Set(
+    items
+      .map((item, index) => ({
+        index,
+        publishedAt: Number.isFinite(Date.parse(item.published_at))
+          ? Date.parse(item.published_at)
+          : Number.NEGATIVE_INFINITY,
+      }))
+      .sort((left, right) => right.publishedAt - left.publishedAt || left.index - right.index)
+      .slice(0, cap)
+      .map(({ index }) => index)
+  );
+
+  return items.filter((_item, index) => selectedIndexes.has(index));
+}
+
+export async function runSourceAgents(
+  agents: SourceAgent[],
+  lookupStoredExternalIds: StoredExternalIdLookup = findStoredExternalIds,
+): Promise<FetchAllSourcesResult> {
   const enabled = agents.map((agent) => agent.enabled?.() ?? true);
   const settled = await Promise.allSettled(
     agents.map((agent, index) => enabled[index] ? agent.fetch() : Promise.resolve([]))
@@ -37,12 +76,27 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
   const source_counts: Record<string, SourceRunCount> = {};
   const admittedByName = new Map<string, RawItem[]>();
 
+  const filteredByIndex = settled.map((result, index) => {
+    if (!enabled[index] || result.status !== "fulfilled") return [];
+    const filter = agents[index].filter;
+    return filter ? result.value.filter(filter) : result.value;
+  });
+  const fetchedExternalIds = filteredByIndex.flatMap((items) =>
+    items.map((item) => item.external_id)
+  );
+  const preAdmissionDedup = await lookupStoredExternalIds(fetchedExternalIds);
+  for (const error of preAdmissionDedup.errors) {
+    console.warn(`[sources] pre-admission dedup ${error}`);
+  }
+
   settled.forEach((result, index) => {
     const agent = agents[index];
     if (!enabled[index]) {
       admittedByName.set(agent.name, []);
       source_counts[agent.name] = {
         fetched: 0,
+        survived_dedup: 0,
+        already_stored: 0,
         admitted: 0,
         dropped_by_filter: 0,
         dropped_by_cap: 0,
@@ -53,22 +107,27 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
       };
       console.log(`[sources] ${agent.name}: disabled`);
     } else if (result.status === "fulfilled") {
-      const filtered = agent.filter ? result.value.filter(agent.filter) : result.value;
-      const admitted = filtered
-        .slice(0, agent.cap)
+      const filtered = filteredByIndex[index];
+      const unseen = filtered.filter(
+        (item) => !preAdmissionDedup.existingIds.has(item.external_id)
+      );
+      const admitted = (agent.selectForAdmission ?? selectUnseenItemsWithinCap)(unseen, agent.cap)
         .map((item) => ({ ...item, priority_tier: agent.priority }));
       admittedByName.set(agent.name, admitted);
       source_counts[agent.name] = {
         fetched: result.value.length,
+        survived_dedup: unseen.length,
+        already_stored: filtered.length - unseen.length,
         admitted: admitted.length,
         dropped_by_filter: result.value.length - filtered.length,
-        dropped_by_cap: Math.max(0, filtered.length - admitted.length),
+        dropped_by_cap: Math.max(0, unseen.length - admitted.length),
         cap: agent.cap,
         priority_tier: agent.priority,
         status: "ok",
       };
       console.log(
-        `[sources] ${agent.name}: fetched=${result.value.length} admitted=${admitted.length} ` +
+        `[sources] ${agent.name}: fetched=${result.value.length} unseen=${unseen.length} ` +
+          `admitted=${admitted.length} ` +
           `dropped_filter=${result.value.length - filtered.length} ` +
           `cap=${agent.cap} priority=${agent.priority}`
       );
@@ -77,6 +136,8 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
       admittedByName.set(agent.name, []);
       source_counts[agent.name] = {
         fetched: 0,
+        survived_dedup: 0,
+        already_stored: 0,
         admitted: 0,
         dropped_by_filter: 0,
         dropped_by_cap: 0,
@@ -101,5 +162,5 @@ export async function runSourceAgents(agents: SourceAgent[]): Promise<FetchAllSo
     }
   }
 
-  return { items, source_counts };
+  return { items, source_counts, pre_admission_dedup_errors: preAdmissionDedup.errors };
 }

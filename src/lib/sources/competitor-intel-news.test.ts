@@ -48,8 +48,8 @@ describe("dedicated competitor-intelligence Google News lane", () => {
       { q: '"sports tech" funding OR "Series A" OR "Series B" OR "Series C" OR "Series D"', category: "capital", tags: ["funding"] },
       { q: '"sports technology" acquisition', category: "capital", tags: ["m&a"] },
     ]);
-    expect(competitorIntelNewsTestHooks.perQueryLimit).toBe(2);
-    expect(competitorIntelNewsTestHooks.fetchResultCap).toBe(22);
+    expect(competitorIntelNewsTestHooks.perQueryLimit).toBe(3);
+    expect(competitorIntelNewsTestHooks.fetchResultCap).toBe(33);
   });
 
   it("runs every watchlist query on every refresh", async () => {
@@ -57,7 +57,7 @@ describe("dedicated competitor-intelligence Google News lane", () => {
 
     expect(fetchGoogleNewsQueriesMock).toHaveBeenCalledOnce();
     expect(fetchGoogleNewsQueriesMock).toHaveBeenCalledWith(COMPETITOR_QUERIES, {
-      perQueryLimit: 2,
+      perQueryLimit: 3,
       source: "competitor_intel_news",
       logPrefix: "competitor-intel-news",
     });
@@ -78,6 +78,22 @@ describe("dedicated competitor-intelligence Google News lane", () => {
     const selected = selectCompetitorItems([...noisyVendor, ...onePerQuery], 11);
 
     expect(selected).toHaveLength(11);
+    for (const query of COMPETITOR_QUERIES) {
+      expect(selected.some((item) => query.tags.every((tag) => item.tags?.includes(tag)))).toBe(true);
+    }
+  });
+
+  it("preserves every productive competitor query while preferring fresher candidates", () => {
+    const items = COMPETITOR_QUERIES.flatMap((_query, queryIndex) =>
+      Array.from({ length: 3 }, (_value, itemIndex) => ({
+        ...raw(queryIndex, itemIndex),
+        published_at: new Date(Date.UTC(2026, 7, itemIndex + 1)).toISOString(),
+      }))
+    );
+
+    const selected = competitorIntelNewsTestHooks.selectCompetitorItemsForAdmission(items, 22);
+
+    expect(selected).toHaveLength(22);
     for (const query of COMPETITOR_QUERIES) {
       expect(selected.some((item) => query.tags.every((tag) => item.tags?.includes(tag)))).toBe(true);
     }

@@ -58,6 +58,12 @@ function raw(source: string, index: number): RawItem {
   };
 }
 
+const noStoredItems = async (externalIds: readonly string[]) => ({
+  existingIds: new Set<string>(),
+  errors: [],
+  checked: externalIds.length,
+});
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("source admission controls", () => {
@@ -78,7 +84,7 @@ describe("source admission controls", () => {
         priority: 1,
         fetch: async () => Array.from({ length: 10 }, (_, index) => raw("focus_area_news", index)),
       },
-    ]);
+    ], noStoredItems);
 
     expect(result.items.slice(0, 9).every((item) => item.source === "focus_area_news")).toBe(true);
     expect(result.source_counts.focus_area_news).toMatchObject({ admitted: 9, cap: 9, priority_tier: 1 });
@@ -92,7 +98,7 @@ describe("source admission controls", () => {
       { name: "high_b", cap: 2, priority: 1, fetch: async () => [raw("high_b", 0), raw("high_b", 1)] },
     ];
 
-    const result = await runSourceAgents(agents);
+    const result = await runSourceAgents(agents, noStoredItems);
 
     expect(result.items.map((entry) => entry.external_id)).toEqual([
       "high_a:0",
@@ -114,7 +120,7 @@ describe("source admission controls", () => {
       priority: 2,
       filter: (entry) => entry.headline.includes("sponsorship"),
       fetch: async () => [raw("noise", 0), { ...raw("signal", 1), headline: "Title sponsorship" }],
-    }]);
+    }], noStoredItems);
 
     expect(result.items.map((entry) => entry.source)).toEqual(["signal"]);
     expect(result.source_counts.filtered).toMatchObject({
@@ -133,7 +139,7 @@ describe("source admission controls", () => {
       { name: "ok", cap: 2, priority: 2, fetch: async () => [raw("ok", 0)] },
     ];
 
-    const result = await runSourceAgents(agents);
+    const result = await runSourceAgents(agents, noStoredItems);
 
     expect(result.items).toHaveLength(1);
     expect(result.source_counts.failed).toMatchObject({ status: "failed", error: "offline" });
@@ -149,7 +155,7 @@ describe("source admission controls", () => {
       fetch,
       enabled: () => false,
       disabledReason: "blocked upstream",
-    }]);
+    }], noStoredItems);
 
     expect(fetch).not.toHaveBeenCalled();
     expect(result.items).toEqual([]);
@@ -157,6 +163,92 @@ describe("source admission controls", () => {
       status: "disabled",
       disabled_reason: "blocked upstream",
     });
+  });
+
+  it("deduplicates the full fetched set before applying the source cap", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const lookup = vi.fn(async (externalIds: readonly string[]) => ({
+      existingIds: new Set(["source:0", "source:1"]),
+      errors: [],
+      checked: externalIds.length,
+    }));
+    const result = await runSourceAgents([{
+      name: "source",
+      cap: 2,
+      priority: 1,
+      fetch: async () => Array.from({ length: 5 }, (_, index) => raw("source", index)),
+    }], lookup);
+
+    expect(lookup).toHaveBeenCalledWith([
+      "source:0",
+      "source:1",
+      "source:2",
+      "source:3",
+      "source:4",
+    ]);
+    expect(result.items.map((item) => item.external_id)).toEqual(["source:2", "source:3"]);
+    expect(result.source_counts.source).toMatchObject({
+      fetched: 5,
+      survived_dedup: 3,
+      already_stored: 2,
+      admitted: 2,
+      dropped_by_cap: 1,
+      cap: 2,
+    });
+  });
+
+  it("never admits more than each source cap after stored items are removed", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const agents: SourceAgent[] = SOURCE_AGENTS.map((agent) => ({
+      ...agent,
+      enabled: () => true,
+      filter: undefined,
+      selectForAdmission: undefined,
+      fetch: async () => Array.from(
+        { length: agent.cap + 3 },
+        (_, index) => raw(agent.name, index)
+      ),
+    }));
+
+    const result = await runSourceAgents(agents, noStoredItems);
+
+    for (const agent of agents) {
+      expect(result.source_counts[agent.name].admitted, agent.name).toBe(agent.cap);
+    }
+  });
+
+  it("uses freshness only for cap selection and preserves source order among selected items", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const oldest = { ...raw("source", 0), published_at: "2026-05-13T12:00:00.000Z" };
+    const newest = { ...raw("source", 1), published_at: "2026-08-02T12:00:00.000Z" };
+    const middle = { ...raw("source", 2), published_at: "2026-07-01T12:00:00.000Z" };
+
+    const result = await runSourceAgents([{
+      name: "source",
+      cap: 2,
+      priority: 1,
+      fetch: async () => [oldest, newest, middle],
+    }], noStoredItems);
+
+    expect(result.items.map((item) => item.external_id)).toEqual(["source:1", "source:2"]);
+  });
+
+  it("keeps an older newly detected Allstate and ACC item when it fits the cap", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const allstateAcc = {
+      ...raw("focus_area_news", 0),
+      headline: "Allstate and ACC announce sponsorship",
+      published_at: "2026-05-13T12:00:00.000Z",
+    };
+
+    const result = await runSourceAgents([{
+      name: "focus_area_news",
+      cap: 9,
+      priority: 1,
+      fetch: async () => [allstateAcc],
+    }], noStoredItems);
+
+    expect(result.items).toEqual([{ ...allstateAcc, priority_tier: 1 }]);
   });
 });
 

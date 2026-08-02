@@ -23,13 +23,13 @@ describe("dedicated focus-area Google News lane", () => {
   it("runs all 24 focus queries every run with three results allowed per query", () => {
     expect(focusAreaNewsTestHooks.queryCount).toBe(24);
     expect(focusAreaNewsTestHooks.perQueryLimit).toBe(3);
-    expect(focusAreaNewsTestHooks.fetchResultCap).toBe(9);
+    expect(focusAreaNewsTestHooks.fetchResultCap).toBe(27);
     expect(focusAreaNewsTestHooks.queryGroups["charlotte-market"]).toHaveLength(10);
     expect(focusAreaNewsTestHooks.queryGroups["college-athletics"]).toHaveLength(7);
     expect(focusAreaNewsTestHooks.queryGroups["golf-premium"]).toHaveLength(7);
   });
 
-  it("guarantees equal focus-area representation inside the cap", () => {
+  it("guarantees equal focus-area representation inside the candidate pool", () => {
     const grouped = Object.fromEntries(
       FOCUS_AREA_KEYS.map((focusArea) => [
         focusArea,
@@ -38,6 +38,22 @@ describe("dedicated focus-area Google News lane", () => {
     ) as Record<FocusAreaKey, RawItem[]>;
 
     const selected = focusAreaNewsTestHooks.selectFocusAreaItems(grouped);
+
+    expect(selected).toHaveLength(18);
+    for (const focusArea of FOCUS_AREA_KEYS) {
+      expect(selected.filter((item) => item.tags?.includes(focusArea))).toHaveLength(6);
+    }
+  });
+
+  it("preserves equal focus-area representation when the registry cap is applied", () => {
+    const items = FOCUS_AREA_KEYS.flatMap((focusArea) =>
+      Array.from({ length: 6 }, (_, index) => ({
+        ...raw(focusArea, index),
+        published_at: new Date(Date.UTC(2026, 7, 2, 12, index)).toISOString(),
+      }))
+    );
+
+    const selected = focusAreaNewsTestHooks.selectFocusAreaItemsForAdmission(items, 9);
 
     expect(selected).toHaveLength(9);
     for (const focusArea of FOCUS_AREA_KEYS) {
