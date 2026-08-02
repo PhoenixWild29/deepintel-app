@@ -40,7 +40,7 @@ const SEVERITY_RANK: Record<HotLeadSeverity, number> = {
   low: 2,
 };
 
-function normalizedUrl(value: string): string {
+export function normalizeHotLeadSourceUrl(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
   try {
@@ -76,14 +76,14 @@ export function buildHotLeadGroups(
   sponsorshipSourceUrls: ReadonlySet<string> = new Set(),
 ): HotLeadGroup[] {
   const sponsorshipUrls = new Set(
-    [...sponsorshipSourceUrls].map(normalizedUrl).filter(Boolean),
+    [...sponsorshipSourceUrls].map(normalizeHotLeadSourceUrl).filter(Boolean),
   );
   const groups = new Map<string, HotLeadGroup>();
 
   for (const row of rows) {
     const organization = row.organization?.trim();
     if (!organization) continue;
-    const sourceUrl = normalizedUrl(row.source_url);
+    const sourceUrl = normalizeHotLeadSourceUrl(row.source_url);
     if (sourceUrl && sponsorshipUrls.has(sourceUrl)) continue;
 
     const key = organization.toLocaleLowerCase();

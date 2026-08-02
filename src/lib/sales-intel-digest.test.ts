@@ -2,23 +2,32 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { itemFocusAreas, renderSalesIntelDigest, type DigestSections } from "@/lib/sales-intel-digest";
+import {
+  internalOrSeededProvenance,
+  publicPublishedProvenance,
+  unknownProvenance,
+} from "@/lib/digest-provenance";
+
+const publicFixture = () => publicPublishedProvenance("https://example.com/story", "Fixture Publisher");
+const internalFixture = () => internalOrSeededProvenance();
 
 function sections(overrides: Partial<DigestSections> = {}): DigestSections {
   return {
     briefingNarrative: "What matters today: act on the partner signal and monitor the renewal.",
-    topItems: [{ text: "[HIGH] Fixture: WNBA partner activation expands", sourceName: "NBA PR", date: "2026-07-11" }],
-    sponsorships: [{ text: "Fixture Brand x Fixture Arena | Review: pending", sourceName: "GlobeNewswire Sports", date: "2026-07-10" }],
+    briefingNarrativeProvenance: internalFixture(),
+    topItems: [{ text: "[HIGH] Fixture: WNBA partner activation expands", sourceName: "NBA PR", date: "2026-07-11", provenance: publicFixture() }],
+    sponsorships: [{ text: "Fixture Brand x Fixture Arena | Review: pending", sourceName: "GlobeNewswire Sports", date: "2026-07-10", provenance: internalFixture() }],
     buySignals: [],
     hotLeads: [],
-    recommendedActions: [{ text: "[HIGH] Fixture signal | FOR: DAVE - Review the rights package.", sourceName: "NBA PR", date: "2026-07-11" }],
-    ambushRadar: [{ text: "[SEEDED DEMO DATA] Fixture ambush | Confidence: 91% | Review: confirmed", sourceName: "DeepIntel Ambush Radar demo seed", date: "2026-07-11" }],
+    recommendedActions: [{ text: "[HIGH] Fixture signal | FOR: DAVE - Review the rights package.", sourceName: "NBA PR", date: "2026-07-11", provenance: internalFixture() }],
+    ambushRadar: [{ text: "[SEEDED DEMO DATA] Fixture ambush | Confidence: 91% | Review: confirmed", sourceName: "DeepIntel Ambush Radar demo seed", date: "2026-07-11", provenance: internalFixture() }],
     focusAreas: {
       "charlotte-market": [],
-      "college-athletics": [{ text: "[MEDIUM] College rights move", sourceName: "ACC News", date: "2026-07-11" }],
+      "college-athletics": [{ text: "[MEDIUM] College rights move", sourceName: "ACC News", date: "2026-07-11", provenance: publicFixture() }],
       "golf-premium": [],
     },
-    renewals: [{ text: "Fixture renewal target 2026-08-01", sourceName: "DeepIntel Deal Ops (DEMO-SEEDED: public knowledge, manual entry)", date: "2026-08-01" }],
-    venueOpportunities: [{ text: "Fixture Brand at Fixture Arena", sourceName: "DeepIntel entity graph fixture", date: "2026-07-11" }],
+    renewals: [{ text: "Fixture renewal target 2026-08-01", sourceName: "DeepIntel Deal Ops (DEMO-SEEDED: public knowledge, manual entry)", date: "2026-08-01", provenance: internalOrSeededProvenance({ demoSeededDealOps: true }) }],
+    venueOpportunities: [{ text: "Fixture Brand at Fixture Arena", sourceName: "DeepIntel entity graph fixture", date: "2026-07-11", provenance: internalFixture() }],
     ...overrides,
   };
 }
@@ -79,6 +88,42 @@ describe("renderSalesIntelDigest", () => {
       "## Renewals due and overdue",
       "## Venue opportunities",
     ]);
+  });
+
+  it("keeps markdown, counts, item sets, and item order invariant across provenance values", () => {
+    const before = sections();
+    const after = sections({
+      topItems: before.topItems.map((entry) => ({ ...entry, provenance: unknownProvenance() })),
+      sponsorships: before.sponsorships.map((entry) => ({ ...entry, provenance: publicFixture() })),
+      renewals: before.renewals.map((entry) => ({ ...entry, provenance: unknownProvenance() })),
+    });
+
+    const renderedBefore = renderSalesIntelDigest("2026-07-11", before);
+    const renderedAfter = renderSalesIntelDigest("2026-07-11", after);
+    expect(renderedAfter.markdown).toBe(renderedBefore.markdown);
+    expect(renderedAfter.sectionCounts).toEqual(renderedBefore.sectionCounts);
+    expect(Object.fromEntries(Object.entries(renderedAfter.itemProvenance).map(([key, rows]) => [
+      key,
+      rows.map((row) => row.rendered_item),
+    ]))).toEqual(Object.fromEntries(Object.entries(renderedBefore.itemProvenance).map(([key, rows]) => [
+      key,
+      rows.map((row) => row.rendered_item),
+    ])));
+  });
+
+  it("attaches an allowed origin to every real digest item and flags demo deal ops", () => {
+    const metadata = renderSalesIntelDigest("2026-07-11", sections()).itemProvenance;
+    const rows = Object.values(metadata).flat();
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(["public_published", "internal_or_seeded", "unknown"]).toContain(row.provenance_origin);
+    }
+    expect(metadata.renewals[0]).toMatchObject({
+      provenance_origin: "internal_or_seeded",
+      canonical_public_url: "unknown",
+      publisher_or_issuing_body: "unknown",
+      demo_seeded_not_publicly_attributable: true,
+    });
   });
 
   it("keeps every rendered item cited", () => {

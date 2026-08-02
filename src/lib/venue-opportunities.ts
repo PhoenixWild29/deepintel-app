@@ -1,4 +1,5 @@
 import type { CitedDigestLine } from "@/lib/sales-intel-digest";
+import { internalOrSeededProvenance } from "@/lib/digest-provenance";
 
 export interface VenueOpportunity {
   sponsorship_id: string;
@@ -11,6 +12,7 @@ export interface VenueOpportunity {
   designation: string;
   source_item_id: string | null;
   source_name: string;
+  source_url: string | null;
   source_date: string;
 }
 
@@ -43,6 +45,7 @@ export function rankVenueOpportunities(
       designation: row.designation.replaceAll("_", " "),
       source_item_id: row.source_item_ids?.[0] ?? null,
       source_name: "DeepIntel entity graph",
+      source_url: null,
       source_date: row.updated_at.slice(0, 10),
     }))
     .sort((a, b) => (a.universe_tier ?? 4) - (b.universe_tier ?? 4) || a.brand_name.localeCompare(b.brand_name));
@@ -95,13 +98,14 @@ export async function getVenueOpportunities(): Promise<VenueOpportunity[]> {
 
   const sourceIds = [...new Set(opportunities.map((row) => row.source_item_id).filter((id): id is string => Boolean(id)))];
   if (sourceIds.length) {
-    const sources = await supa.from("items").select("id, source_name, source, published_at").in("id", sourceIds);
+    const sources = await supa.from("items").select("id, source_name, source, url, published_at").in("id", sourceIds);
     if (sources.error) throw new Error(`Venue source query failed: ${sources.error.message}`);
     const byId = new Map((sources.data ?? []).map((row) => [row.id, row]));
     for (const opportunity of opportunities) {
       const source = opportunity.source_item_id ? byId.get(opportunity.source_item_id) : null;
       if (source) {
         opportunity.source_name = source.source_name || source.source || opportunity.source_name;
+        opportunity.source_url = source.url || null;
         opportunity.source_date = source.published_at?.slice(0, 10) || opportunity.source_date;
       }
     }
@@ -114,5 +118,9 @@ export function venueOpportunitiesToDigestLines(opportunities: VenueOpportunity[
     text: `${row.brand_name} (${row.universe_tier ? `Tier ${row.universe_tier}` : "unranked"}) is ${row.designation} at ${row.property_name}`,
     sourceName: row.source_name,
     date: row.source_date,
+    provenance: internalOrSeededProvenance({
+      url: row.source_url,
+      publisher: row.source_name,
+    }),
   }));
 }

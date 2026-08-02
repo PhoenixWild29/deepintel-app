@@ -25,6 +25,30 @@ The scheduled source refresh creates at most one `sales_intel_digests` row per U
 - Ambush rows use the migration 0034 convention: `source_item_id` is null for seeded rows. The digest prefixes those rows with `[SEEDED DEMO DATA]`; the Action API emits `seeded_demo_data: true`.
 - `activation_signals` currently has no seeded-detection path. The digest and Action API do not infer that an activation row is seeded. Consumers must treat its source label, review status, and citation as the available provenance.
 
+### Item provenance metadata
+
+Digest markdown is unchanged. Each persisted `sales_intel_digests` row also carries `item_provenance`, a JSON object keyed by the existing digest section keys. Each real item in those arrays carries these factual fields:
+
+| Field | Meaning |
+| --- | --- |
+| `rendered_item` | Correlates the metadata to the unchanged rendered item. It is not an editorial classification. |
+| `provenance_origin` | `public_published`, `internal_or_seeded`, or `unknown`. |
+| `canonical_public_url` | The normalized public URL already carried by the pipeline, or `unknown`. No new fetch or redirect expansion is performed. |
+| `publisher_or_issuing_body` | The recorded publisher, the filer for a filing mention, or `unknown`. |
+| `demo_seeded_not_publicly_attributable` | True only for deal-ops rows whose notes identify the demo seed. This is a factual seed marker, not an external-use decision. |
+
+Public source items retain the publication recorded in `source_name`. Competitor items therefore identify the reporting publication, not the competitor in the headline. Filing mentions identify the filer as the issuing body and retain the SEC filing URL. Computed narrative, action, resolver, classifier, deal, and entity-graph assertions are `internal_or_seeded`, even when a public source URL is retained as supporting evidence. Unknown URL or publisher values remain the literal value `unknown`.
+
+URL normalization uses the same function as hot-leads exact-URL deduplication. It accepts only HTTP or HTTPS URLs, removes fragments and trailing path slashes, and does not fetch, crawl, expand redirects, remove query parameters, or invent a destination URL. Google News redirect URLs therefore remain the URL carried by the source item when no direct publisher URL is already available.
+
+### Demo renewal replacement finding
+
+Demo renewals originate in `supabase/migrations/0009_seed_demo_deals.sql`. That optional migration inserts active rows into `deals`, joined to the seeded `accounts` directory, and marks each row through `notes` containing `demo seed`. `src/lib/sales-intel-digest.ts` reads active deals and open `deal_tasks`; both render in `renewals`. `src/lib/deal-maintenance.ts` and the deal-maintenance cron create and maintain renewal tasks. The admin upsert route at `src/app/api/admin/deals/upsert/route.ts` accepts the production deal shape.
+
+Replacing the demo rows requires a read-only feed from the actual pipeline system of record. Current program documentation identifies HubSpot as that assumed system. Required deal fields are account identity, deal name, deal type, status or stage, start date, end date, renewal target date or enough data to compute it, amount, currency, CRM deal ID, optional public source item, and notes. The implementation would map HubSpot companies to `accounts`, upsert real `deals` by stable CRM identity, and let the existing maintenance and digest readers continue unchanged. Retirement of a matching demo row requires a separately reviewed identity and cutover rule; this provenance change does not alter or remove any deal.
+
+Other seeded data that can reach the digest includes ambush demo rows inserted by `supabase/migrations/0032_ambush_signals.sql`, recognized as seeded after `0034_ambush_live_signals.sql` added nullable `source_item_id`, and entity-graph reference data from `0029_prospect_universe_and_venue_reference.sql` when reviewed sponsorship graph rows produce a venue opportunity. The committed sample digest is a renderer fixture only and never enters production storage.
+
 ## Digest email delivery
 
 Email delivery runs only after the digest row has persisted. It sends the digest markdown as plain text and simple HTML with subject `DeepIntel Daily Digest YYYY-MM-DD`. The recipient comes only from `DIGEST_EMAIL_TO`, exactly one recipient is allowed, and there is no cc or bcc path.
@@ -106,3 +130,5 @@ Main contains two migration files numbered 0035. Lexical ordering places both be
 3. `0036_ryan_michael_personas.sql`
 
 Apply migrations with the existing idempotent migration process. Do not omit either 0035 file because the shared number does not make either one optional.
+
+The buy-signals table additionally requires `0042_buy_signals.sql`. Digest provenance requires the additive, idempotent `0043_digest_item_provenance.sql` migration after 0042.
