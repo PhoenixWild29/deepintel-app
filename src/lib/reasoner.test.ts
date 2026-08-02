@@ -169,7 +169,7 @@ describe("reasonAndStore", () => {
     const items = [
       ...Array.from({ length: 9 }, (_, i) => rawItem(`focus-${i}`, 1, "focus_area_news")),
       ...Array.from({ length: 8 }, (_, i) => rawItem(`anchor-${i}`, 1, "anchor_sponsor_news")),
-      ...Array.from({ length: 7 }, (_, i) => rawItem(`competitor-${i}`, 1, "competitor_intel_news")),
+      ...Array.from({ length: 11 }, (_, i) => rawItem(`competitor-${i}`, 1, "competitor_intel_news")),
       ...Array.from({ length: 25 }, (_, i) => rawItem(`tier1-${i}`, 1, "tier1_bulk")),
       ...Array.from({ length: 20 }, (_, i) => rawItem(`tier2-${i}`, 2, "tier2")),
       ...Array.from({ length: 10 }, (_, i) => rawItem(`tier3-${i}`, 3, "tier3")),
@@ -183,7 +183,7 @@ describe("reasonAndStore", () => {
     expect(selected.filter((item) => item.priority_tier === 3)).toHaveLength(SCORING_TIER_RESERVATIONS[3]);
     expect(selected.filter((item) => item.source === "focus_area_news")).toHaveLength(9);
     expect(selected.filter((item) => item.source === "anchor_sponsor_news")).toHaveLength(8);
-    expect(selected.filter((item) => item.source === "competitor_intel_news")).toHaveLength(7);
+    expect(selected.filter((item) => item.source === "competitor_intel_news")).toHaveLength(11);
   });
 
   it("selects google and NCAA before zero-yield wires when Tier 3 overflows", () => {

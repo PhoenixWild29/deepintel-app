@@ -9,7 +9,12 @@ vi.mock("@anthropic-ai/sdk", () => ({
   },
 }));
 
-import { scoreItem, SYSTEM_PROMPT } from "@/lib/claude";
+import {
+  applyCompetitorWatchlistSeverity,
+  scoreItem,
+  SYSTEM_PROMPT,
+  type ScoredItem,
+} from "@/lib/claude";
 
 const item: RawItem = {
   external_id: "fixture",
@@ -149,5 +154,66 @@ describe("Reasoner persona routing", () => {
 
     expect(scored.persona_relevance).toEqual(["dave"]);
     expect(scored.ai_actions.dave).toBeTruthy();
+  });
+});
+
+describe("competitor watchlist severity", () => {
+  const lowScore: ScoredItem = {
+    ai_summary: "Fixture.",
+    ai_actions: { steve: "Review the competitive implication.", jason: "Compare the capability impact." },
+    severity: "low",
+    source_category: "competitor",
+    persona_relevance: ["steve", "jason"],
+    tags: ["sponsorcx", "competitor"],
+  };
+
+  it.each([
+    ["new customer", "SponsorCX announces an NFL team as a new customer"],
+    ["product launch", "SponsorCX launches a new sponsorship valuation product"],
+    ["funding announcement", "SponsorCX announces a Series A funding round"],
+    ["partnership", "SponsorCX partners with a major sports property"],
+    ["executive hire", "SponsorCX appoints Jane Doe as Chief Revenue Officer"],
+  ])("elevates a non-Relo competitor %s", (_category, headline) => {
+    const scored = applyCompetitorWatchlistSeverity({
+      ...item,
+      source: "competitor_intel_news",
+      source_category: "competitor",
+      headline,
+      tags: ["sponsorcx"],
+    }, lowScore);
+
+    expect(scored.severity).toBe("high");
+    expect(scored.persona_relevance).toEqual(["steve", "jason"]);
+  });
+
+  it("does not elevate a routine competitor mention", () => {
+    const scored = applyCompetitorWatchlistSeverity({
+      ...item,
+      source: "competitor_intel_news",
+      source_category: "competitor",
+      headline: "Sports sponsorship software roundup names SponsorCX among ten vendors",
+      raw_summary: "Commentary compares platform names without reporting a company action.",
+      tags: ["sponsorcx"],
+    }, lowScore);
+
+    expect(scored.severity).toBe("low");
+  });
+
+  it("does not elevate an unrelated product that uses the Hookit name", () => {
+    const scored = applyCompetitorWatchlistSeverity({
+      ...item,
+      source: "competitor_intel_news",
+      source_category: "competitor",
+      headline: "3M unveils new Hookit Blue Net Abrasives for cleaner sanding",
+      raw_summary: "3M unveiled a hook-and-loop abrasive product for body shops.",
+      tags: ["kantar"],
+    }, lowScore);
+
+    expect(scored.severity).toBe("low");
+  });
+
+  it("documents all five action categories and the routine-mention guard", () => {
+    expect(SYSTEM_PROMPT).toContain("new customer, product launch, funding announcement, partnership, or executive hire");
+    expect(SYSTEM_PROMPT).toContain("Routine mentions, commentary, listicles, comparisons, and roundups");
   });
 });

@@ -1,10 +1,10 @@
 // Dedicated Tier 1 Google News lane for competitor and capital intelligence.
-// All seven approved queries run on every four-hour refresh.
+// All eleven approved queries run on every four-hour refresh.
 
 import { COMPETITOR_QUERIES, fetchGoogleNewsQueries } from "./google-news";
 
 const PER_QUERY_LIMIT = 1;
-const FETCH_RESULT_CAP = 7;
+const FETCH_RESULT_CAP = 11;
 
 export async function fetchCompetitorIntelNews() {
   const items = await fetchGoogleNewsQueries(COMPETITOR_QUERIES, {

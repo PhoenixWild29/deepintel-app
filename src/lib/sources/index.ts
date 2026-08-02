@@ -50,7 +50,7 @@ export type {
 export const SOURCE_AGENTS: SourceAgent[] = [
   { name: "focus_area_news", fetch: fetchFocusAreaNews, cap: 9, priority: 1 },
   { name: "anchor_sponsor_news", fetch: fetchAnchorSponsorNews, cap: 8, priority: 1 },
-  { name: "competitor_intel_news", fetch: fetchCompetitorIntelNews, cap: 7, priority: 1 },
+  { name: "competitor_intel_news", fetch: fetchCompetitorIntelNews, cap: 11, priority: 1 },
   {
     name: "sports_business_journal",
     fetch: fetchSportsBusinessJournal,

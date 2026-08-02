@@ -38,6 +38,10 @@ const EXISTING_ROTATING_QUERIES: GoogleNewsQuery[] = [
 export const COMPETITOR_QUERIES: GoogleNewsQuery[] = [
   { q: '"Genius Sports"', category: "competitor", tags: ["genius-sports"] },
   { q: '"Relo Metrics"', category: "competitor", tags: ["relo-metrics"] },
+  { q: '"SponsorCX"', category: "competitor", tags: ["sponsorcx"] },
+  { q: '"Trajektory"', category: "competitor", tags: ["trajektory"] },
+  { q: '"KORE Software" OR "KORE Planning"', category: "competitor", tags: ["kore-software"] },
+  { q: '"Blinkfire Analytics"', category: "competitor", tags: ["blinkfire"] },
   { q: '"TwelveLabs"', category: "competitor", tags: ["twelvelabs"] },
   { q: '"Kantar Sport" OR "Hookit"', category: "competitor", tags: ["kantar"] },
   { q: '"GumGum"', category: "competitor", tags: ["gumgum"] },

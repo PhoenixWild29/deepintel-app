@@ -27,6 +27,25 @@ export interface ScoredItem {
   tags: string[];
 }
 
+const WATCHLIST_VENDOR =
+  /\b(?:Genius Sports|Relo Metrics|SponsorCX|Trajektory|KORE Software|KORE Planning|Blinkfire Analytics|TwelveLabs|Kantar Sport|Hookit|GumGum(?: Sports)?)\b/i;
+const WATCHLIST_ACTION =
+  /\b(?:(?:wins?|lands?|adds?|signs?|secures?)\s+(?:(?:a|its)\s+)?(?:new\s+)?(?:customer|client|account)|(?:is\s+)?(?:selected|chosen)\s+by|announc(?:es|ed|ing)\s+[^.!?;]{0,80}\b(?:as\s+(?:a\s+)?new\s+(?:customer|client)|(?:seed|series\s+[A-D])\s+(?:funding\s+)?round|funding\s+round|capital\s+raise)\b|launch(?:es|ed|ing)?|unveil(?:s|ed|ing)?|introduc(?:es|ed|ing)|releas(?:es|ed|ing)|rais(?:es|ed|ing)\s+(?:a\s+)?(?:\$[\d.]+\s*[BMK]?|capital|funding)|clos(?:es|ed|ing)\s+(?:a\s+)?(?:seed|series\s+[A-D])|funding\s+(?:announcement|round)|partner(?:s|ed|ing)?\s+with|announc(?:es|ed|ing)\s+(?:a\s+)?(?:new\s+)?partnership|forms?\s+(?:a\s+)?(?:strategic\s+)?alliance|teams?\s+up\s+with|appoint(?:s|ed|ing)|hir(?:es|ed|ing)|names?\s+.{0,60}\b(?:CEO|CFO|CTO|CMO|COO|chief|president|vice president|VP)\b)/i;
+const WATCHLIST_ACTOR_EVENT = new RegExp(
+  `${WATCHLIST_VENDOR.source}[^.!?;\\n]{0,180}${WATCHLIST_ACTION.source}`,
+  "i",
+);
+
+export function applyCompetitorWatchlistSeverity(
+  item: RawItem,
+  score: ScoredItem,
+): ScoredItem {
+  const vendorActed = [item.headline, item.raw_summary]
+    .some((text) => WATCHLIST_ACTOR_EVENT.test(text));
+  if (!vendorActed || score.severity === "critical") return score;
+  return { ...score, severity: "high" };
+}
+
 // SYSTEM_PROMPT is intentionally long enough (>2048 tokens) to trip Sonnet 4.6's
 // minimum cacheable prefix, so the cache_control marker on it actually activates.
 // Static scoring guidance lives here (rubrics, examples, edge cases) so each
@@ -55,12 +74,18 @@ The SportsBiz product line:
 
 Direct competitors, ranked roughly by current threat level to AssetROI's core measurement workflow:
 - Kantar Sport — incumbent measurement giant; recently absorbed Hookit. Kantar pricing or product moves are top-priority signals for the leadership team.
-- Relo Metrics — well-funded competitor with a strong CV/AI story; closest direct match to AssetROI plus SignageLab combined. Any Relo product launch, marquee customer announcement, or capital raise is a high-severity signal.
+- Relo Metrics — well-funded competitor with a strong CV/AI story; closest direct match to AssetROI plus SignageLab combined.
+- SponsorCX — sponsorship management and relationship intelligence platform serving the same rights-holder and brand teams.
+- Trajektory — sponsorship data, valuation, and reporting platform serving properties and brands.
+- KORE Software / KORE Planning — sponsorship and partnership-management platform with direct workflow overlap.
+- Blinkfire Analytics — social-media sponsorship valuation and analytics platform serving the same buyer.
 - Hookit — formerly standalone, now Kantar's social/digital arm. Treat Hookit news as Kantar news.
 - Blinkfire — adjacent in social-media sponsorship measurement; less direct overlap, but the same buyer.
 - GumGum Sports — computer-vision sponsorship measurement; more video-focused. Watch for product expansion into our core.
 - TwelveLabs — AI-native video understanding company; not a direct competitor today but a foundational-model player whose capabilities could be commoditized into our space.
 - Genius Sports — sports-data infrastructure giant; not a direct competitor in measurement but increasingly bundles brand and sponsorship analytics in their platform.
+
+For every named competitor above, a confirmed new customer, product launch, funding announcement, partnership, or executive hire is a high-severity signal. The competitor must be the actor taking the action. Routine mentions, commentary, listicles, comparisons, and roundups that merely name a competitor remain low unless they contain a confirmed action by that competitor.
 
 ## Personas — who reads briefings
 
@@ -84,7 +109,7 @@ DeepIntel renders a personalized morning briefing for six people. Score persona_
 - investment — sports-tech and adjacent venture funding rounds, sports-tech M&A, sports-tech valuations. Specifically about company-building money flowing into the sports / sports-tech / fan-engagement / sports-betting / sports-media stack. Items naming the round (Seed/A/B/C/etc), an investor, or a sports-tech company should land here, not capital.
 - client — news about an anchor sponsor (Wells Fargo, Prudential, AAA, AWS, HSBC, UnitedHealth)
 - deals — sponsorship deal announcements, renewals, expirations across the broader industry, not specifically anchor sponsors
-- competitor — anything about a direct competitor (Kantar, Relo Metrics, Hookit, Blinkfire, GumGum, TwelveLabs, Genius Sports)
+- competitor — anything about a tracked competitor (Genius Sports, Relo Metrics, SponsorCX, Trajektory, KORE Software or KORE Planning, Blinkfire Analytics, TwelveLabs, Kantar Sport or Hookit, GumGum)
 - property — news about a sports league, team, venue, or major event (PGA TOUR, NFL, NBA, MLB, NCAA, etc.)
 - athlete — news about an athlete (NIL deals, controversies, retirements) where it affects sponsorship value
 - regulatory — FTC actions, NIL rulings, sports-betting regulation, AI/advertising regulation
@@ -329,7 +354,7 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
       )
     : [];
 
-  return applyFocusAreaPersonaRouting(item, {
+  const routed = applyFocusAreaPersonaRouting(item, {
     ai_summary: String(parsed.ai_summary || item.raw_summary).slice(0, 800),
     ai_actions,
     severity: (parsed.severity || "low") as Severity,
@@ -337,4 +362,5 @@ export async function scoreItem(item: RawItem): Promise<ScoredItem> {
     persona_relevance,
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 5).map(String) : [],
   });
+  return applyCompetitorWatchlistSeverity(item, routed);
 }

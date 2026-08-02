@@ -19,8 +19,8 @@ const BRIEF_INPUT_ITEM_LIMIT = 12;
 
 export const MAX_PER_RUN = 40;
 export const SCORING_TIER_RESERVATIONS = {
-  1: 24,
-  2: 12,
+  1: 28,
+  2: 8,
   3: 4,
 } as const;
 

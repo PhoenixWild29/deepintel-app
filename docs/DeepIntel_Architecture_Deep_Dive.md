@@ -168,7 +168,7 @@ From cron tick to user-visible briefing, eight discrete steps:
     defeating dedup).
 
 5.  New items are capped at MAX_PER_RUN = 40 to control LLM cost. Tier
-    reservations are 24/12/4 for priority tiers 1/2/3. Excess
+    reservations are 28/8/4 for priority tiers 1/2/3. Excess
     items wait for the next cron tick (they\'ll surface again on the
     next refresh).
 
