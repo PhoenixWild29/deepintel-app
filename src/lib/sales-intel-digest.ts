@@ -1,5 +1,12 @@
 import type { BriefInputItem } from "@/lib/morning-brief";
 import { FOCUS_AREA_KEYS, FOCUS_AREA_TAG_PREFIX, type FocusAreaKey } from "@/lib/focus-areas";
+import {
+  buildHotLeadGroups,
+  hotLeadCount,
+  renderHotLeadsBlock,
+  type HotLeadGroup,
+  type HotLeadInput,
+} from "@/lib/hot-leads";
 
 export type CitedDigestLine = {
   text: string;
@@ -13,6 +20,7 @@ export type DigestSections = {
   topItems: CitedDigestLine[];
   sponsorships: CitedDigestLine[];
   buySignals: CitedDigestLine[];
+  hotLeads: HotLeadGroup[];
   recommendedActions: CitedDigestLine[];
   ambushRadar: CitedDigestLine[];
   focusAreas: Record<FocusAreaKey, CitedDigestLine[]>;
@@ -110,15 +118,7 @@ export function renderSalesIntelDigest(
       sections.buySignals,
       emptyLine("No new buy signals in this window.", digestDate),
     ),
-    ...renderSection(
-      "Hot leads",
-      [],
-      {
-        text: "Hot-leads sourcing is not yet connected; pending the buy-signals document.",
-        sourceName: "DeepIntel dependency registry",
-        date: digestDate,
-      },
-    ),
+    ...renderHotLeadsBlock(digestDate, sections.hotLeads),
     ...renderSection(
       "Top to Act On",
       sections.recommendedActions,
@@ -154,7 +154,7 @@ export function renderSalesIntelDigest(
       top_items: sections.topItems.length,
       sponsorship_detections: sections.sponsorships.length,
       buy_signals: sections.buySignals.length,
-      hot_leads: 0,
+      hot_leads: hotLeadCount(sections.hotLeads),
       recommended_actions: sections.recommendedActions.length,
       ambush_radar: sections.ambushRadar.length,
       focus_area_charlotte_market: sections.focusAreas["charlotte-market"].length,
@@ -263,7 +263,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
       .limit(20),
     supa
       .from("buy_signals")
-      .select("signal_type, organization, what_happened, source_name, published_at, relevant_passage, created_at")
+      .select("signal_type, organization, what_happened, source_name, source_url, published_at, relevant_passage, created_at")
       .gte("published_at", windowStart)
       .lte("published_at", windowEnd)
       .order("published_at", { ascending: false })
@@ -310,7 +310,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
   if (relatedItemIds.size) {
     const result = await supa
       .from("items")
-      .select("id, headline, source, source_name, published_at")
+      .select("id, headline, source, source_name, url, published_at")
       .in("id", [...relatedItemIds]);
     if (result.error) throw new Error(`Digest source query failed: ${result.error.message}`);
     for (const item of (result.data ?? []) as Record<string, unknown>[]) relatedItems.set(String(item.id), item);
@@ -357,6 +357,16 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
     })),
   ];
 
+  const sponsorshipSourceUrls = new Set<string>();
+  for (const row of (detectionsResult.data ?? []) as Record<string, unknown>[]) {
+    const sourceItem = relatedItems.get(String(row.source_item_id));
+    if (typeof sourceItem?.url === "string") sponsorshipSourceUrls.add(sourceItem.url);
+  }
+  const hotLeads = buildHotLeadGroups(
+    (buySignalsResult.data ?? []) as HotLeadInput[],
+    sponsorshipSourceUrls,
+  );
+
   return {
     briefingNarrative: briefingNarrative?.text ?? "",
     briefingNarrativeIsFallback: briefingNarrative ? briefingNarrative.fallback !== "none" : false,
@@ -375,6 +385,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
       sourceName: String(row.source_name || "Unknown source"),
       date: day(row.published_at as string | null, day(row.created_at as string | null, digestDate)),
     })),
+    hotLeads,
     recommendedActions,
     ambushRadar,
     focusAreas,

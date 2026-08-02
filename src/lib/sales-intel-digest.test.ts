@@ -9,6 +9,7 @@ function sections(overrides: Partial<DigestSections> = {}): DigestSections {
     topItems: [{ text: "[HIGH] Fixture: WNBA partner activation expands", sourceName: "NBA PR", date: "2026-07-11" }],
     sponsorships: [{ text: "Fixture Brand x Fixture Arena | Review: pending", sourceName: "GlobeNewswire Sports", date: "2026-07-10" }],
     buySignals: [],
+    hotLeads: [],
     recommendedActions: [{ text: "[HIGH] Fixture signal | FOR: DAVE - Review the rights package.", sourceName: "NBA PR", date: "2026-07-11" }],
     ambushRadar: [{ text: "[SEEDED DEMO DATA] Fixture ambush | Confidence: 91% | Review: confirmed", sourceName: "DeepIntel Ambush Radar demo seed", date: "2026-07-11" }],
     focusAreas: {
@@ -61,6 +62,25 @@ describe("renderSalesIntelDigest", () => {
     });
   });
 
+  it("keeps every digest section present and in its established order", () => {
+    const headings = renderSalesIntelDigest("2026-07-11", sections()).markdown
+      .split("\n")
+      .filter((line) => line.startsWith("## "));
+
+    expect(headings).toEqual([
+      "## Briefing narrative",
+      "## Top items by severity for sales personas",
+      "## New sponsorship detections",
+      "## Buy signals",
+      "## Hot leads",
+      "## Top to Act On",
+      "## Ambush radar",
+      "## Focus areas",
+      "## Renewals due and overdue",
+      "## Venue opportunities",
+    ]);
+  });
+
   it("keeps every rendered item cited", () => {
     const result = renderSalesIntelDigest("2026-07-11", sections());
     for (const bullet of result.markdown.split("\n").filter((entry) => entry.startsWith("- "))) {
@@ -95,7 +115,7 @@ describe("renderSalesIntelDigest", () => {
     }));
 
     expect(result.markdown.match(/No new items in this window/g)).toHaveLength(4);
-    expect(result.markdown).toContain("Hot-leads sourcing is not yet connected; pending the buy-signals document.");
+    expect(result.markdown).toContain("No resolved-organization buy signals in this window.");
     expect(result.markdown).not.toContain("pending Workstream");
   });
 });
