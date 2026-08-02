@@ -17,14 +17,18 @@ import type { RawItem } from "@/types";
 import { PERSONA_IDS } from "@/lib/personas";
 const BRIEF_INPUT_ITEM_LIMIT = 12;
 
-export const MAX_PER_RUN = 30;
+export const MAX_PER_RUN = 55;
 export const SCORING_TIER_RESERVATIONS = {
-  1: 18,
-  2: 10,
-  3: 2,
+  1: 39,
+  2: 12,
+  3: 4,
 } as const;
 
-const PROTECTED_TIER_ONE_SOURCES = ["focus_area_news", "anchor_sponsor_news"] as const;
+const PROTECTED_TIER_ONE_SOURCES = [
+  "focus_area_news",
+  "anchor_sponsor_news",
+  "competitor_intel_news",
+] as const;
 
 /**
  * Preserve a scoring lane for every source tier when all tiers have work.
