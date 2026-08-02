@@ -50,7 +50,7 @@ export type {
 export const SOURCE_AGENTS: SourceAgent[] = [
   { name: "focus_area_news", fetch: fetchFocusAreaNews, cap: 9, priority: 1 },
   { name: "anchor_sponsor_news", fetch: fetchAnchorSponsorNews, cap: 8, priority: 1 },
-  { name: "competitor_intel_news", fetch: fetchCompetitorIntelNews, cap: 11, priority: 1 },
+  { name: "competitor_intel_news", fetch: fetchCompetitorIntelNews, cap: 22, priority: 1 },
   {
     name: "sports_business_journal",
     fetch: fetchSportsBusinessJournal,
@@ -97,7 +97,7 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     disabledReason: "disabled by default after repeated HTTP 403 responses",
   },
 
-  { name: "google_news", fetch: fetchGoogleNews, cap: 4, priority: 3 },
+  { name: "google_news", fetch: fetchGoogleNews, cap: 5, priority: 3 },
   { name: "ncaa_news", fetch: fetchNcaaNews, cap: 2, priority: 3 },
   { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 2, priority: 3 },
   { name: "pr_newswire", fetch: fetchPrNewswire, cap: 2, priority: 3 },

@@ -17,10 +17,10 @@ import type { RawItem } from "@/types";
 import { PERSONA_IDS } from "@/lib/personas";
 const BRIEF_INPUT_ITEM_LIMIT = 12;
 
-export const MAX_PER_RUN = 40;
+export const MAX_PER_RUN = 55;
 export const SCORING_TIER_RESERVATIONS = {
-  1: 28,
-  2: 8,
+  1: 39,
+  2: 12,
   3: 4,
 } as const;
 

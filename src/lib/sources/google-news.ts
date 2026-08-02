@@ -43,7 +43,7 @@ export const COMPETITOR_QUERIES: GoogleNewsQuery[] = [
   { q: '"KORE Software" OR "KORE Planning"', category: "competitor", tags: ["kore-software"] },
   { q: '"Blinkfire Analytics"', category: "competitor", tags: ["blinkfire"] },
   { q: '"TwelveLabs"', category: "competitor", tags: ["twelvelabs"] },
-  { q: '"Kantar Sport" OR "Hookit"', category: "competitor", tags: ["kantar"] },
+  { q: '"Kantar Sport" OR ("Hookit" sponsorship measurement)', category: "competitor", tags: ["kantar"] },
   { q: '"GumGum"', category: "competitor", tags: ["gumgum"] },
   { q: '"sports tech" funding OR "Series A" OR "Series B" OR "Series C" OR "Series D"', category: "capital", tags: ["funding"] },
   { q: '"sports technology" acquisition', category: "capital", tags: ["m&a"] },

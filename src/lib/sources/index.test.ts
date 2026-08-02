@@ -2,6 +2,47 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RawItem } from "@/types";
 import { runSourceAgents, type SourceAgent } from "./source-orchestration";
 
+vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL ||= "https://example.supabase.co";
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||= "test-anon-key";
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||= "test-service-role-key";
+});
+
+import { SOURCE_AGENTS } from "./index";
+
+const PRE_PR_SOURCE_CAPS: Record<string, number> = {
+  focus_area_news: 9,
+  anchor_sponsor_news: 8,
+  sports_business_journal: 3,
+  business_wire_sports: 5,
+  sec_edgar: 5,
+  pga_tour_news: 5,
+  sportspro: 5,
+  sports_travel: 5,
+  front_office_sports: 5,
+  sportico: 5,
+  bloomberg_sports: 5,
+  sportstechx: 5,
+  sportcal: 3,
+  usopc: 3,
+  sports_tech_investments: 3,
+  federal_register: 3,
+  nfl_news: 3,
+  mls_news: 4,
+  nascar_news: 3,
+  globe_newswire: 2,
+  pr_newswire: 2,
+  nba_pr: 2,
+  google_news: 5,
+  mlb_news: 1,
+  formula_one: 1,
+  reddit: 3,
+  hackernews: 1,
+  bleacher_report: 1,
+  espn: 1,
+  ncaa_news: 2,
+};
+
 function raw(source: string, index: number): RawItem {
   return {
     external_id: `${source}:${index}`,
@@ -18,6 +59,13 @@ function raw(source: string, index: number): RawItem {
 afterEach(() => vi.restoreAllMocks());
 
 describe("source admission controls", () => {
+  it("never lowers a source cap below its value before this PR", () => {
+    const currentCaps = new Map(SOURCE_AGENTS.map((agent) => [agent.name, agent.cap]));
+    for (const [source, baselineCap] of Object.entries(PRE_PR_SOURCE_CAPS)) {
+      expect(currentCaps.get(source), source).toBeGreaterThanOrEqual(baselineCap);
+    }
+  });
+
   it("admits focus-area items in tier 1 ahead of lower-tier sources", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const result = await runSourceAgents([
