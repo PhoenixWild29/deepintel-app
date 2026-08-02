@@ -7,16 +7,28 @@ import {
   type HotLeadGroup,
   type HotLeadInput,
 } from "@/lib/hot-leads";
+import {
+  buySignalProvenance,
+  filingPublisher,
+  internalOrSeededProvenance,
+  publicPublishedProvenance,
+  unknownProvenance,
+  withRenderedItem,
+  type DigestItemProvenanceBySection,
+  type ItemProvenance,
+} from "@/lib/digest-provenance";
 
 export type CitedDigestLine = {
   text: string;
   sourceName: string;
   date: string;
+  provenance: ItemProvenance;
 };
 
 export type DigestSections = {
   briefingNarrative: string;
   briefingNarrativeIsFallback?: boolean;
+  briefingNarrativeProvenance: ItemProvenance;
   topItems: CitedDigestLine[];
   sponsorships: CitedDigestLine[];
   buySignals: CitedDigestLine[];
@@ -34,6 +46,7 @@ export type GeneratedDigest = {
   fileName: string;
   markdown: string;
   sectionCounts: Record<string, number>;
+  itemProvenance: DigestItemProvenanceBySection;
   reused: boolean;
 };
 
@@ -71,6 +84,7 @@ function emptyLine(text: string, digestDate: string): CitedDigestLine {
     text,
     sourceName: "DeepIntel digest window",
     date: digestDate,
+    provenance: unknownProvenance(),
   };
 }
 
@@ -88,10 +102,39 @@ function renderFocusAreas(
   return rows;
 }
 
+function citedProvenance(entries: readonly CitedDigestLine[]) {
+  return entries.map((entry) => withRenderedItem(entry.text, entry.provenance));
+}
+
+export function collectDigestItemProvenance(sections: DigestSections): DigestItemProvenanceBySection {
+  return {
+    briefing_narrative: sections.briefingNarrative
+      ? [withRenderedItem(sections.briefingNarrative, sections.briefingNarrativeProvenance)]
+      : [],
+    top_items: citedProvenance(sections.topItems),
+    sponsorship_detections: citedProvenance(sections.sponsorships),
+    buy_signals: citedProvenance(sections.buySignals),
+    hot_leads: sections.hotLeads.flatMap((group) => group.signals.map((signal) => withRenderedItem(
+      `Organization: ${group.organization} | [${signal.signalType}] ${signal.whatHappened}`,
+      publicPublishedProvenance(
+        signal.sourceUrl,
+        filingPublisher(signal.signalType, group.organization, signal.sourceName),
+      ),
+    ))),
+    recommended_actions: citedProvenance(sections.recommendedActions),
+    ambush_radar: citedProvenance(sections.ambushRadar),
+    focus_area_charlotte_market: citedProvenance(sections.focusAreas["charlotte-market"]),
+    focus_area_college_athletics: citedProvenance(sections.focusAreas["college-athletics"]),
+    focus_area_golf_premium: citedProvenance(sections.focusAreas["golf-premium"]),
+    renewals: citedProvenance(sections.renewals),
+    venue_opportunities: citedProvenance(sections.venueOpportunities ?? []),
+  };
+}
+
 export function renderSalesIntelDigest(
   digestDate: string,
   sections: DigestSections,
-): { markdown: string; sectionCounts: Record<string, number> } {
+): { markdown: string; sectionCounts: Record<string, number>; itemProvenance: DigestItemProvenanceBySection } {
   const rows = [
     "# Daily Sales Intelligence Digest",
     "",
@@ -149,6 +192,7 @@ export function renderSalesIntelDigest(
 
   return {
     markdown: `${rows.join("\n").trim()}\n`,
+    itemProvenance: collectDigestItemProvenance(sections),
     sectionCounts: {
       briefing_narrative: sections.briefingNarrative && !sections.briefingNarrativeIsFallback ? 1 : 0,
       top_items: sections.topItems.length,
@@ -179,6 +223,7 @@ function itemLine(item: Record<string, unknown>, digestDate: string): CitedDiges
     text: `[${String(item.severity).toUpperCase()}] ${String(item.headline)}`,
     sourceName: String(item.source_name || item.source || "Unknown source"),
     date: day(item.published_at as string | null, digestDate),
+    provenance: publicPublishedProvenance(item.url, item.source_name || item.source),
   };
 }
 
@@ -199,7 +244,14 @@ function dealSource(notes: unknown): string {
     : "DeepIntel Deal Ops";
 }
 
-async function collectSections(windowStart: string, windowEnd: string): Promise<DigestSections> {
+function isDemoSeededDeal(notes: unknown): boolean {
+  return String(notes || "").toLowerCase().includes("demo seed");
+}
+
+export async function collectSalesIntelDigestSections(
+  windowStart: string,
+  windowEnd: string,
+): Promise<DigestSections> {
   const { getServiceClient } = await import("@/lib/supabase");
   const { generateMorningBrief } = await import("@/lib/morning-brief");
   const { getVenueOpportunities, venueOpportunitiesToDigestLines } = await import("@/lib/venue-opportunities");
@@ -303,7 +355,11 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
     : null;
 
   const relatedItemIds = new Set<string>();
-  for (const row of [...(detectionsResult.data ?? []), ...(ambushResult.data ?? [])] as Record<string, unknown>[]) {
+  for (const row of [
+    ...(detectionsResult.data ?? []),
+    ...(ambushResult.data ?? []),
+    ...(activationsResult.data ?? []),
+  ] as Record<string, unknown>[]) {
     if (typeof row.source_item_id === "string") relatedItemIds.add(row.source_item_id);
   }
   const relatedItems = new Map<string, Record<string, unknown>>();
@@ -325,6 +381,10 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
         text: `[${String(item.severity).toUpperCase()}] ${String(item.headline)} | FOR: ${persona.toUpperCase()} - ${action.trim()}`,
         sourceName: String(item.source_name || item.source || "Unknown source"),
         date: day(item.published_at as string | null, digestDate),
+        provenance: internalOrSeededProvenance({
+          url: item.url,
+          publisher: item.source_name || item.source,
+        }),
       });
     }
   }
@@ -348,13 +408,24 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
           ? "DeepIntel Ambush Radar demo seed"
           : String(sourceItem.source_name || sourceItem.source || "DeepIntel Ambush Radar"),
         date: day(sourceItem.published_at as string | null, day(row.created_at as string | null, digestDate)),
+        provenance: internalOrSeededProvenance({
+          url: sourceItem.url,
+          publisher: sourceItem.source_name || sourceItem.source,
+        }),
       };
     }),
-    ...((activationsResult.data ?? []) as Record<string, unknown>[]).map((row) => ({
-      text: `${String(row.headline)} | Confidence: ${Math.round(Number(row.confidence) * 100)}% | Review: ${String(row.status)}`,
-      sourceName: String(row.source_label || "DeepIntel activation classifier"),
-      date: day(row.observed_at as string | null, day(row.created_at as string | null, digestDate)),
-    })),
+    ...((activationsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
+      const sourceItem = relatedItems.get(String(row.source_item_id)) ?? {};
+      return {
+        text: `${String(row.headline)} | Confidence: ${Math.round(Number(row.confidence) * 100)}% | Review: ${String(row.status)}`,
+        sourceName: String(row.source_label || "DeepIntel activation classifier"),
+        date: day(row.observed_at as string | null, day(row.created_at as string | null, digestDate)),
+        provenance: internalOrSeededProvenance({
+          url: sourceItem.url,
+          publisher: sourceItem.source_name || sourceItem.source,
+        }),
+      };
+    }),
   ];
 
   const sponsorshipSourceUrls = new Set<string>();
@@ -370,6 +441,7 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
   return {
     briefingNarrative: briefingNarrative?.text ?? "",
     briefingNarrativeIsFallback: briefingNarrative ? briefingNarrative.fallback !== "none" : false,
+    briefingNarrativeProvenance: internalOrSeededProvenance(),
     topItems: topItems.map((item) => itemLine(item, digestDate)),
     sponsorships: ((detectionsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
       const sourceItem = relatedItems.get(String(row.source_item_id)) ?? {};
@@ -378,12 +450,17 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
         text: `${entities || String(sourceItem.headline || "Sponsorship event awaiting entity review")} | Review: ${String(row.review_status)}`,
         sourceName: String(sourceItem.source_name || sourceItem.source || "DeepIntel sponsorship resolver"),
         date: day(sourceItem.published_at as string | null, day(row.created_at as string | null, digestDate)),
+        provenance: internalOrSeededProvenance({
+          url: sourceItem.url,
+          publisher: sourceItem.source_name || sourceItem.source,
+        }),
       };
     }),
     buySignals: ((buySignalsResult.data ?? []) as Record<string, unknown>[]).map((row) => ({
       text: `[${String(row.signal_type)}] Organization: ${String(row.organization ?? "")} | ${String(row.what_happened)}${row.relevant_passage ? ` | Passage: ${String(row.relevant_passage)}` : ""}`,
       sourceName: String(row.source_name || "Unknown source"),
       date: day(row.published_at as string | null, day(row.created_at as string | null, digestDate)),
+      provenance: buySignalProvenance(row),
     })),
     hotLeads,
     recommendedActions,
@@ -397,6 +474,9 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
           text: `${accountName ? `${accountName}: ` : ""}${String(row.deal_name)} renewal target ${String(row.renewal_target_date)}`,
           sourceName: dealSource(row.notes),
           date: day(row.renewal_target_date as string | null, digestDate),
+          provenance: internalOrSeededProvenance({
+            demoSeededDealOps: isDemoSeededDeal(row.notes),
+          }),
         };
       }),
       ...((tasksResult.data ?? []) as Record<string, unknown>[]).map((row) => {
@@ -408,6 +488,9 @@ async function collectSections(windowStart: string, windowEnd: string): Promise<
           text: `OVERDUE: ${accountName ? `${accountName}: ` : ""}${String(dealRecord.deal_name || "Deal task")} was due ${String(row.due_date)}`,
           sourceName: dealSource(dealRecord.notes),
           date: day(row.due_date as string | null, digestDate),
+          provenance: internalOrSeededProvenance({
+            demoSeededDealOps: isDemoSeededDeal(dealRecord.notes),
+          }),
         };
       }),
     ],
@@ -427,7 +510,7 @@ export async function generateSalesIntelDigest(
   if (mode === "scheduled") {
     const existing = await supa
       .from("sales_intel_digests")
-      .select("id, digest_date, file_name, markdown, section_counts")
+      .select("id, digest_date, file_name, markdown, section_counts, item_provenance")
       .eq("generation_mode", "scheduled")
       .eq("digest_date", digestDate)
       .maybeSingle();
@@ -439,13 +522,17 @@ export async function generateSalesIntelDigest(
         fileName: existing.data.file_name,
         markdown: existing.data.markdown,
         sectionCounts: existing.data.section_counts as Record<string, number>,
+        itemProvenance: (existing.data.item_provenance ?? {}) as DigestItemProvenanceBySection,
         reused: true,
       };
     }
   }
 
   const windowStart = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const rendered = renderSalesIntelDigest(digestDate, await collectSections(windowStart, windowEnd));
+  const rendered = renderSalesIntelDigest(
+    digestDate,
+    await collectSalesIntelDigestSections(windowStart, windowEnd),
+  );
   const fileName = `sales-intel-digest-${digestDate}.md`;
   const inserted = await supa
     .from("sales_intel_digests")
@@ -457,6 +544,7 @@ export async function generateSalesIntelDigest(
       source_window_start: windowStart,
       source_window_end: windowEnd,
       section_counts: rendered.sectionCounts,
+      item_provenance: rendered.itemProvenance,
     })
     .select("id")
     .single();
@@ -468,6 +556,7 @@ export async function generateSalesIntelDigest(
     fileName,
     markdown: rendered.markdown,
     sectionCounts: rendered.sectionCounts,
+    itemProvenance: rendered.itemProvenance,
     reused: false,
   };
 }
