@@ -13,6 +13,7 @@ import { SOURCE_AGENTS } from "./index";
 const PRE_PR_SOURCE_CAPS: Record<string, number> = {
   focus_area_news: 9,
   anchor_sponsor_news: 8,
+  competitor_intel_news: 22,
   sports_business_journal: 3,
   business_wire_sports: 5,
   sec_edgar: 5,

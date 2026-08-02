@@ -8,9 +8,9 @@
 
 import { getServiceClient } from "./supabase";
 
-export type CronJob = "refresh-sources" | "deals-maintenance";
+export type CronJob = "refresh-sources" | "deals-maintenance" | "refresh-buy-signals";
 
-const KNOWN_JOBS: CronJob[] = ["refresh-sources", "deals-maintenance"];
+const KNOWN_JOBS: CronJob[] = ["refresh-sources", "deals-maintenance", "refresh-buy-signals"];
 
 // Max age of the last SUCCESSFUL run before a job is considered unhealthy.
 // refresh-sources runs every 4h → 5h allows one missed run + slack.
@@ -18,6 +18,7 @@ const KNOWN_JOBS: CronJob[] = ["refresh-sources", "deals-maintenance"];
 const FRESHNESS_WINDOW_MIN: Record<CronJob, number> = {
   "refresh-sources": 5 * 60,
   "deals-maintenance": 26 * 60,
+  "refresh-buy-signals": 26 * 60,
 };
 
 const SAMPLE_ERROR_MAX = 300;

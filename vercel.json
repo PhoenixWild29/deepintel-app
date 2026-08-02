@@ -7,6 +7,10 @@
     {
       "path": "/api/cron/deals-maintenance",
       "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/cron/refresh-buy-signals",
+      "schedule": "0 23 * * *"
     }
   ]
 }

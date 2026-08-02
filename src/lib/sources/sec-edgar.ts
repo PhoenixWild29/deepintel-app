@@ -4,7 +4,7 @@
 import type { RawItem } from "@/types";
 
 // EDGAR Central Index Key (CIK) for each anchor public company.
-const COMPANIES: { name: string; cik: string; tag: string }[] = [
+export const SEC_EDGAR_COMPANIES: { name: string; cik: string; tag: string }[] = [
   { name: "Wells Fargo & Company",     cik: "0000072971", tag: "wells-fargo" },
   { name: "Prudential Financial",       cik: "0001137774", tag: "prudential" },
   { name: "Amazon.com (AWS parent)",    cik: "0001018724", tag: "aws" },
@@ -13,9 +13,9 @@ const COMPANIES: { name: string; cik: string; tag: string }[] = [
 ];
 
 // EDGAR requires a User-Agent with contact info per their fair-use policy.
-const UA = "DeepIntel/0.1 (SportsBiz research; sshamber01@gmail.com)";
+export const SEC_EDGAR_USER_AGENT = "DeepIntel/0.1 (SportsBiz research; sshamber01@gmail.com)";
 
-interface Recent {
+export interface SecRecentFilings {
   accessionNumber: string[];
   filingDate: string[];
   reportDate: string[];
@@ -24,12 +24,12 @@ interface Recent {
   primaryDocDescription: string[];
 }
 
-async function fetchSubmissions(cik: string): Promise<Recent | null> {
+export async function fetchSecSubmissions(cik: string): Promise<SecRecentFilings | null> {
   const url = `https://data.sec.gov/submissions/CIK${cik}.json`;
   let res: Response;
   try {
     res = await fetch(url, {
-      headers: { "User-Agent": UA },
+      headers: { "User-Agent": SEC_EDGAR_USER_AGENT },
       signal: AbortSignal.timeout(10_000),
     });
   } catch (e: unknown) {
@@ -54,9 +54,9 @@ export async function fetchSecEdgar(): Promise<RawItem[]> {
   const out: RawItem[] = [];
   const cutoff = Date.now() - LOOKBACK_DAYS * 86400 * 1000;
 
-  for (const co of COMPANIES) {
+  for (const co of SEC_EDGAR_COMPANIES) {
     try {
-      const recent = await fetchSubmissions(co.cik);
+      const recent = await fetchSecSubmissions(co.cik);
       if (!recent) continue;
 
       const n = recent.form.length;

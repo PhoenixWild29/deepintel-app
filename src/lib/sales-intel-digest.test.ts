@@ -8,6 +8,7 @@ function sections(overrides: Partial<DigestSections> = {}): DigestSections {
     briefingNarrative: "What matters today: act on the partner signal and monitor the renewal.",
     topItems: [{ text: "[HIGH] Fixture: WNBA partner activation expands", sourceName: "NBA PR", date: "2026-07-11" }],
     sponsorships: [{ text: "Fixture Brand x Fixture Arena | Review: pending", sourceName: "GlobeNewswire Sports", date: "2026-07-10" }],
+    buySignals: [],
     recommendedActions: [{ text: "[HIGH] Fixture signal | FOR: DAVE - Review the rights package.", sourceName: "NBA PR", date: "2026-07-11" }],
     ambushRadar: [{ text: "[SEEDED DEMO DATA] Fixture ambush | Confidence: 91% | Review: confirmed", sourceName: "DeepIntel Ambush Radar demo seed", date: "2026-07-11" }],
     focusAreas: {
@@ -42,6 +43,8 @@ describe("renderSalesIntelDigest", () => {
 
     expect(result.markdown).toContain("## Briefing narrative");
     expect(result.markdown).toContain("## Top to Act On");
+    expect(result.markdown).toContain("## Buy signals");
+    expect(result.markdown).toContain("No new buy signals in this window.");
     expect(result.markdown).toContain("FOR: DAVE - Review the rights package");
     expect(result.markdown).toContain("## Ambush radar");
     expect(result.markdown).toContain("Confidence: 91% | Review: confirmed");
@@ -79,6 +82,7 @@ describe("renderSalesIntelDigest", () => {
       briefingNarrative: "",
       topItems: [],
       sponsorships: [],
+      buySignals: [],
       recommendedActions: [],
       ambushRadar: [],
       focusAreas: {
