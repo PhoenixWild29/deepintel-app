@@ -17,6 +17,13 @@ import {
   type DigestItemProvenanceBySection,
   type ItemProvenance,
 } from "@/lib/digest-provenance";
+import {
+  DIGEST_RECOVERY_WINDOW_HOURS,
+  SALES_PERSONAS,
+  appendRecoveredItems,
+  selectDigestRecoveryItems,
+  uniqueDigestItemIds,
+} from "@/lib/digest-eligibility";
 
 export type CitedDigestLine = {
   text: string;
@@ -38,6 +45,7 @@ export type DigestSections = {
   focusAreas: Record<FocusAreaKey, CitedDigestLine[]>;
   renewals: CitedDigestLine[];
   venueOpportunities?: CitedDigestLine[];
+  includedItemIds?: string[];
 };
 
 export type GeneratedDigest = {
@@ -47,12 +55,12 @@ export type GeneratedDigest = {
   markdown: string;
   sectionCounts: Record<string, number>;
   itemProvenance: DigestItemProvenanceBySection;
+  includedItemIds: string[];
   reused: boolean;
 };
 
 type DigestMode = "scheduled" | "on_demand";
 
-const SALES_PERSONAS = ["steve", "dave", "sarah", "ryan", "michael"];
 const FOCUS_PERSONA_MAP: Record<string, FocusAreaKey> = {
   ryan: "charlotte-market",
   dave: "college-athletics",
@@ -134,7 +142,12 @@ export function collectDigestItemProvenance(sections: DigestSections): DigestIte
 export function renderSalesIntelDigest(
   digestDate: string,
   sections: DigestSections,
-): { markdown: string; sectionCounts: Record<string, number>; itemProvenance: DigestItemProvenanceBySection } {
+): {
+  markdown: string;
+  sectionCounts: Record<string, number>;
+  itemProvenance: DigestItemProvenanceBySection;
+  includedItemIds: string[];
+} {
   const rows = [
     "# Daily Sales Intelligence Digest",
     "",
@@ -193,6 +206,7 @@ export function renderSalesIntelDigest(
   return {
     markdown: `${rows.join("\n").trim()}\n`,
     itemProvenance: collectDigestItemProvenance(sections),
+    includedItemIds: uniqueDigestItemIds(sections.includedItemIds ?? []),
     sectionCounts: {
       briefing_narrative: sections.briefingNarrative && !sections.briefingNarrativeIsFallback ? 1 : 0,
       top_items: sections.topItems.length,
@@ -257,9 +271,14 @@ export async function collectSalesIntelDigestSections(
   const { getVenueOpportunities, venueOpportunitiesToDigestLines } = await import("@/lib/venue-opportunities");
   const supa = getServiceClient();
   const digestDate = windowEnd.slice(0, 10);
+  const recoveryStart = new Date(
+    Date.parse(windowEnd) - DIGEST_RECOVERY_WINDOW_HOURS * 60 * 60 * 1000,
+  ).toISOString();
 
   const [
     itemsResult,
+    recoveryResult,
+    appearancesResult,
     detectionsResult,
     renewalsResult,
     tasksResult,
@@ -275,6 +294,16 @@ export async function collectSalesIntelDigestSections(
       .lte("published_at", windowEnd)
       .overlaps("persona_relevance", SALES_PERSONAS)
       .limit(50),
+    supa
+      .from("items")
+      .select("id, headline, severity, source, source_category, source_name, published_at, reasoned_at, url, persona_relevance, ai_summary, ai_actions, tags")
+      .gte("published_at", recoveryStart)
+      .lt("published_at", windowStart)
+      .lte("reasoned_at", windowEnd)
+      .overlaps("persona_relevance", SALES_PERSONAS),
+    supa
+      .from("sales_intel_digest_items")
+      .select("item_id, story_key"),
     supa
       .from("resolver_review_queue")
       .select("id, source_item_id, candidate_new_brand_name, candidate_new_property_name, review_status, created_at")
@@ -323,7 +352,16 @@ export async function collectSalesIntelDigestSections(
     getVenueOpportunities(),
   ]);
 
-  for (const result of [itemsResult, detectionsResult, renewalsResult, tasksResult, ambushResult, activationsResult]) {
+  for (const result of [
+    itemsResult,
+    recoveryResult,
+    appearancesResult,
+    detectionsResult,
+    renewalsResult,
+    tasksResult,
+    ambushResult,
+    activationsResult,
+  ]) {
     if (result.error) throw new Error(`Digest query failed: ${result.error.message}`);
   }
   const buySignalsUnavailable = Boolean(
@@ -334,9 +372,40 @@ export async function collectSalesIntelDigestSections(
     throw new Error(`Digest buy-signals query failed: ${buySignalsResult.error.message}`);
   }
 
-  const allItems = sortedItems((itemsResult.data ?? []) as Record<string, unknown>[]);
-  const topItems = allItems.slice(0, 10);
-  const narrativeInput: BriefInputItem[] = topItems.map((item) => ({
+  const relatedItemIds = new Set<string>();
+  for (const row of [
+    ...(detectionsResult.data ?? []),
+    ...(ambushResult.data ?? []),
+    ...(activationsResult.data ?? []),
+  ] as Record<string, unknown>[]) {
+    if (typeof row.source_item_id === "string") relatedItemIds.add(row.source_item_id);
+  }
+
+  const currentWindowItems = sortedItems((itemsResult.data ?? []) as Record<string, unknown>[]);
+  const currentWindowTopItems = currentWindowItems.slice(0, 10);
+  const appearances = (appearancesResult.data ?? []) as {
+    item_id: string;
+    story_key: string;
+  }[];
+  const recoveryItems = sortedItems(selectDigestRecoveryItems({
+    candidates: (recoveryResult.data ?? []) as Array<Record<string, unknown> & {
+      id: string;
+      headline: string;
+      source_name?: string | null;
+      published_at: string;
+      reasoned_at?: string | null;
+      persona_relevance?: string[];
+    }>,
+    windowStart,
+    windowEnd,
+    appearedItemIds: new Set(appearances.map((entry) => entry.item_id)),
+    appearedStoryKeys: new Set(appearances.map((entry) => entry.story_key)),
+    specializedItemIds: relatedItemIds,
+    currentWindowItemIds: new Set(currentWindowItems.map((item) => String(item.id))),
+  }));
+  const allItems = [...currentWindowItems, ...recoveryItems];
+  const topItems = appendRecoveredItems(currentWindowTopItems, recoveryItems);
+  const narrativeInput: BriefInputItem[] = currentWindowTopItems.map((item) => ({
     severity: String(item.severity),
     source_category: String(item.source_category || "sales-intelligence"),
     headline: String(item.headline),
@@ -353,15 +422,6 @@ export async function collectSalesIntelDigestSections(
         narrativeInput,
       )
     : null;
-
-  const relatedItemIds = new Set<string>();
-  for (const row of [
-    ...(detectionsResult.data ?? []),
-    ...(ambushResult.data ?? []),
-    ...(activationsResult.data ?? []),
-  ] as Record<string, unknown>[]) {
-    if (typeof row.source_item_id === "string") relatedItemIds.add(row.source_item_id);
-  }
   const relatedItems = new Map<string, Record<string, unknown>>();
   if (relatedItemIds.size) {
     const result = await supa
@@ -438,6 +498,17 @@ export async function collectSalesIntelDigestSections(
     sponsorshipSourceUrls,
   );
 
+  const focusItemIds = allItems
+    .filter((item) => itemFocusAreas(item).length > 0)
+    .map((item) => String(item.id));
+  const venueItemIds = venueOpportunities.map((entry) => entry.source_item_id);
+  const includedItemIds = uniqueDigestItemIds(
+    topItems.map((item) => String(item.id)),
+    focusItemIds,
+    [...relatedItemIds],
+    venueItemIds,
+  );
+
   return {
     briefingNarrative: briefingNarrative?.text ?? "",
     briefingNarrativeIsFallback: briefingNarrative ? briefingNarrative.fallback !== "none" : false,
@@ -495,6 +566,7 @@ export async function collectSalesIntelDigestSections(
       }),
     ],
     venueOpportunities: venueOpportunitiesToDigestLines(venueOpportunities),
+    includedItemIds,
   };
 }
 
@@ -510,7 +582,7 @@ export async function generateSalesIntelDigest(
   if (mode === "scheduled") {
     const existing = await supa
       .from("sales_intel_digests")
-      .select("id, digest_date, file_name, markdown, section_counts, item_provenance")
+      .select("id, digest_date, file_name, markdown, section_counts, item_provenance, included_item_ids")
       .eq("generation_mode", "scheduled")
       .eq("digest_date", digestDate)
       .maybeSingle();
@@ -523,6 +595,7 @@ export async function generateSalesIntelDigest(
         markdown: existing.data.markdown,
         sectionCounts: existing.data.section_counts as Record<string, number>,
         itemProvenance: (existing.data.item_provenance ?? {}) as DigestItemProvenanceBySection,
+        includedItemIds: existing.data.included_item_ids ?? [],
         reused: true,
       };
     }
@@ -545,6 +618,7 @@ export async function generateSalesIntelDigest(
       source_window_end: windowEnd,
       section_counts: rendered.sectionCounts,
       item_provenance: rendered.itemProvenance,
+      included_item_ids: rendered.includedItemIds,
     })
     .select("id")
     .single();
@@ -557,6 +631,7 @@ export async function generateSalesIntelDigest(
     markdown: rendered.markdown,
     sectionCounts: rendered.sectionCounts,
     itemProvenance: rendered.itemProvenance,
+    includedItemIds: rendered.includedItemIds,
     reused: false,
   };
 }
