@@ -166,6 +166,7 @@ describe("buy-signals detection", () => {
       anchor_sponsor_news: 8,
       competitor_intel_news: 22,
       sports_business_journal: 3,
+      sports_business_ventures: 2,
       business_wire_sports: 5,
       sec_edgar: 5,
       pga_tour_news: 5,
