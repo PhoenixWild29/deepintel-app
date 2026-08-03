@@ -45,6 +45,7 @@ export type DigestSections = {
   focusAreas: Record<FocusAreaKey, CitedDigestLine[]>;
   renewals: CitedDigestLine[];
   venueOpportunities?: CitedDigestLine[];
+  recoveredItemCount?: number;
   includedItemIds?: string[];
 };
 
@@ -156,6 +157,12 @@ export function renderSalesIntelDigest(
     "## Briefing narrative",
     "",
     sections.briefingNarrative || "No new items in this window",
+    ...(sections.recoveredItemCount && sections.recoveredItemCount > 0
+      ? [
+          "",
+          `Narrative scope: the narrative above covers current-window items only and does not account for the ${sections.recoveredItemCount} recovered item(s) shown in the sections below.`,
+        ]
+      : []),
     "",
     `Source: DeepIntel morning brief generator; Date: ${digestDate}`,
     "",
@@ -403,6 +410,11 @@ export async function collectSalesIntelDigestSections(
     specializedItemIds: relatedItemIds,
     currentWindowItemIds: new Set(currentWindowItems.map((item) => String(item.id))),
   }));
+  console.info(JSON.stringify({
+    event: "sales_intel_digest_recovery",
+    digest_date: digestDate,
+    admitted_count: recoveryItems.length,
+  }));
   const allItems = [...currentWindowItems, ...recoveryItems];
   const topItems = appendRecoveredItems(currentWindowTopItems, recoveryItems);
   const narrativeInput: BriefInputItem[] = currentWindowTopItems.map((item) => ({
@@ -566,6 +578,7 @@ export async function collectSalesIntelDigestSections(
       }),
     ],
     venueOpportunities: venueOpportunitiesToDigestLines(venueOpportunities),
+    recoveredItemCount: recoveryItems.length,
     includedItemIds,
   };
 }
