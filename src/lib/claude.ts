@@ -1,5 +1,5 @@
 // Claude wrapper for the Reasoner agent.
-import Anthropic from "@anthropic-ai/sdk";
+import Anthropic, { AuthenticationError, RateLimitError } from "@anthropic-ai/sdk";
 import type { RawItem, Severity, PersonaId, SourceCategory } from "@/types";
 import { PERSONA_IDS } from "@/lib/personas";
 import {
@@ -25,6 +25,64 @@ export interface ScoredItem {
   source_category: SourceCategory;
   persona_relevance: PersonaId[];
   tags: string[];
+}
+
+export type AnthropicFailureReason = "anthropic_auth" | "anthropic_quota" | "unknown";
+
+const QUOTA_ERROR_TYPES = new Set(["billing_error", "rate_limit_error", "insufficient_quota"]);
+const AUTH_ERROR_TYPES = new Set(["authentication_error", "authenticationerror"]);
+const INSUFFICIENT_CREDIT = /\b(?:insufficient\s+(?:credit|quota)|credit\s+balance|credits?\s+(?:depleted|exhausted)|quota\s+exhausted)\b/i;
+
+function objectRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object"
+    ? value as Record<string, unknown>
+    : null;
+}
+
+/** Convert an Anthropic SDK rejection into a key-safe operational classification. */
+export function classifyAnthropicFailure(error: unknown): AnthropicFailureReason {
+  const outer = objectRecord(error);
+  const body = objectRecord(outer?.error);
+  const nested = objectRecord(body?.error);
+  const status = outer?.status;
+  const types = [outer?.type, outer?.name, body?.type, nested?.type]
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.toLowerCase());
+
+  if (
+    error instanceof AuthenticationError ||
+    status === 401 ||
+    types.some((type) => AUTH_ERROR_TYPES.has(type))
+  ) {
+    return "anthropic_auth";
+  }
+
+  const messages = [
+    error instanceof Error ? error.message : null,
+    outer?.message,
+    body?.message,
+    nested?.message,
+  ].filter((value): value is string => typeof value === "string");
+  if (
+    error instanceof RateLimitError ||
+    status === 429 ||
+    types.some((type) => QUOTA_ERROR_TYPES.has(type)) ||
+    messages.some((message) => INSUFFICIENT_CREDIT.test(message))
+  ) {
+    return "anthropic_quota";
+  }
+
+  return "unknown";
+}
+
+export class ClassifiedAnthropicError extends Error {
+  readonly failure_reason: AnthropicFailureReason;
+
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : String(error));
+    this.name = "ClassifiedAnthropicError";
+    this.failure_reason = classifyAnthropicFailure(error);
+  }
 }
 
 const WATCHLIST_VENDOR =
@@ -299,19 +357,25 @@ export function applyFocusAreaPersonaRouting(item: RawItem, score: ScoredItem): 
 export async function scoreItem(item: RawItem): Promise<ScoredItem> {
   // System prompt is sent as a text block with cache_control so calls 2..N
   // within the cache TTL bill input at the cache-read rate (~10% of base).
-  const response = await claude.messages.create({
-    model: MODEL,
-    max_tokens: 600,
-    temperature: 0.2,
-    system: [
-      {
-        type: "text",
-        text: SYSTEM_PROMPT,
-        cache_control: { type: "ephemeral" },
-      },
-    ],
-    messages: [{ role: "user", content: USER_PROMPT_TEMPLATE(item) }],
-  });
+  const response = await (async () => {
+    try {
+      return await claude.messages.create({
+        model: MODEL,
+        max_tokens: 600,
+        temperature: 0.2,
+        system: [
+          {
+            type: "text",
+            text: SYSTEM_PROMPT,
+            cache_control: { type: "ephemeral" },
+          },
+        ],
+        messages: [{ role: "user", content: USER_PROMPT_TEMPLATE(item) }],
+      });
+    } catch (error: unknown) {
+      throw new ClassifiedAnthropicError(error);
+    }
+  })();
 
   // Observability: log cache stats so we can confirm the marker is actually
   // activating. cache_creation_input_tokens > 0 on the first call of a TTL

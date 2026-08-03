@@ -16,6 +16,12 @@ import { getCronHealth } from "@/lib/cron-runs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const FAILURE_REASON_TEXT = {
+  anthropic_quota: "Anthropic API quota exhausted or credits depleted, check the Anthropic console",
+  anthropic_auth: "Anthropic API authentication failed, check the Anthropic API key and Anthropic console",
+  unknown: "Unknown failure, inspect the authenticated health details",
+} as const;
+
 export async function GET(req: NextRequest) {
   const health = await getCronHealth();
   const allHealthy = health.jobs.length > 0 && health.jobs.every((j) => j.status === "healthy");
@@ -32,6 +38,9 @@ export async function GET(req: NextRequest) {
       last_success_at: j.last_success_at,
       minutes_since_success: j.minutes_since_success,
       last_ok: j.last_ok,
+      ...(j.status === "unhealthy" && j.failure_reason
+        ? { failure_reason: FAILURE_REASON_TEXT[j.failure_reason] }
+        : {}),
     };
     return detailed
       ? { ...base, errors: j.errors, sample_error: j.sample_error, summary: j.summary }

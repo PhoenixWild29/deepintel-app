@@ -155,6 +155,19 @@ describe("reasonAndStore", () => {
     expect(res.scored).toBe(0);
     expect(res.inserted).toBe(0);
     expect(res.sample_error).toContain("Anthropic credit exhausted");
+    expect(res.failure_reason).toBe("unknown");
+  });
+
+  it("reports the dominant classified Claude failure for the run", async () => {
+    scoreItemMock.mockImplementation((item: RawItem) => {
+      const failure_reason = item.external_id === "c" ? "anthropic_auth" : "anthropic_quota";
+      return Promise.reject(Object.assign(new Error("Claude request failed"), { failure_reason }));
+    });
+
+    const res = await reasonAndStore([rawItem("a"), rawItem("b"), rawItem("c")]);
+
+    expect(res.errors).toBe(3);
+    expect(res.failure_reason).toBe("anthropic_quota");
   });
 
   it("(c) caps scoring at MAX_PER_RUN (55) even with more new items", async () => {

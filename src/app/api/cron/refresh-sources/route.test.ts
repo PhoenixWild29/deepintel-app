@@ -87,4 +87,26 @@ describe("refresh-sources digest delivery boundary", () => {
     expect(warn).toHaveBeenCalledWith("[cron] digest delivery threw unexpectedly");
     expect(JSON.stringify(warn.mock.calls)).not.toContain("provider details must not escape");
   });
+
+  it("records and returns the dominant Anthropic failure reason", async () => {
+    mocks.reasonAndStore.mockResolvedValue({
+      inserted: 0,
+      scored: 0,
+      skipped_existing: 0,
+      errors: 55,
+      sample_error: "429 rate limit",
+      failure_reason: "anthropic_quota",
+    });
+
+    const complete = await runCron();
+
+    expect(complete.failure_reason).toBe("anthropic_quota");
+    expect(mocks.finalizeCronRun).toHaveBeenCalledWith(
+      "refresh-sources",
+      expect.objectContaining({
+        errors: 55,
+        failure_reason: "anthropic_quota",
+      })
+    );
+  });
 });

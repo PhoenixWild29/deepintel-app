@@ -7,6 +7,7 @@
 // to an "unknown" health status — never a silent OK.
 
 import { getServiceClient } from "./supabase";
+import type { AnthropicFailureReason } from "./claude";
 
 export type CronJob = "refresh-sources" | "deals-maintenance" | "refresh-buy-signals";
 
@@ -28,6 +29,7 @@ interface RecordFields {
   ok: boolean;
   errors: number;
   sample_error?: string | null;
+  failure_reason?: AnthropicFailureReason | null;
   summary: Record<string, unknown>;
   startedAtMs: number;
 }
@@ -53,6 +55,7 @@ export async function recordCronRun(job: CronJob, f: RecordFields): Promise<void
       ok: f.ok,
       errors: f.errors ?? 0,
       sample_error: sanitizeError(f.sample_error),
+      failure_reason: f.failure_reason ?? null,
       summary: f.summary ?? {},
       started_at: new Date(f.startedAtMs).toISOString(),
       finished_at: new Date().toISOString(),
@@ -117,7 +120,9 @@ export interface JobHealth {
   last_success_at: string | null;
   minutes_since_success: number | null;
   last_ok: boolean | null;
-  // Detail fields — surfaced by /api/health only behind the CRON_SECRET.
+  // Safe classification is mapped to public human-readable text only when
+  // the job is unhealthy. Raw details remain behind the CRON_SECRET.
+  failure_reason: AnthropicFailureReason | null;
   errors: number | null;
   sample_error: string | null;
   summary: Record<string, unknown> | null;
@@ -137,6 +142,7 @@ function unknownJob(job: CronJob): JobHealth {
     last_ok: null,
     errors: null,
     sample_error: null,
+    failure_reason: null,
     summary: null,
   };
 }
@@ -172,7 +178,7 @@ async function getJobHealth(
     // Latest run of any outcome.
     const { data: latestRows, error: latestErr } = await supa
       .from("cron_runs")
-      .select("ok, errors, sample_error, summary, finished_at")
+      .select("ok, errors, sample_error, failure_reason, summary, finished_at")
       .eq("job", job)
       .order("finished_at", { ascending: false })
       .limit(1);
@@ -215,6 +221,7 @@ async function getJobHealth(
       last_ok: typeof latest.ok === "boolean" ? latest.ok : null,
       errors: typeof latest.errors === "number" ? latest.errors : null,
       sample_error: latest.sample_error ?? null,
+      failure_reason: latest.failure_reason ?? null,
       summary: (latest.summary as Record<string, unknown>) ?? null,
     };
   } catch (e: unknown) {
