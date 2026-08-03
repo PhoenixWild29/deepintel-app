@@ -224,7 +224,7 @@ export function renderSalesIntelDigest(
   };
 }
 
-function sortedItems(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+function sortedItems<T extends Record<string, unknown>>(rows: readonly T[]): T[] {
   return [...rows].sort((a, b) => {
     const severity = (SEVERITY_ORDER[String(a.severity)] ?? 99) - (SEVERITY_ORDER[String(b.severity)] ?? 99);
     if (severity) return severity;
