@@ -97,10 +97,12 @@ function classifiedFailureReason(error: unknown): AnthropicFailureReason {
 function dominantFailureReason(
   counts: Record<AnthropicFailureReason, number>
 ): AnthropicFailureReason | undefined {
-  return FAILURE_REASON_PRIORITY.reduce<AnthropicFailureReason | undefined>((dominant, reason) => {
-    if (counts[reason] === 0) return dominant;
-    return !dominant || counts[reason] > counts[dominant] ? reason : dominant;
-  }, undefined);
+  if (counts.anthropic_auth > 0 || counts.anthropic_quota > 0) {
+    return counts.anthropic_auth >= counts.anthropic_quota
+      ? "anthropic_auth"
+      : "anthropic_quota";
+  }
+  return counts.unknown > 0 ? "unknown" : undefined;
 }
 
 /**
