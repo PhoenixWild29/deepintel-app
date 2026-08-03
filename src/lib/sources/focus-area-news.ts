@@ -10,7 +10,9 @@ import {
 } from "./google-news";
 
 const PER_QUERY_LIMIT = 3;
-const FETCH_RESULT_CAP = 9;
+// Return a deeper, still-bounded candidate pool so central admission can
+// remove stored results before spending the registry cap of 9.
+const FETCH_RESULT_CAP = 27;
 
 export function selectFocusAreaItems(
   grouped: Readonly<Record<FocusAreaKey, readonly RawItem[]>>,
@@ -35,6 +37,24 @@ export function selectFocusAreaItems(
   return selected;
 }
 
+export function selectFocusAreaItemsForAdmission(items: RawItem[], cap: number): RawItem[] {
+  if (items.length <= cap) return items.slice();
+  const grouped = Object.fromEntries(FOCUS_AREA_KEYS.map((focusArea) => [
+    focusArea,
+    items
+      .filter((item) => item.tags?.includes(focusArea))
+      .sort((left, right) => Date.parse(right.published_at) - Date.parse(left.published_at)),
+  ])) as Record<FocusAreaKey, RawItem[]>;
+  const selectedIds = new Set(selectFocusAreaItems(grouped, cap).map((item) => item.external_id));
+  for (const item of items
+    .filter((item) => !selectedIds.has(item.external_id))
+    .sort((left, right) => Date.parse(right.published_at) - Date.parse(left.published_at))) {
+    if (selectedIds.size >= cap) break;
+    selectedIds.add(item.external_id);
+  }
+  return items.filter((item) => selectedIds.has(item.external_id));
+}
+
 export async function fetchFocusAreaNews(): Promise<RawItem[]> {
   const grouped = {} as Record<FocusAreaKey, RawItem[]>;
   for (const focusArea of FOCUS_AREA_KEYS) {
@@ -53,4 +73,5 @@ export const focusAreaNewsTestHooks = {
   perQueryLimit: PER_QUERY_LIMIT,
   fetchResultCap: FETCH_RESULT_CAP,
   selectFocusAreaItems,
+  selectFocusAreaItemsForAdmission,
 };

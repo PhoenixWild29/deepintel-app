@@ -3,8 +3,10 @@
 
 import { CORE_QUERIES, fetchGoogleNewsQueries } from "./google-news";
 
-const PER_QUERY_LIMIT = 1;
-const FETCH_RESULT_CAP = 8;
+// Two candidates per query let the central admission layer refill the
+// unchanged registry cap of 8 after already-stored results are removed.
+const PER_QUERY_LIMIT = 2;
+const FETCH_RESULT_CAP = 16;
 
 export async function fetchAnchorSponsorNews() {
   const items = await fetchGoogleNewsQueries(CORE_QUERIES, {

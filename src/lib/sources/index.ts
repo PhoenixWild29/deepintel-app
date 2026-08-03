@@ -6,9 +6,9 @@ import {
   type SourceAgent,
 } from "./source-orchestration";
 import { fetchGoogleNews } from "./google-news";
-import { fetchFocusAreaNews } from "./focus-area-news";
+import { fetchFocusAreaNews, selectFocusAreaItemsForAdmission } from "./focus-area-news";
 import { fetchAnchorSponsorNews } from "./anchor-sponsor-news";
-import { fetchCompetitorIntelNews } from "./competitor-intel-news";
+import { fetchCompetitorIntelNews, selectCompetitorItemsForAdmission } from "./competitor-intel-news";
 import { fetchSecEdgar } from "./sec-edgar";
 import { fetchFederalRegister } from "./federal-register";
 import { fetchReddit } from "./reddit";
@@ -50,9 +50,21 @@ export type {
 // Tier 1 is admitted first. Sources within a tier are round-robined, then the
 // Reasoner applies its explicit tier reservations to the admitted metadata.
 export const SOURCE_AGENTS: SourceAgent[] = [
-  { name: "focus_area_news", fetch: fetchFocusAreaNews, cap: 9, priority: 1 },
+  {
+    name: "focus_area_news",
+    fetch: fetchFocusAreaNews,
+    cap: 9,
+    priority: 1,
+    selectForAdmission: selectFocusAreaItemsForAdmission,
+  },
   { name: "anchor_sponsor_news", fetch: fetchAnchorSponsorNews, cap: 8, priority: 1 },
-  { name: "competitor_intel_news", fetch: fetchCompetitorIntelNews, cap: 22, priority: 1 },
+  {
+    name: "competitor_intel_news",
+    fetch: fetchCompetitorIntelNews,
+    cap: 22,
+    priority: 1,
+    selectForAdmission: selectCompetitorItemsForAdmission,
+  },
   {
     name: "sports_business_journal",
     fetch: fetchSportsBusinessJournal,
