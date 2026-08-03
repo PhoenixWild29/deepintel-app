@@ -35,7 +35,9 @@ import { fetchMlsNews } from "./mls-news";
 import { fetchPgaTourNews } from "./pga-tour-news";
 import { fetchNascarNews, nascarNewsEnabled } from "./nascar-news";
 import { fetchNcaaNews } from "./ncaa-news";
+import { fetchSportsBusinessVentures } from "./sports-business-ventures";
 import { fetchSportsTechX } from "./sportstechx";
+import { isSportsBusinessRelevant } from "./relevance-filter";
 
 export { runSourceAgents } from "./source-orchestration";
 export type {
@@ -64,12 +66,14 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     fetch: fetchBusinessWireSports,
     cap: 5,
     priority: 1,
+    filter: isSportsBusinessRelevant,
     enabled: businessWireSportsEnabled,
     disabledReason: "disabled by default after repeated connection failures",
   },
   { name: "sec_edgar", fetch: fetchSecEdgar, cap: 5, priority: 2 },
-  { name: "pga_tour_news", fetch: fetchPgaTourNews, cap: 5, priority: 2 },
+  { name: "pga_tour_news", fetch: fetchPgaTourNews, cap: 5, priority: 2, filter: isSportsBusinessRelevant },
   { name: "sportspro", fetch: fetchSportsPro, cap: 5, priority: 2 },
+  { name: "sports_business_ventures", fetch: fetchSportsBusinessVentures, cap: 2, priority: 2 },
   {
     name: "sports_travel",
     fetch: fetchSportsTravel,
@@ -86,28 +90,29 @@ export const SOURCE_AGENTS: SourceAgent[] = [
   { name: "usopc", fetch: fetchUsopc, cap: 3, priority: 2 },
   { name: "sports_tech_investments", fetch: fetchSportsTechInvestments, cap: 3, priority: 2 },
   { name: "federal_register", fetch: fetchFederalRegister, cap: 3, priority: 2 },
-  { name: "nfl_news", fetch: fetchNflNews, cap: 3, priority: 2 },
-  { name: "mls_news", fetch: fetchMlsNews, cap: 4, priority: 2 },
+  { name: "nfl_news", fetch: fetchNflNews, cap: 3, priority: 2, filter: isSportsBusinessRelevant },
+  { name: "mls_news", fetch: fetchMlsNews, cap: 4, priority: 2, filter: isSportsBusinessRelevant },
   {
     name: "nascar_news",
     fetch: fetchNascarNews,
     cap: 3,
     priority: 2,
+    filter: isSportsBusinessRelevant,
     enabled: nascarNewsEnabled,
     disabledReason: "disabled by default after repeated HTTP 403 responses",
   },
 
   { name: "google_news", fetch: fetchGoogleNews, cap: 5, priority: 3 },
-  { name: "ncaa_news", fetch: fetchNcaaNews, cap: 2, priority: 3 },
-  { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 2, priority: 3 },
-  { name: "pr_newswire", fetch: fetchPrNewswire, cap: 2, priority: 3 },
+  { name: "ncaa_news", fetch: fetchNcaaNews, cap: 2, priority: 3, filter: isSportsBusinessRelevant },
+  { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 2, priority: 3, filter: isSportsBusinessRelevant },
+  { name: "pr_newswire", fetch: fetchPrNewswire, cap: 2, priority: 3, filter: isSportsBusinessRelevant },
   { name: "nba_pr", fetch: fetchNbaPr, cap: 2, priority: 3 },
-  { name: "mlb_news", fetch: fetchMlbNews, cap: 1, priority: 3 },
-  { name: "formula_one", fetch: fetchFormulaOne, cap: 1, priority: 3 },
+  { name: "mlb_news", fetch: fetchMlbNews, cap: 1, priority: 3, filter: isSportsBusinessRelevant },
+  { name: "formula_one", fetch: fetchFormulaOne, cap: 1, priority: 3, filter: isSportsBusinessRelevant },
   { name: "reddit", fetch: fetchReddit, cap: 3, priority: 3 },
   { name: "hackernews", fetch: fetchHackerNews, cap: 1, priority: 3 },
-  { name: "bleacher_report", fetch: fetchBleacherReport, cap: 1, priority: 3 },
-  { name: "espn", fetch: fetchEspn, cap: 1, priority: 3 },
+  { name: "bleacher_report", fetch: fetchBleacherReport, cap: 1, priority: 3, filter: isSportsBusinessRelevant },
+  { name: "espn", fetch: fetchEspn, cap: 1, priority: 3, filter: isSportsBusinessRelevant },
 ];
 
 export function fetchAllSources(): Promise<FetchAllSourcesResult> {
