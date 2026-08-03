@@ -381,7 +381,7 @@ export async function collectSalesIntelDigestSections(
     if (typeof row.source_item_id === "string") relatedItemIds.add(row.source_item_id);
   }
 
-  const currentWindowItems = sortedItems((itemsResult.data ?? []) as Record<string, unknown>[]);
+  const currentWindowItems = sortedItems((itemsResult.data ?? []) as Array<Record<string, unknown> & { id: string }>);
   const currentWindowTopItems = currentWindowItems.slice(0, 10);
   const appearances = (appearancesResult.data ?? []) as {
     item_id: string;
