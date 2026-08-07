@@ -163,4 +163,36 @@ describe("renderSalesIntelDigest", () => {
     expect(result.markdown).toContain("No resolved-organization buy signals in this window.");
     expect(result.markdown).not.toContain("pending Workstream");
   });
+  it("qualifies the unchanged narrative when recovered items are rendered", () => {
+    const narrative = "Slow morning for your desk — both items are golf-premium signals.";
+    const withoutRecovery = renderSalesIntelDigest("2026-08-03", sections({
+      briefingNarrative: narrative,
+    })).markdown;
+    const withRecovery = renderSalesIntelDigest("2026-08-03", sections({
+      briefingNarrative: narrative,
+      recoveredItemCount: 2,
+    })).markdown;
+    const scopeLine = "Narrative scope: the narrative above covers current-window items only and does not account for the 2 recovered item(s) shown in the sections below.";
+
+    expect(withoutRecovery).not.toContain("Narrative scope:");
+    expect(withRecovery).toContain([
+      narrative,
+      "",
+      scopeLine,
+      "",
+      "Source: DeepIntel morning brief generator; Date: 2026-08-03",
+    ].join("\n"));
+    expect(withRecovery).toContain(narrative);
+  });
+
+  it("keeps the recovery-volume log structured and observable", () => {
+    const source = readFileSync(
+      join(process.cwd(), "src", "lib", "sales-intel-digest.ts"),
+      "utf8",
+    );
+
+    expect(source).toContain('event: "sales_intel_digest_recovery"');
+    expect(source).toContain("admitted_count: recoveryItems.length");
+  });
+
 });
