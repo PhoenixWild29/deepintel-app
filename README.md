@@ -23,7 +23,7 @@ DeepIntel is the live per-person intelligence platform defined in `DeepIntel_Def
    ```
 2. **Provision Supabase** (free tier is fine)
    - Create a new project at supabase.com.
-   - In the SQL editor, run every migration in `supabase/migrations/` in order from `0001_init.sql` through `0023_cron_runs.sql`. The app will not function with only `0001` — Revenue Engine, Strategy versioning, Deal Ops, RLS, Knowledge Base, Brand/Property entities, and cron health all require the later migrations.
+   - In the SQL editor, run every migration in `supabase/migrations/` in order from `0001_init.sql` through the highest-numbered file present. The app will not function with only `0001` — Revenue Engine, Strategy versioning, Deal Ops, RLS, Knowledge Base, Brand/Property entities, and cron health all require the later migrations.
    - Copy your project URL + anon key + service_role key into `.env.local` (see `.env.example`).
 3. **Seed Supabase Auth users**
    ```bash
@@ -77,7 +77,7 @@ See `SETUP.md` for the verbose walkthrough.
 
 ## What's wired in v0.1
 
-- ✅ Multi-persona UI (Steve / Dave / Sarah / Jason) backed by real Supabase Auth
+- ✅ Multi-persona UI (Steve / Dave / Sarah / Jason / Ryan / Michael) backed by real Supabase Auth
 - ✅ Seven live source agents (Google News, SEC EDGAR, Federal Register, Reddit, PR Newswire, HackerNews, Sports Tech Investments) — all free
 - ✅ Claude-powered reasoner: severity, action, persona-relevance scoring
 - ✅ Two Vercel Crons: source refresh every 4 hours, deal-maintenance daily at 09:00 UTC
@@ -105,6 +105,10 @@ See `SETUP.md` for the verbose walkthrough.
 ## Architecture (one paragraph)
 
 A Vercel Cron triggers `/api/cron/refresh-sources` every 4 hours; a second daily cron at 09:00 UTC runs `/api/cron/deals-maintenance`. The refresh route invokes seven source agents in parallel; each agent fetches its feed, parses to a normalized item shape, and passes items to the Reasoner. The Reasoner sends each item to Claude with a structured prompt that returns severity, recommended action, persona-relevance, and tags. Items are written to Supabase. On top of that base layer sits the Strategic Revenue Engine: an admin picks a prospect, the engine generates Implementation.md + Outreach.mds drafts grounded in the currently-approved Strategy.md and Knowledge Base, a separate Strategy Oversight Agent grades the output, Brand/Property context resolves entity relationships, a Reviewer resolves any flags, and the approved Outreach is persisted to `comms_history`. The canonical Strategy.md itself is versioned in `strategy_versions`; admins edit structured capability inputs, the Strategy Dev Agent synthesizes a draft, and a Reviewer approves via an atomic Postgres transaction. Auth is real Supabase Auth with per-route role gates, and `cron_runs` + `/api/health` expose operational freshness.
+
+## Working conventions
+
+Multiple agents build in this repo in parallel. Before opening a pull request, read `docs/MULTI_AGENT_CONVENTIONS.md` — it covers migration number allocation, shared files, the shared scoring budget, and the rule that merged code is not the same as an applied migration. Day-to-day dev conventions are in `CONTRIBUTING.md`, and agent-specific context is in `AGENTS.md`.
 
 ## Running Goose alongside this app
 
