@@ -11,6 +11,7 @@ import { recommendOwnersForItems } from "./owner-recommender";
 import { mirrorPrNewswireToCorpus } from "./knowledge-pr-newswire-mirror";
 import { resolveSponsorshipEntities } from "./sponsorship-resolver";
 import { detectAmbushSignals } from "./ambush-detector";
+import { assessAmbushRightsForItems } from "./ambush-rights-classifier";
 import { classifyActivationSignals } from "./activation-classifier";
 import { resolveRelationshipCandidates } from "./relationship-resolver";
 import type { RawItem } from "@/types";
@@ -339,6 +340,24 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e);
           console.warn(`[ambush_detector] threw:`, msg);
+        }
+
+        // Separate, additive rights axis. This reads only newly detected
+        // Ambush Radar rows, resolves canonical entities without guessing,
+        // and proposes review_pending assessments without changing grade.
+        try {
+          const rights = await assessAmbushRightsForItems(newIds, supa);
+          if (rights.scanned > 0) {
+            console.log(
+              `[ambush_rights_classifier] scanned=${rights.scanned} ` +
+                `resolved=${rights.resolved} unresolved=${rights.unresolved} ` +
+                `assessed=${rights.assessed} unchanged=${rights.unchanged} ` +
+                `errors=${rights.errors}`
+            );
+          }
+        } catch (e: unknown) {
+          const msg = e instanceof Error ? e.message : String(e);
+          console.warn(`[ambush_rights_classifier] threw:`, msg);
         }
 
         // Run F: classify activation / ambush signals into review_pending
