@@ -682,11 +682,104 @@ export interface Sponsorship {
   value_source_corpus_id: string | null;
   status: SponsorshipStatus;
   source_item_ids: string[];
+  is_category_exclusive: boolean;
+  exclusive_category: ExclusiveCategory | null;
+  territory: RightsTerritory | null;
+  territory_note: string | null;
+  exclusivity_source_url: string | null;
+  exclusivity_source_label: string | null;
+  exclusivity_source_accessed_at: string | null;
   deal_id: string | null;
   is_deleted: boolean;
   created_by_persona_id: PersonaId | null;
   created_at: string;
   updated_at: string;
+}
+
+// Rights and exclusivity layer. These unions mirror migration 0045 and are
+// intentionally separate from SponsorshipCategory, which describes the type
+// of sponsorship right rather than the buyer category it locks.
+export type RightsHolderKind =
+  | "governing_association"
+  | "league"
+  | "tour"
+  | "event_organizer"
+  | "sanctioning_body"
+  | "commercial_agent"
+  | "federation"
+  | "other";
+
+export type PropertyRightsRole =
+  | "governing_association"
+  | "event_organizer"
+  | "league_operator"
+  | "tour_operator"
+  | "sanctioning_body"
+  | "commercial_agent"
+  | "co_rights_holder"
+  | "unspecified";
+
+export type ExclusiveCategory =
+  | BrandVertical
+  | "payments"
+  | "banking"
+  | "credit_card"
+  | "wireless_carrier"
+  | "beer"
+  | "soft_drink"
+  | "energy_drink"
+  | "qsr";
+
+export type RightsTerritory =
+  | "global"
+  | "worldwide"
+  | "us"
+  | "ca"
+  | "mx"
+  | "uk"
+  | "eu"
+  | "emea"
+  | "apac"
+  | "latam"
+  | "mena"
+  | "north_america"
+  | "other";
+
+export interface RightsHolder {
+  id: string;
+  canonical_name: string;
+  aliases: string[];
+  holder_kind: RightsHolderKind | null;
+  country: string | null;
+  region: string | null;
+  public_website: string | null;
+  notes: string | null;
+  account_id: string | null;
+  is_deleted: boolean;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PropertyRight {
+  id: string;
+  property_id: string;
+  rights_holder_id: string;
+  role: PropertyRightsRole;
+  is_primary: boolean;
+  source_url: string | null;
+  source_label: string | null;
+  source_accessed_at: string | null;
+  is_deleted: boolean;
+  created_by_persona_id: PersonaId | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AmbushSignalEntityResolution {
+  resolved_brand_id: string | null;
+  resolved_property_id: string | null;
+  market: RightsTerritory | null;
 }
 
 export interface SponsorshipActivation {
