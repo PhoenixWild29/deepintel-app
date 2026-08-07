@@ -217,6 +217,24 @@ function matchEntity<T extends BrandRow | PropertyRow>(
   return hits[0] ?? null;
 }
 
+// Shared deterministic entity-resolution primitive. Ambush rights assessment
+// reuses the same canonical-name/alias matcher but refuses an equal-strength
+// ambiguity instead of guessing between canonical rows.
+export function matchCanonicalEntity<T extends BrandRow | PropertyRow>(
+  haystack: string,
+  rows: T[]
+): EntityMatch<T> | null {
+  const matches = rows.flatMap((row) => {
+    const match = matchEntity(haystack, [row]);
+    return match ? [match] : [];
+  });
+  matches.sort((a, b) => b.confidence - a.confidence || b.matchText.length - a.matchText.length);
+  if (matches[1]
+    && matches[0].confidence === matches[1].confidence
+    && matches[0].matchText.length === matches[1].matchText.length) return null;
+  return matches[0] ?? null;
+}
+
 function normalizeText(value: unknown): string {
   return String(value ?? "")
     .replace(/<[^>]+>/g, " ")

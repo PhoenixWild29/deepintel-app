@@ -782,6 +782,27 @@ export interface AmbushSignalEntityResolution {
   market: RightsTerritory | null;
 }
 
+export type AmbushRightsStrength = "weak" | "strong" | "strongest";
+export type AmbushRightsReviewStatus = "review_pending" | "confirmed" | "rejected";
+
+export interface AmbushRightsAssessment {
+  id: string;
+  ambush_signal_id: string;
+  is_ambush_candidate: boolean;
+  proposed_strength: AmbushRightsStrength | null;
+  conflicting_sponsorship_id: string | null;
+  conflict_category: ExclusiveCategory | null;
+  reasoning: string;
+  review_status: AmbushRightsReviewStatus;
+  reviewed_by_persona_id: PersonaId | null;
+  reviewed_at: string | null;
+  supersedes_assessment_id: string | null;
+  basis_fingerprint: string;
+  correlation_id: string;
+  created_at: string;
+  is_deleted: boolean;
+}
+
 export interface SponsorshipActivation {
   id: string;
   sponsorship_id: string;
