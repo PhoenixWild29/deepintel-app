@@ -100,6 +100,7 @@ function handle(req: NextRequest) {
             ok: true,
             errors: result.errors,
             sample_error: result.sample_error ?? null,
+            failure_reason: result.failure_reason ?? null,
             summary: { duration_ms: dur, raw_fetched: raw.length, source_counts, digest, ...result },
             startedAtMs: t0,
           });

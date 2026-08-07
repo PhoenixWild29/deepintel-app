@@ -2,7 +2,7 @@
 // Future: split into Planner / Retriever / Reasoner / Reflector / Finalizer / Evaluator.
 
 import { getServiceClient } from "./supabase";
-import { scoreItem } from "./claude";
+import { scoreItem, type AnthropicFailureReason } from "./claude";
 import { embedMany } from "./embeddings";
 import { computeBriefingForPersona, utcDateString } from "./briefing-compute";
 import { generateMorningBrief, type BriefInputItem } from "./morning-brief";
@@ -74,7 +74,35 @@ export interface ReasonResult {
   // exhaustion, expired key, retired model) is diagnosable from the response
   // alone, without digging through Vercel logs.
   sample_error?: string;
+  failure_reason?: AnthropicFailureReason;
   dedup_errors?: string[];
+}
+
+const FAILURE_REASON_PRIORITY: AnthropicFailureReason[] = [
+  "anthropic_auth",
+  "anthropic_quota",
+  "unknown",
+];
+
+function classifiedFailureReason(error: unknown): AnthropicFailureReason {
+  if (error !== null && typeof error === "object" && "failure_reason" in error) {
+    const reason = (error as { failure_reason?: unknown }).failure_reason;
+    if (FAILURE_REASON_PRIORITY.includes(reason as AnthropicFailureReason)) {
+      return reason as AnthropicFailureReason;
+    }
+  }
+  return "unknown";
+}
+
+function dominantFailureReason(
+  counts: Record<AnthropicFailureReason, number>
+): AnthropicFailureReason | undefined {
+  if (counts.anthropic_auth > 0 || counts.anthropic_quota > 0) {
+    return counts.anthropic_auth >= counts.anthropic_quota
+      ? "anthropic_auth"
+      : "anthropic_quota";
+  }
+  return counts.unknown > 0 ? "unknown" : undefined;
 }
 
 /**
@@ -149,6 +177,11 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
     embedding?: number[] | null;
   };
   const scored: ScoredRow[] = [];
+  const failureCounts: Record<AnthropicFailureReason, number> = {
+    anthropic_auth: 0,
+    anthropic_quota: 0,
+    unknown: 0,
+  };
 
   for (let i = 0; i < toScore.length; i += CONCURRENCY) {
     const batch = toScore.slice(i, i + CONCURRENCY);
@@ -175,6 +208,7 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
           };
         } catch (e: unknown) {
           result.errors++;
+          failureCounts[classifiedFailureReason(e)]++;
           const msg = e instanceof Error ? e.message : String(e);
           if (!result.sample_error) result.sample_error = msg.slice(0, 300);
           console.warn(`[reasoner] failed to score ${item.external_id}:`, msg);
@@ -186,6 +220,8 @@ export async function reasonAndStore(rawItems: RawItem[]): Promise<ReasonResult>
       if (s.status === "fulfilled" && s.value) scored.push(s.value);
     }
   }
+
+  result.failure_reason = dominantFailureReason(failureCounts);
 
   if (scored.length === 0) return result;
 
