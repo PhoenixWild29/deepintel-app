@@ -128,6 +128,18 @@ function fingerprint(signal: SignalRow, vertical: BrandVertical | null, result: 
   })).digest("hex");
 }
 
+function storedBasisFingerprint(stateFingerprint: string, predecessorId: string | null): string {
+  return `${stateFingerprint}:${predecessorId ?? "root"}`;
+}
+
+function basisMatchesState(storedFingerprint: string, stateFingerprint: string): boolean {
+  // Pre-PR-4 rows contain the state hash alone. New rows suffix the predecessor
+  // so an A -> B -> A transition remains append-only without defeating the
+  // existing uniqueness index. The prefix still makes an immediate rerun a no-op.
+  return storedFingerprint === stateFingerprint
+    || storedFingerprint.startsWith(`${stateFingerprint}:`);
+}
+
 async function audit(supa: ServiceClient, result: RightsAssessmentStats, itemCount: number, durationMs: number) {
   try {
     const { error } = await supa.from("audit_log").insert({
@@ -203,12 +215,17 @@ async function assessAmbushRights(
       const graded = gradeRightsConflict({ brandId: brand.id, brandVertical: brand.vertical,
         propertyId: property.id, market: signal.market,
         sponsorships, failSoft: ladderFailed });
-      const basis = fingerprint(signal, brand.vertical, graded);
+      const stateBasis = fingerprint(signal, brand.vertical, graded);
       const prior = await supa.from("ambush_rights_assessments")
         .select("id, basis_fingerprint").eq("ambush_signal_id", signal.id)
         .eq("is_deleted", false).order("created_at", { ascending: false }).limit(1).maybeSingle();
-      if (!prior.error && prior.data?.basis_fingerprint === basis) { result.unchanged++; continue; }
+      if (!prior.error && prior.data
+        && basisMatchesState(prior.data.basis_fingerprint, stateBasis)) {
+        result.unchanged++;
+        continue;
+      }
       if (prior.error) result.errors++;
+      const basis = storedBasisFingerprint(stateBasis, prior.data?.id ?? null);
       const inserted = await supa.from("ambush_rights_assessments").insert({
         ambush_signal_id: signal.id, is_ambush_candidate: true,
         proposed_strength: graded.strength, conflicting_sponsorship_id: graded.sponsorshipId,

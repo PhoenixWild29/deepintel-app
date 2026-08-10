@@ -74,6 +74,13 @@ const API_CATEGORIES = [
             captured_at: "2026-07-16T12:00:00Z",
           },
         ],
+        rightsAssessment: {
+          strength: "strong",
+          reasoning: "Category-exclusive conflict with Visa's financial-services sponsorship.",
+          conflictCategory: "financial_services",
+          conflictingSponsorshipId: "visa-deal",
+          reviewedAt: "2026-08-09T12:00:00Z",
+        },
       },
       {
         id: "pay-paypal",
@@ -100,6 +107,7 @@ const API_CATEGORIES = [
         calibration: "Pending reviewer calibration.",
         reviewState: "pending",
         media_assets: [],
+        rightsAssessment: null,
       },
     ],
     activation: {
@@ -121,7 +129,33 @@ const API_CATEGORIES = [
     headlineText: "Nike out-buzzed Adidas",
     attribution: null,
     bars: [],
-    signals: [],
+    signals: [{
+      id: "app-nike",
+      recordId: "33333333-3333-4333-8333-333333333333",
+      ambusher: "Nike",
+      official: "Adidas",
+      grade: "strongest",
+      confidence: 0.88,
+      usageType: "Athlete-led creative",
+      assets: "Brand films",
+      geography: "Global",
+      platform: "Social",
+      headline: "Nike wins attention without official rights",
+      summary: "Nike captured more conversation than Adidas.",
+      reasoning: "No IP infringement was required to create the association.",
+      provenance: [{ channel: "Nike brand channel", verified: true, note: "Owned creative" }],
+      corroboration: "Measured across tournament coverage.",
+      calibration: "Confusion and rights remain independent.",
+      reviewState: "confirmed",
+      media_assets: [],
+      rightsAssessment: {
+        strength: "weak",
+        reasoning: "No category-exclusive sponsorship on record matches apparel for this property.",
+        conflictCategory: null,
+        conflictingSponsorshipId: null,
+        reviewedAt: "2026-08-09T12:00:00Z",
+      },
+    }],
     activation: {
       headline: "Adidas activation",
       assets: "Match ball",
@@ -407,6 +441,39 @@ describe("AmbushRadar API-backed surface", () => {
 
     expect(payments.getAttribute("aria-pressed")).toBe("false");
     expect(apparel.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("snapshots the independent Nike axes without legal-conclusion language", async () => {
+    const user = userEvent.setup();
+    render(React.createElement(AmbushRadar));
+    await user.click(await screen.findByRole("button", {
+      name: "APPAREL: Adidas versus the field",
+    }));
+    const trigger = screen.getByRole("button", {
+      name: /Nike wins attention without official rights/i,
+    });
+    const axes = within(trigger).getByTestId("signal-axes-app-nike");
+    const copy = {
+      confusionAxis: within(axes).getByText("CONFUSION / TIMING").textContent,
+      confusionGrade: within(axes).getByText("STRONGEST SIGNAL").textContent,
+      rightsAxis: within(axes).getByText("RIGHTS CONFLICT").textContent,
+      rightsStrength: within(axes).getByText("weak").textContent,
+      rightsReason: within(axes).getByText(/No category-exclusive sponsorship on record/).textContent,
+    };
+    expect(copy).toMatchInlineSnapshot(`
+      {
+        "confusionAxis": "CONFUSION / TIMING",
+        "confusionGrade": "STRONGEST SIGNAL",
+        "rightsAxis": "RIGHTS CONFLICT",
+        "rightsReason": "No category-exclusive sponsorship on record matches apparel for this property.",
+        "rightsStrength": "weak",
+      }
+    `);
+
+    await user.click(trigger);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\b(illegal|infringement|violation)\b/i);
+    expect(screen.getByText(/no protected-IP use was required/i)).toBeTruthy();
   });
 
   it("shows survey attribution and the no-reading fallback by category", async () => {

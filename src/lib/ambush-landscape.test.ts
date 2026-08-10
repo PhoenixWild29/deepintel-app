@@ -51,11 +51,18 @@ function setDatabaseRows() {
     mindshare_readings: readings,
     ambush_market_presence: marketPresence,
     activation_readings: activationReadings,
+    ambush_rights_assessments: [{ ambush_signal_id: "sig-beer",
+      proposed_strength: "strong", reasoning: "Category-exclusive conflict recorded.",
+      conflict_category: "beer", conflicting_sponsorship_id: "beer-deal",
+      review_status: "confirmed", reviewed_at: "2026-07-16T17:30:00Z",
+      created_at: "2026-07-16T17:00:00Z" }],
   };
   const from = vi.fn((table: string) => ({
-    select: vi.fn(() => table === "mindshare_readings" || table === "activation_readings"
-      ? { order: vi.fn().mockResolvedValue({ data: rows[table], error: null }) }
-      : Promise.resolve({ data: rows[table], error: null })),
+    select: vi.fn(() => table === "ambush_rights_assessments"
+      ? { eq: vi.fn(() => ({ order: vi.fn().mockResolvedValue({ data: rows[table], error: null }) })) }
+      : table === "mindshare_readings" || table === "activation_readings"
+        ? { order: vi.fn().mockResolvedValue({ data: rows[table], error: null }) }
+        : Promise.resolve({ data: rows[table], error: null })),
   }));
   getServiceClientMock.mockReturnValue({ from });
   return from;
@@ -72,7 +79,7 @@ describe("getAmbushLandscape", () => {
     const from = setDatabaseRows();
     const result = await getAmbushLandscape();
 
-    expect(from).toHaveBeenCalledTimes(7);
+    expect(from).toHaveBeenCalledTimes(8);
     expect(result.map((entry) => [entry.category.id, entry.signals.map((s) => s.id)])).toEqual([
       ["payments", ["sig-pay"]],
       ["beer", ["sig-beer"]],
@@ -109,6 +116,11 @@ describe("getAmbushLandscape", () => {
       signals: [expect.objectContaining({
         id: "sig-beer", ambusher: "Modelo", confidence: 0.8,
         media_assets: [expect.objectContaining({ url: "https://cdn.test/beer.jpg" })],
+        rights_assessment: {
+          strength: "strong", reasoning: "Category-exclusive conflict recorded.",
+          conflictCategory: "beer", conflictingSponsorshipId: "beer-deal",
+          reviewedAt: "2026-07-16T17:30:00Z",
+        },
       })],
       generated_at: "2026-07-16T18:00:00.000Z",
     });

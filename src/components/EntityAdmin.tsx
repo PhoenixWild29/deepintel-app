@@ -16,7 +16,7 @@
 // row state rolls back on failure.
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import type {
   ActivationSignal,
@@ -72,6 +72,28 @@ interface ActivationReviewRow extends ActivationSignal {
   eligible_sponsorships?: ActivationSponsorshipOption[];
 }
 
+interface RightsReviewRow {
+  id: string;
+  ambush_signal_id: string;
+  proposed_strength: "weak" | "strong" | "strongest";
+  conflict_category: string | null;
+  reasoning: string;
+  review_status: "review_pending";
+  created_at: string;
+}
+
+interface RightsAdminSnapshot {
+  signals: Array<{
+    id: string;
+    ambusher: string;
+    headline: string;
+    grade: "weak" | "strong" | "strongest";
+    market: string | null;
+  }>;
+  pending_rights_assessments: RightsReviewRow[];
+  diagnostics: { pending_rights_assessment_count: number };
+}
+
 interface EntityAdminProps {
   persona: PersonaId;
   initialBrands: Brand[];
@@ -96,7 +118,7 @@ const SPORT_CATEGORIES: PropertySportCategory[] = [
   "multi_sport", "other",
 ];
 
-type Tab = "queue" | "activations" | "brands" | "properties";
+type Tab = "queue" | "activations" | "brands" | "properties" | "rights";
 
 interface BrandDraft {
   canonical_name: string;
@@ -1225,6 +1247,95 @@ function PropertiesTab({
   );
 }
 
+function RightsReviewTab({
+  snapshot,
+  setSnapshot,
+}: {
+  snapshot: RightsAdminSnapshot;
+  setSnapshot: Dispatch<SetStateAction<RightsAdminSnapshot | null>>;
+}) {
+  const [workingId, setWorkingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const signals = new Map(snapshot.signals.map((signal) => [signal.id, signal]));
+
+  const review = async (assessmentId: string, decision: "confirm" | "reject") => {
+    setWorkingId(assessmentId);
+    setError(null);
+    try {
+      const response = await fetch("/api/entity-admin/rights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "review_rights_assessment",
+          assessment_id: assessmentId,
+          decision,
+        }),
+      });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+      setSnapshot((current) => current ? {
+        ...current,
+        pending_rights_assessments: current.pending_rights_assessments.filter(
+          (assessment) => assessment.id !== assessmentId
+        ),
+        diagnostics: {
+          ...current.diagnostics,
+          pending_rights_assessment_count: Math.max(
+            0, current.diagnostics.pending_rights_assessment_count - 1
+          ),
+        },
+      } : current);
+    } catch (reviewError) {
+      setError(reviewError instanceof Error ? reviewError.message : String(reviewError));
+    } finally {
+      setWorkingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-xl tracking-widest text-white">RIGHTS ASSESSMENT REVIEW</h2>
+          <p className="mt-1 text-xs text-stadium-text/60">
+            Confirm or reject the rights-conflict axis independently from the existing confusion grade.
+          </p>
+        </div>
+        <span aria-live="polite" className="rounded border border-accent-blue/40 bg-accent-blue/10 px-2 py-1 font-mono text-xs text-accent-blue">
+          {snapshot.diagnostics.pending_rights_assessment_count} pending
+        </span>
+      </div>
+      {error && <div role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</div>}
+      {snapshot.pending_rights_assessments.length === 0 ? (
+        <div className="rounded-xl border border-stadium-border bg-stadium-panel p-5 text-sm text-stadium-muted">
+          No current rights assessments await review.
+        </div>
+      ) : snapshot.pending_rights_assessments.map((assessment) => {
+        const signal = signals.get(assessment.ambush_signal_id);
+        return (
+          <article key={assessment.id} className="rounded-xl border border-stadium-border bg-stadium-panel p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-white">{signal?.ambusher ?? "Unknown brand"}</div>
+                <div className="mt-0.5 text-xs text-stadium-text/60">{signal?.headline ?? assessment.ambush_signal_id}</div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-right text-[10px] font-display tracking-widest">
+                <div><div className="text-stadium-muted">CONFUSION</div><div className="text-rose-300">{signal?.grade ?? "unknown"}</div></div>
+                <div><div className="text-stadium-muted">RIGHTS</div><div className="text-accent-gold">{assessment.proposed_strength}</div></div>
+              </div>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-stadium-text/80">{assessment.reasoning}</p>
+            <div className="mt-3 flex items-center gap-2">
+              <button type="button" disabled={workingId === assessment.id} onClick={() => void review(assessment.id, "confirm")} className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[10px] font-display tracking-widest text-emerald-300 disabled:opacity-50">Confirm rights assessment</button>
+              <button type="button" disabled={workingId === assessment.id} onClick={() => void review(assessment.id, "reject")} className="rounded-lg border border-stadium-border bg-stadium-bg px-3 py-1.5 text-[10px] font-display tracking-widest text-stadium-muted disabled:opacity-50">Reject</button>
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
 // ============================================================================
 // Shell
 // ============================================================================
@@ -1241,6 +1352,7 @@ export default function EntityAdmin({
   const [queue, setQueue] = useState<HydratedReviewRow[]>(initialQueue);
   const [activations, setActivations] = useState<ActivationReviewRow[]>([]);
   const [activationsLoaded, setActivationsLoaded] = useState(false);
+  const [rightsSnapshot, setRightsSnapshot] = useState<RightsAdminSnapshot | null>(null);
   const [brandPrefill, setBrandPrefill] = useState<string | null>(null);
   const [tabLoading, setTabLoading] = useState<Tab | null>(null);
   const [tabErr, setTabErr] = useState<string | null>(null);
@@ -1256,7 +1368,9 @@ export default function EntityAdmin({
             ? "/api/entity-admin/activations?status=pending"
           : next === "brands"
             ? "/api/entity-admin/brands"
-            : "/api/entity-admin/properties";
+            : next === "properties"
+              ? "/api/entity-admin/properties"
+              : "/api/entity-admin/rights";
       const res = await fetch(url);
       const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new Error(typeof j.error === "string" ? j.error : `HTTP ${res.status}`);
@@ -1267,6 +1381,7 @@ export default function EntityAdmin({
       }
       if (next === "brands") setBrands((j.brands as Brand[]) || []);
       if (next === "properties") setProperties((j.properties as Property[]) || []);
+      if (next === "rights") setRightsSnapshot(j as unknown as RightsAdminSnapshot);
     } catch (e) {
       setTabErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1311,6 +1426,12 @@ export default function EntityAdmin({
               },
               { id: "brands" as const, label: `Brands (${brands.length})` },
               { id: "properties" as const, label: `Properties (${properties.length})` },
+              {
+                id: "rights" as const,
+                label: rightsSnapshot
+                  ? `Rights (${rightsSnapshot.diagnostics.pending_rights_assessment_count})`
+                  : "Rights",
+              },
             ]
           ).map((t) => (
             <button
@@ -1367,6 +1488,9 @@ export default function EntityAdmin({
             properties={properties}
             setProperties={setProperties}
           />
+        )}
+        {tab === "rights" && rightsSnapshot && (
+          <RightsReviewTab snapshot={rightsSnapshot} setSnapshot={setRightsSnapshot} />
         )}
       </div>
     </main>

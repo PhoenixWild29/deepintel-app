@@ -130,6 +130,35 @@ describe("rights assessment persistence", () => {
     expect(f.audits).toHaveLength(1);
   });
 
+  it("appends an A to B to A return without creating churn on an immediate rerun", async () => {
+    const initial = fixture();
+    await assessAmbushRightsForItems(["item-1"], initial.client as never);
+    const initialBasis = String(initial.assessments[0].basis_fingerprint);
+
+    const returned = fixture({ prior: {
+      id: "prior-strongest",
+      basis_fingerprint: "different-market-state",
+    } });
+    const returnedResult = await assessAmbushRightsForItems(["item-1"], returned.client as never);
+    const returnedBasis = String(returned.assessments[0].basis_fingerprint);
+
+    expect(returnedResult).toMatchObject({ assessed: 1, strong: 1, unchanged: 0 });
+    expect(returned.assessments[0]).toMatchObject({
+      supersedes_assessment_id: "prior-strongest",
+      review_status: "review_pending",
+    });
+    expect(returnedBasis).not.toBe(initialBasis);
+    expect(returnedBasis).toContain(":prior-strongest");
+
+    const immediateRerun = fixture({ prior: {
+      id: "returned-strong",
+      basis_fingerprint: returnedBasis,
+    } });
+    const rerunResult = await assessAmbushRightsForItems(["item-1"], immediateRerun.client as never);
+    expect(rerunResult).toMatchObject({ assessed: 0, unchanged: 1 });
+    expect(immediateRerun.assessments).toHaveLength(0);
+  });
+
   it("persists a weak pending proposal when the rights lookup throws", async () => {
     const f = fixture({ sponsorshipsThrow: true });
     const result = await assessAmbushRightsForItems(["item-1"], f.client as never);
