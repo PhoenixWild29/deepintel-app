@@ -4,6 +4,7 @@ import {
   EXCLUSIVE_CATEGORIES,
   getRightsAdminSnapshot,
   RIGHTS_TERRITORIES,
+  reviewAmbushRightsAssessment,
   savePropertyRight,
   saveRightsHolder,
   setAmbushSignalMarket,
@@ -132,6 +133,30 @@ export async function POST(req: NextRequest) {
       const result = await setAmbushSignalMarket(uuid(body.signal_id, "signal_id")!, market as RightsTerritory | null, auth.persona);
       if (!result) return NextResponse.json({ error: "Ambush signal not found" }, { status: 404 });
       return NextResponse.json(result);
+    }
+    if (action === "review_rights_assessment") {
+      const allowed = new Set(["action", "assessment_id", "decision"]);
+      const unsupported = Object.keys(body).filter((key) => !allowed.has(key));
+      if (unsupported.length > 0) {
+        throw new Error(`review fields not supported: ${unsupported.join(", ")}`);
+      }
+      const decision = requiredText(body.decision, "decision");
+      if (decision !== "confirm" && decision !== "reject") {
+        throw new Error("decision is not supported");
+      }
+      const reviewed = await reviewAmbushRightsAssessment(
+        uuid(body.assessment_id, "assessment_id")!, decision, auth.persona
+      );
+      if (!reviewed) {
+        return NextResponse.json(
+          { error: "assessment is not pending or has been superseded" },
+          { status: 409 },
+        );
+      }
+      return NextResponse.json({
+        ok: true,
+        review_status: decision === "confirm" ? "confirmed" : "rejected",
+      });
     }
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
   } catch (error: unknown) {

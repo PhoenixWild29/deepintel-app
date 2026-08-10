@@ -8,7 +8,8 @@ vi.mock("@/lib/supabase", () => ({
   getServiceClient: getServiceClientMock,
 }));
 
-const { getAmbushCategories, latestActivationByCategory, reviewAmbushSignal, rollUpMarkets } = await import(
+const { getAmbushCategories, latestActivationByCategory, latestConfirmedRightsBySignal,
+  reviewAmbushSignal, rollUpMarkets } = await import(
   "./ambush-store"
 );
 
@@ -18,7 +19,8 @@ function setDatabaseResults(
   assetsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
   readingsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
   marketsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
-  activationsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
+  activationsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null },
+  rightsResult: { data: unknown[] | null; error: unknown } = { data: [], error: null }
 ) {
   const categoryOrder = vi.fn().mockResolvedValue(categoriesResult);
   const signalOrder = vi.fn().mockResolvedValue(signalsResult);
@@ -30,6 +32,9 @@ function setDatabaseResults(
   const marketSelect = vi.fn().mockResolvedValue(marketsResult);
   const activationOrder = vi.fn().mockResolvedValue(activationsResult);
   const activationSelect = vi.fn(() => ({ order: activationOrder }));
+  const rightsOrder = vi.fn().mockResolvedValue(rightsResult);
+  const rightsEq = vi.fn(() => ({ order: rightsOrder }));
+  const rightsSelect = vi.fn(() => ({ eq: rightsEq }));
   const from = vi.fn((table: string) => {
     if (table === "ambush_categories") return { select: categorySelect };
     if (table === "ambush_signals") return { select: signalSelect };
@@ -37,13 +42,15 @@ function setDatabaseResults(
     if (table === "mindshare_readings") return { select: readingSelect };
     if (table === "ambush_market_presence") return { select: marketSelect };
     if (table === "activation_readings") return { select: activationSelect };
+    if (table === "ambush_rights_assessments") return { select: rightsSelect };
     throw new Error(`Unexpected table: ${table}`);
   });
 
   getServiceClientMock.mockReturnValue({ from });
 
   return { from, categorySelect, signalSelect, assetSelect, readingSelect, marketSelect,
-    activationSelect, categoryOrder, signalOrder, readingOrder, activationOrder };
+    activationSelect, rightsSelect, categoryOrder, signalOrder, readingOrder,
+    activationOrder, rightsOrder };
 }
 
 describe("getAmbushCategories", () => {
@@ -121,7 +128,11 @@ describe("getAmbushCategories", () => {
       { data: [], error: null },
       { data: [{ category_id: "payments", headline: "Current Visa activation", assets: "Assets",
         landing: "Landing", quality: "strong", integration_score: "82", placement_count: "24",
-        reading_date: "2026-07-11" }], error: null }
+        reading_date: "2026-07-11" }], error: null },
+      { data: [{ ambush_signal_id: "signal-uuid", proposed_strength: "strong",
+        reasoning: "Category-exclusive conflict recorded.", conflict_category: "financial_services",
+        conflicting_sponsorship_id: "visa-deal", review_status: "confirmed",
+        reviewed_at: "2026-08-09T12:00:00Z", created_at: "2026-08-09T11:00:00Z" }], error: null }
     );
 
     await expect(getAmbushCategories()).resolves.toEqual([
@@ -163,6 +174,11 @@ describe("getAmbushCategories", () => {
               caption: "Campaign creative", source_channel: "press.test",
               verified: false, captured_at: "2026-07-16T12:00:00Z",
             }],
+            rightsAssessment: {
+              strength: "strong", reasoning: "Category-exclusive conflict recorded.",
+              conflictCategory: "financial_services", conflictingSponsorshipId: "visa-deal",
+              reviewedAt: "2026-08-09T12:00:00Z",
+            },
           },
         ],
       },
@@ -187,6 +203,7 @@ describe("getAmbushCategories", () => {
     expect(queries.from).toHaveBeenCalledWith("mindshare_readings");
     expect(queries.from).toHaveBeenCalledWith("ambush_market_presence");
     expect(queries.from).toHaveBeenCalledWith("activation_readings");
+    expect(queries.from).toHaveBeenCalledWith("ambush_rights_assessments");
     expect(queries.categorySelect).toHaveBeenCalledWith("*");
     expect(queries.signalSelect).toHaveBeenCalledWith("*");
     expect(queries.assetSelect).toHaveBeenCalledWith(
@@ -205,6 +222,7 @@ describe("getAmbushCategories", () => {
       "category_id, headline, assets, landing, quality, integration_score, placement_count, reading_date"
     );
     expect(queries.activationOrder).toHaveBeenCalledWith("reading_date", { ascending: false });
+    expect(queries.rightsOrder).toHaveBeenCalledWith("created_at", { ascending: false });
     expect(queries.categoryOrder).toHaveBeenCalledWith("sort_order", {
       ascending: true,
     });
@@ -272,6 +290,7 @@ describe("getAmbushCategories", () => {
       ambusher: "Example Bank",
       reviewState: "pending",
       media_assets: [],
+      rightsAssessment: null,
     });
   });
 
@@ -302,6 +321,22 @@ describe("getAmbushCategories", () => {
     expect(categories[0].markets.byMarket.mia).toMatchObject({
       label: "Miami", score: 5, brands: [{ brand: "Modelo", intensity: 5, note: "Leader" }],
     });
+  });
+});
+
+describe("latestConfirmedRightsBySignal", () => {
+  it("hides an older confirmation when the latest append-only assessment is pending", () => {
+    const rows = [
+      { ambush_signal_id: "signal", proposed_strength: "strong" as const,
+        reasoning: "New proposal", conflict_category: "financial_services",
+        conflicting_sponsorship_id: "deal", review_status: "review_pending" as const,
+        reviewed_at: null, created_at: "2026-08-10T00:00:00Z" },
+      { ambush_signal_id: "signal", proposed_strength: "weak" as const,
+        reasoning: "Old confirmation", conflict_category: null,
+        conflicting_sponsorship_id: null, review_status: "confirmed" as const,
+        reviewed_at: "2026-08-09T00:00:00Z", created_at: "2026-08-09T00:00:00Z" },
+    ];
+    expect(latestConfirmedRightsBySignal(rows).has("signal")).toBe(false);
   });
 });
 

@@ -128,6 +128,47 @@ export function latestAttributionByCategory(rows: MindshareReadingRow[]) {
   return latest;
 }
 
+export type AmbushRightsStrength = "weak" | "strong" | "strongest";
+export interface AmbushRightsAssessment {
+  strength: AmbushRightsStrength;
+  reasoning: string;
+  conflictCategory: string | null;
+  conflictingSponsorshipId: string | null;
+  reviewedAt: string;
+}
+export type AmbushRightsAssessmentRow = {
+  ambush_signal_id: string;
+  proposed_strength: AmbushRightsStrength | null;
+  reasoning: string;
+  conflict_category: string | null;
+  conflicting_sponsorship_id: string | null;
+  review_status: "review_pending" | "confirmed" | "rejected";
+  reviewed_at: string | null;
+  created_at: string;
+};
+
+export function latestConfirmedRightsBySignal(rows: AmbushRightsAssessmentRow[]) {
+  const latest = new Map<string, AmbushRightsAssessmentRow>();
+  for (const row of rows) {
+    const current = latest.get(row.ambush_signal_id);
+    if (!current || row.created_at > current.created_at) {
+      latest.set(row.ambush_signal_id, row);
+    }
+  }
+  const confirmed = new Map<string, AmbushRightsAssessment>();
+  for (const [signalId, row] of latest) {
+    if (row.review_status !== "confirmed" || !row.proposed_strength || !row.reviewed_at) continue;
+    confirmed.set(signalId, {
+      strength: row.proposed_strength,
+      reasoning: row.reasoning,
+      conflictCategory: row.conflict_category,
+      conflictingSponsorshipId: row.conflicting_sponsorship_id,
+      reviewedAt: row.reviewed_at,
+    });
+  }
+  return confirmed;
+}
+
 export interface AmbushSignal {
   id: string;
   recordId: string;
@@ -147,6 +188,7 @@ export interface AmbushSignal {
   calibration: string;
   reviewState: string;
   media_assets: AmbushMediaAsset[];
+  rightsAssessment: AmbushRightsAssessment | null;
 }
 
 export interface AmbushCategory {
@@ -172,6 +214,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
     { data: readings, error: readingErr },
     { data: marketRows, error: marketErr },
     { data: activationRows, error: activationErr },
+    { data: rightsRows, error: rightsErr },
   ] =
     await Promise.all([
       db
@@ -194,6 +237,10 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
       db.from("activation_readings")
         .select("category_id, headline, assets, landing, quality, integration_score, placement_count, reading_date")
         .order("reading_date", { ascending: false }),
+      db.from("ambush_rights_assessments")
+        .select("ambush_signal_id, proposed_strength, reasoning, conflict_category, conflicting_sponsorship_id, review_status, reviewed_at, created_at")
+        .eq("is_deleted", false)
+        .order("created_at", { ascending: false }),
     ]);
   if (catErr) throw catErr;
   if (sigErr) throw sigErr;
@@ -201,6 +248,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
   if (readingErr) throw readingErr;
   if (marketErr) throw marketErr;
   if (activationErr) throw activationErr;
+  if (rightsErr) throw rightsErr;
 
   const attributionByCategory = latestAttributionByCategory(
     (readings ?? []) as MindshareReadingRow[]
@@ -213,6 +261,9 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
   for (const { signal_id, ...asset } of (assets ?? []) as AmbushMediaRow[]) {
     assetsBySignal.set(signal_id, [...(assetsBySignal.get(signal_id) ?? []), asset]);
   }
+  const confirmedRights = latestConfirmedRightsBySignal(
+    (rightsRows ?? []) as AmbushRightsAssessmentRow[]
+  );
 
   const byCat = new Map<string, AmbushSignal[]>();
   for (const s of sigs ?? []) {
@@ -236,6 +287,7 @@ export async function getAmbushCategories(): Promise<AmbushCategory[]> {
       calibration: s.calibration,
       reviewState: s.review_state,
       media_assets: assetsBySignal.get(s.id) ?? [],
+      rightsAssessment: confirmedRights.get(s.id) ?? null,
     });
     byCat.set(s.category_id, arr);
   }

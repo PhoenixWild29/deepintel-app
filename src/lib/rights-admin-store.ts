@@ -21,6 +21,21 @@ export const EXCLUSIVE_CATEGORIES: ExclusiveCategory[] = [
   "soft_drink", "energy_drink", "qsr",
 ];
 
+type RightsReviewRow = {
+  id: string;
+  review_status: string;
+  supersedes_assessment_id: string | null;
+};
+
+export function currentPendingRightsAssessments<T extends RightsReviewRow>(rows: T[]): T[] {
+  const supersededIds = new Set(
+    rows.map((row) => row.supersedes_assessment_id).filter(Boolean)
+  );
+  return rows.filter(
+    (row) => row.review_status === "review_pending" && !supersededIds.has(row.id)
+  );
+}
+
 async function audit(
   db: ServiceClient,
   personaId: string,
@@ -35,7 +50,7 @@ async function audit(
 }
 
 export async function getRightsAdminSnapshot(db: ServiceClient = getServiceClient()) {
-  const [holders, edges, sponsorships, signals, categories, unavailable] = await Promise.all([
+  const [holders, edges, sponsorships, signals, categories, assessments, unavailable] = await Promise.all([
     db.from("rights_holders").select("*").eq("is_deleted", false).order("canonical_name"),
     db.from("property_rights").select("*, properties(canonical_name), rights_holders(canonical_name)")
       .eq("is_deleted", false).order("created_at"),
@@ -43,24 +58,45 @@ export async function getRightsAdminSnapshot(db: ServiceClient = getServiceClien
       "id, brand_id, property_id, status, is_category_exclusive, exclusive_category, territory, territory_note, exclusivity_source_url, exclusivity_source_label, exclusivity_source_accessed_at, brands(canonical_name), properties(canonical_name)"
     ).eq("is_deleted", false).order("created_at"),
     // Deliberately omit geography. Controlled market is a separate admin fact.
-    db.from("ambush_signals").select("id, category_id, ambusher, headline, market")
+    db.from("ambush_signals").select("id, category_id, ambusher, headline, grade, market")
       .order("created_at", { ascending: false }),
     db.from("ambush_categories").select("id, property").order("sort_order"),
+    db.from("ambush_rights_assessments")
+      .select("id, ambush_signal_id, proposed_strength, conflict_category, reasoning, review_status, supersedes_assessment_id, created_at")
+      .eq("is_deleted", false).order("created_at", { ascending: false }),
     db.from("ambush_rights_assessments").select("id", { count: "exact", head: true })
       .eq("reasoning", "Rights data was unavailable, so rights strength remains weak for human review.")
       .eq("is_deleted", false),
   ]);
-  const failed = [holders, edges, sponsorships, signals, categories, unavailable]
+  const failed = [holders, edges, sponsorships, signals, categories, assessments, unavailable]
     .find((result) => result.error)?.error;
   if (failed) throw new Error(`rights admin snapshot: ${failed.message}`);
+  const pendingAssessments = currentPendingRightsAssessments(assessments.data ?? []);
   return {
     rights_holders: holders.data ?? [], property_rights: edges.data ?? [],
     sponsorships: sponsorships.data ?? [], signals: signals.data ?? [],
+    pending_rights_assessments: pendingAssessments,
     diagnostics: {
       category_property_values: categories.data ?? [],
       rights_data_unavailable_assessment_count: unavailable.count ?? 0,
+      pending_rights_assessment_count: pendingAssessments.length,
     },
   };
+}
+
+export async function reviewAmbushRightsAssessment(
+  assessmentId: string,
+  decision: "confirm" | "reject",
+  personaId: string,
+  db: ServiceClient = getServiceClient(),
+): Promise<boolean> {
+  const { data, error } = await db.rpc("admin_review_ambush_rights_assessment", {
+    p_assessment_id: assessmentId,
+    p_review_status: decision === "confirm" ? "confirmed" : "rejected",
+    p_reviewer_persona_id: personaId,
+  });
+  if (error) throw error;
+  return data === true;
 }
 
 export async function saveRightsHolder(input: {

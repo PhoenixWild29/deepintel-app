@@ -13,11 +13,11 @@ Do not simply take "the next number." Two agents branching at the same time will
 
 | Block | Owner | Next free |
 |---|---|---|
-| 0044 to 0059 | Ambush marketing workstream | 0045 |
+| 0044 to 0059 | Ambush marketing workstream | 0051 |
 | 0060 to 0079 | Sales intelligence workstream | 0061 |
 | 0080+ | Unallocated, claim a block before use | — |
 
-Applied so far in these blocks: `0044_cron_failure_reason.sql`, `0060_sales_intel_digest_items.sql`.
+Allocated so far in these blocks: Ambush migrations `0044` through `0050`, and `0060_sales_intel_digest_items.sql`.
 
 Every prompt that creates a migration must state the number it intends to use, and the agent must verify against `main` that the number is free before writing the file. Update the "next free" column in this table in the same pull request that adds the migration.
 
@@ -59,3 +59,16 @@ Paste the full migration SQL into the pull request description as well. The pers
 ## Rule 5: purely additive by default
 
 Do not remove, reduce, cap, downgrade or trade away an existing source, query, window, limit, rendered section or capability in order to satisfy a new requirement. If a constraint can only be met by reducing something that exists, stop and report the tradeoff for a human decision rather than choosing.
+
+## Rule 6: revoke Supabase defaults before granting exact privileges
+
+Supabase grants `service_role` broad default privileges on new tables in the public schema. Revoking only from `public`, `anon`, and `authenticated` does not remove that grant, so a later column-level grant does not actually restrict updates.
+
+Every migration that creates a table must revoke `service_role` explicitly, then grant only what the code needs:
+
+```sql
+revoke all on table <table_name> from public, anon, authenticated, service_role;
+grant <exact privileges> on table <table_name> to service_role;
+```
+
+If updates are column-limited, name those columns in the grant and add a migration test that rejects unexpected write columns. Row-level security and table grants are separate controls; both must be correct from the table's first deployment.

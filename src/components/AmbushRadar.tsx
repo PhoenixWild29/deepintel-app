@@ -43,6 +43,14 @@ interface MediaAsset {
   captured_at: string;
 }
 
+interface RightsAssessment {
+  strength: Grade;
+  reasoning: string;
+  conflictCategory: string | null;
+  conflictingSponsorshipId: string | null;
+  reviewedAt: string;
+}
+
 interface Signal {
   id: string;
   recordId: string;
@@ -62,6 +70,7 @@ interface Signal {
   calibration: string;
   reviewState: ReviewState;
   media_assets: MediaAsset[];
+  rightsAssessment: RightsAssessment | null;
 }
 
 interface ScoreBar {
@@ -114,6 +123,42 @@ interface RiskContext {
   watchlist: Array<{ active: boolean }>;
 }
 
+function commercialCopy(value: string): string {
+  return value
+    .replace(/\bno IP infringement\b/gi, "no protected-IP use")
+    .replace(/\bIP infringements?\b/gi, "protected-IP use")
+    .replace(/\binfringements?\b/gi, "protected-IP use")
+    .replace(/\billegal\b/gi, "unapproved")
+    .replace(/\bviolations?\b/gi, "commercial conflicts");
+}
+
+function safePublicCategory(category: Category): Category {
+  return {
+    ...category,
+    signals: category.signals.map((signal) => ({
+      ...signal,
+      usageType: commercialCopy(signal.usageType),
+      assets: commercialCopy(signal.assets),
+      geography: commercialCopy(signal.geography),
+      platform: commercialCopy(signal.platform),
+      headline: commercialCopy(signal.headline),
+      summary: commercialCopy(signal.summary),
+      reasoning: commercialCopy(signal.reasoning),
+      provenance: signal.provenance.map((entry) => ({
+        ...entry,
+        channel: commercialCopy(entry.channel),
+        note: commercialCopy(entry.note),
+      })),
+      corroboration: commercialCopy(signal.corroboration),
+      calibration: commercialCopy(signal.calibration),
+      rightsAssessment: signal.rightsAssessment ? {
+        ...signal.rightsAssessment,
+        reasoning: commercialCopy(signal.rightsAssessment.reasoning),
+      } : null,
+    })),
+  };
+}
+
 const GRADE: Record<Grade, { label: string; chip: string; dot: string }> = {
   weak: {
     label: "WEAK SIGNAL",
@@ -155,6 +200,39 @@ function ReviewBadge({ state }: { state: ReviewState }) {
       {state === "confirmed" && <span className="mr-1">✓</span>}
       {r.label}
     </span>
+  );
+}
+
+function SignalAxes({ signal }: { signal: Signal }) {
+  const rights = signal.rightsAssessment;
+  return (
+    <div data-testid={`signal-axes-${signal.id}`} className="grid gap-2 sm:grid-cols-2">
+      <div className="rounded-lg border border-rose-500/25 bg-rose-500/5 p-2">
+        <div className="mb-1 text-[9px] font-display tracking-widest text-rose-300">
+          CONFUSION / TIMING
+        </div>
+        <GradeBadge grade={signal.grade} />
+      </div>
+      <div className="rounded-lg border border-accent-blue/30 bg-accent-blue/5 p-2">
+        <div className="mb-1 text-[9px] font-display tracking-widest text-accent-blue">
+          RIGHTS CONFLICT
+        </div>
+        {rights ? (
+          <>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-white">
+              {rights.strength}
+            </span>
+            <p className="mt-1 text-[10px] leading-relaxed text-stadium-text/65">
+              {rights.reasoning}
+            </p>
+          </>
+        ) : (
+          <span className="text-[10px] uppercase tracking-wider text-stadium-muted">
+            No confirmed assessment
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -236,8 +314,8 @@ function SignalCard({ signal, onOpen }: { signal: Signal; onOpen: () => void }) 
       onClick={onOpen}
       className="w-full text-left bg-stadium-panel border border-stadium-border rounded-xl p-4 hover:bg-stadium-panelHover hover:border-accent-blue/40 transition-all"
     >
-      <div className="flex items-center gap-2 flex-wrap mb-2">
-        <GradeBadge grade={signal.grade} />
+      <SignalAxes signal={signal} />
+      <div className="mt-2 flex items-center gap-2 flex-wrap mb-2">
         <ReviewBadge state={signal.reviewState} />
         {signal.media_assets.some((asset) => asset.kind === "image") && (
           <span className="inline-flex items-center rounded border border-accent-blue/40 bg-accent-blue/10 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-accent-blue">
@@ -356,7 +434,6 @@ function SignalDrawer({
       >
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
-            <GradeBadge grade={signal.grade} />
             <ReviewBadge state={signal.reviewState} />
           </div>
           <button
@@ -368,6 +445,8 @@ function SignalDrawer({
             Close
           </button>
         </div>
+
+        <div className="mt-4"><SignalAxes signal={signal} /></div>
 
         <h2 id={titleId} className="font-display text-2xl tracking-wide text-white mt-4 leading-tight">{signal.headline}</h2>
         <div className="text-sm text-stadium-muted mt-1">
@@ -593,7 +672,7 @@ export default function AmbushRadar() {
       .then(([signalsJson, landscapeJson]) => {
         if (cancelled) return;
         const cats: Category[] = Array.isArray(signalsJson.categories)
-          ? signalsJson.categories
+          ? signalsJson.categories.map((entry: Category) => safePublicCategory(entry))
           : [];
         const landscapeCategories: LandscapeCategory[] = Array.isArray(
           landscapeJson?.categories

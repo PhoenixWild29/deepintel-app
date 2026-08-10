@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   persona: vi.fn(), snapshot: vi.fn(), holder: vi.fn(), edge: vi.fn(),
-  sponsorship: vi.fn(), market: vi.fn(),
+  sponsorship: vi.fn(), market: vi.fn(), review: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({ getSessionPersona: mocks.persona }));
 vi.mock("@/lib/rights-admin-store", () => ({
@@ -15,6 +15,7 @@ vi.mock("@/lib/rights-admin-store", () => ({
   savePropertyRight: mocks.edge,
   setSponsorshipExclusivity: mocks.sponsorship,
   setAmbushSignalMarket: mocks.market,
+  reviewAmbushRightsAssessment: mocks.review,
 }));
 const { GET, POST } = await import("./route");
 
@@ -30,7 +31,8 @@ describe("entity-admin rights route", () => {
     vi.clearAllMocks();
     mocks.persona.mockResolvedValue("steve");
     mocks.snapshot.mockResolvedValue({ rights_holders: [], property_rights: [], sponsorships: [],
-      signals: [], diagnostics: { category_property_values: [], rights_data_unavailable_assessment_count: 0 } });
+      signals: [], pending_rights_assessments: [], diagnostics: { category_property_values: [],
+        rights_data_unavailable_assessment_count: 0, pending_rights_assessment_count: 0 } });
   });
 
   it("requires an admin for reads and writes", async () => {
@@ -49,6 +51,26 @@ describe("entity-admin rights route", () => {
     await expect(response.json()).resolves.toMatchObject({
       diagnostics: { rights_data_unavailable_assessment_count: 0 },
     });
+  });
+
+  it("confirms or rejects only pending current rights assessments", async () => {
+    mocks.review.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const confirmed = await POST(request({ action: "review_rights_assessment",
+      assessment_id: ID, decision: "confirm" }));
+    const stale = await POST(request({ action: "review_rights_assessment",
+      assessment_id: ID, decision: "reject" }));
+    expect(confirmed.status).toBe(200);
+    await expect(confirmed.json()).resolves.toEqual({ ok: true, review_status: "confirmed" });
+    expect(stale.status).toBe(409);
+    expect(mocks.review).toHaveBeenNthCalledWith(1, ID, "confirm", "steve");
+    expect(mocks.review).toHaveBeenNthCalledWith(2, ID, "reject", "steve");
+  });
+
+  it("rejects attempts to change proposed strength through the review path", async () => {
+    const response = await POST(request({ action: "review_rights_assessment",
+      assessment_id: ID, decision: "confirm", proposed_strength: "strongest" }));
+    expect(response.status).toBe(400);
+    expect(mocks.review).not.toHaveBeenCalled();
   });
 
   it("validates controlled markets and required exclusivity citations", async () => {
