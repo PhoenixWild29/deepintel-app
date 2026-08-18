@@ -25,9 +25,23 @@ describe("hot leads", () => {
 
     expect(rendered).toContain("**Organization: Acme Sports**");
     expect(rendered).toContain("[product_launch] launched a new service");
-    expect(rendered).toContain("Source: Example News; Date: 2026-08-01");
+    expect(rendered).toContain(
+      "Source: Example News; Date: 2026-08-01; URL: https://example.com/acme-launch",
+    );
     expect(hotLeadCount(groups)).toBe(1);
   });
+
+  it.each(["", "not a public URL"])(
+    "leaves the prior line unchanged when the stored URL is %j",
+    (sourceUrl) => {
+      const groups = buildHotLeadGroups([signal({ source_url: sourceUrl })]);
+      const rendered = renderHotLeadsBlock("2026-08-02", groups).join("\n");
+      const expected = "  - [product_launch] launched a new service - Source: Example News; Date: 2026-08-01";
+
+      expect(rendered.split("\n")).toContain(expected);
+      expect(rendered).not.toMatch(/URL:|null|none|not a public URL/i);
+    },
+  );
 
   it("renders the honest empty state and excludes unresolved organizations", () => {
     const groups = buildHotLeadGroups([

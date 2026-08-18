@@ -71,6 +71,34 @@ describe("renderSalesIntelDigest", () => {
     });
   });
 
+  it("renders an existing stored public URL after the established publisher and date", () => {
+    const result = renderSalesIntelDigest("2026-07-11", sections());
+
+    expect(result.markdown).toContain(
+      "- [HIGH] Fixture: WNBA partner activation expands - Source: NBA PR; Date: 2026-07-11; URL: https://example.com/story",
+    );
+  });
+
+  it("leaves a URL-less or malformed item exactly as it rendered before", () => {
+    const malformedProvenance = {
+      ...unknownProvenance(),
+      canonical_public_url: "not a public URL",
+    };
+    const result = renderSalesIntelDigest("2026-07-11", sections({
+      topItems: [{
+        text: "[HIGH] Stored URL unavailable",
+        sourceName: "Fixture Publisher",
+        date: "2026-07-11",
+        provenance: malformedProvenance,
+      }],
+    }));
+    const expected = "- [HIGH] Stored URL unavailable - Source: Fixture Publisher; Date: 2026-07-11";
+    const renderedLine = result.markdown.split("\n").find((entry) => entry.includes("Stored URL unavailable"));
+
+    expect(renderedLine).toBe(expected);
+    expect(renderedLine).not.toMatch(/URL:|null|none|not a public URL/i);
+  });
+
   it("keeps every digest section present and in its established order", () => {
     const headings = renderSalesIntelDigest("2026-07-11", sections()).markdown
       .split("\n")
@@ -90,7 +118,7 @@ describe("renderSalesIntelDigest", () => {
     ]);
   });
 
-  it("keeps markdown, counts, item sets, and item order invariant across provenance values", () => {
+  it("keeps all non-URL markdown, counts, item sets, and item order invariant across provenance values", () => {
     const before = sections();
     const after = sections({
       topItems: before.topItems.map((entry) => ({ ...entry, provenance: unknownProvenance() })),
@@ -100,7 +128,8 @@ describe("renderSalesIntelDigest", () => {
 
     const renderedBefore = renderSalesIntelDigest("2026-07-11", before);
     const renderedAfter = renderSalesIntelDigest("2026-07-11", after);
-    expect(renderedAfter.markdown).toBe(renderedBefore.markdown);
+    const withoutUrlSuffixes = (markdown: string) => markdown.replace(/; URL: https?:\/\/\S+$/gm, "");
+    expect(withoutUrlSuffixes(renderedAfter.markdown)).toBe(withoutUrlSuffixes(renderedBefore.markdown));
     expect(renderedAfter.sectionCounts).toEqual(renderedBefore.sectionCounts);
     expect(Object.fromEntries(Object.entries(renderedAfter.itemProvenance).map(([key, rows]) => [
       key,

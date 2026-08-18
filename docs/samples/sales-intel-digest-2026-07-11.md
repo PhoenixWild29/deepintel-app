@@ -12,7 +12,7 @@ Source: DeepIntel morning brief generator; Date: 2026-07-11
 
 ## Top items by severity for sales personas
 
-- [HIGH] Fixture: WNBA partner activation expands - Source: NBA PR; Date: 2026-07-11
+- [HIGH] Fixture: WNBA partner activation expands - Source: NBA PR; Date: 2026-07-11; URL: https://example.com/story
 
 ## New sponsorship detections
 
@@ -42,7 +42,7 @@ Source: DeepIntel morning brief generator; Date: 2026-07-11
 
 ### college-athletics
 
-- [MEDIUM] College rights move - Source: ACC News; Date: 2026-07-11
+- [MEDIUM] College rights move - Source: ACC News; Date: 2026-07-11; URL: https://example.com/story
 
 ### golf-premium
 

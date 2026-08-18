@@ -1,3 +1,5 @@
+import { digestPublicUrlSuffix } from "@/lib/digest-public-url";
+
 export type HotLeadSeverity = "high" | "medium" | "low";
 
 export interface HotLeadInput {
@@ -129,7 +131,7 @@ export function renderHotLeadsBlock(
     rows.push(`**Organization: ${group.organization}**`);
     for (const signal of group.signals) {
       rows.push(
-        `  - [${signal.signalType}] ${signal.whatHappened} - Source: ${signal.sourceName}; Date: ${day(signal.publishedAt, digestDate)}`,
+        `  - [${signal.signalType}] ${signal.whatHappened} - Source: ${signal.sourceName}; Date: ${day(signal.publishedAt, digestDate)}${digestPublicUrlSuffix(signal.sourceUrl)}`,
       );
     }
   }

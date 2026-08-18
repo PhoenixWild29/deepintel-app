@@ -24,6 +24,7 @@ import {
   selectDigestRecoveryItems,
   uniqueDigestItemIds,
 } from "@/lib/digest-eligibility";
+import { digestPublicUrlSuffix } from "@/lib/digest-public-url";
 
 export type CitedDigestLine = {
   text: string;
@@ -81,7 +82,7 @@ function day(value: string | null | undefined, fallback: string): string {
 }
 
 function line(entry: CitedDigestLine): string {
-  return `- ${entry.text} - Source: ${entry.sourceName}; Date: ${entry.date}`;
+  return `- ${entry.text} - Source: ${entry.sourceName}; Date: ${entry.date}${digestPublicUrlSuffix(entry.provenance.canonical_public_url)}`;
 }
 
 function renderSection(title: string, entries: CitedDigestLine[], empty: CitedDigestLine): string[] {
