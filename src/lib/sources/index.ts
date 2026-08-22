@@ -38,6 +38,10 @@ import { fetchNcaaNews } from "./ncaa-news";
 import { fetchSportsBusinessVentures } from "./sports-business-ventures";
 import { fetchSportsTechX } from "./sportstechx";
 import { isSportsBusinessRelevant } from "./relevance-filter";
+import {
+  GOOGLE_NEWS_RSS_DISABLED_REASON,
+  googleNewsRssEnabled,
+} from "./google-news-access";
 
 export { runSourceAgents } from "./source-orchestration";
 export type {
@@ -56,14 +60,25 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     cap: 9,
     priority: 1,
     selectForAdmission: selectFocusAreaItemsForAdmission,
+    enabled: googleNewsRssEnabled,
+    disabledReason: GOOGLE_NEWS_RSS_DISABLED_REASON,
   },
-  { name: "anchor_sponsor_news", fetch: fetchAnchorSponsorNews, cap: 8, priority: 1 },
+  {
+    name: "anchor_sponsor_news",
+    fetch: fetchAnchorSponsorNews,
+    cap: 8,
+    priority: 1,
+    enabled: googleNewsRssEnabled,
+    disabledReason: GOOGLE_NEWS_RSS_DISABLED_REASON,
+  },
   {
     name: "competitor_intel_news",
     fetch: fetchCompetitorIntelNews,
     cap: 22,
     priority: 1,
     selectForAdmission: selectCompetitorItemsForAdmission,
+    enabled: googleNewsRssEnabled,
+    disabledReason: GOOGLE_NEWS_RSS_DISABLED_REASON,
   },
   {
     name: "sports_business_journal",
@@ -114,7 +129,14 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     disabledReason: "disabled by default after repeated HTTP 403 responses",
   },
 
-  { name: "google_news", fetch: fetchGoogleNews, cap: 5, priority: 3 },
+  {
+    name: "google_news",
+    fetch: fetchGoogleNews,
+    cap: 5,
+    priority: 3,
+    enabled: googleNewsRssEnabled,
+    disabledReason: GOOGLE_NEWS_RSS_DISABLED_REASON,
+  },
   { name: "ncaa_news", fetch: fetchNcaaNews, cap: 2, priority: 3, filter: isSportsBusinessRelevant },
   { name: "globe_newswire", fetch: fetchGlobeNewswire, cap: 2, priority: 3, filter: isSportsBusinessRelevant },
   { name: "pr_newswire", fetch: fetchPrNewswire, cap: 2, priority: 3, filter: isSportsBusinessRelevant },

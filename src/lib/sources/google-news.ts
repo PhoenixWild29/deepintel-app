@@ -4,6 +4,7 @@ import { XMLParser } from "fast-xml-parser";
 import type { RawItem } from "@/types";
 import { FOCUS_AREA_TAG_PREFIX, type FocusAreaKey } from "@/lib/focus-areas";
 import { SOURCE_TIMEOUT_MS, SOURCE_UA } from "./sports-source-utils";
+import { googleNewsRssEnabled } from "./google-news-access";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@" });
 
@@ -201,6 +202,8 @@ export async function fetchGoogleNewsQueries(
   queries: readonly GoogleNewsQuery[],
   options: { perQueryLimit: number; source: string; logPrefix: string },
 ): Promise<RawItem[]> {
+  if (!googleNewsRssEnabled()) return [];
+
   const all: RawItem[] = [];
   for (const query of queries) {
     try {

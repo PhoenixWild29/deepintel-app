@@ -17,6 +17,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { getServiceClient } from "../supabase";
 import type { RawItem } from "@/types";
+import { googleNewsRssEnabled } from "./google-news-access";
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -72,8 +73,7 @@ function buildGoogleNewsFeeds(): FeedSpec[] {
   });
 }
 
-const FEEDS: FeedSpec[] = [
-  ...buildGoogleNewsFeeds(),
+const DIRECT_FEEDS: FeedSpec[] = [
   {
     source: "crunchbase",
     source_name: "Crunchbase News",
@@ -89,6 +89,13 @@ const FEEDS: FeedSpec[] = [
     perFeedLimit: 20,
   },
 ];
+
+function activeFeeds(): FeedSpec[] {
+  return [
+    ...(googleNewsRssEnabled() ? buildGoogleNewsFeeds() : []),
+    ...DIRECT_FEEDS,
+  ];
+}
 
 const SPORTS_KEYWORDS = [
   "sport",
@@ -262,7 +269,7 @@ async function fetchFeed(feed: FeedSpec, allowlist: string[]): Promise<RawItem[]
 export async function fetchSportsTechInvestments(): Promise<RawItem[]> {
   const allowlist = await loadEntityAllowlist();
   const all: RawItem[] = [];
-  for (const feed of FEEDS) {
+  for (const feed of activeFeeds()) {
     try {
       const items = await fetchFeed(feed, allowlist);
       all.push(...items);
@@ -293,3 +300,7 @@ export async function fetchSportsTechInvestments(): Promise<RawItem[]> {
   }
   return out;
 }
+
+export const sportsTechInvestmentsTestHooks = {
+  activeFeedUrls: () => activeFeeds().map((feed) => feed.url),
+};

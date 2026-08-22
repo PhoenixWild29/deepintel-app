@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getCronHealth } from "@/lib/cron-runs";
+import { getGoogleNewsRssHealth } from "@/lib/sources/google-news-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,7 +49,12 @@ export async function GET(req: NextRequest) {
   });
 
   return NextResponse.json(
-    { ok: allHealthy, checked_at: new Date().toISOString(), jobs },
+    {
+      ok: allHealthy,
+      checked_at: new Date().toISOString(),
+      jobs,
+      sources: { google_news_rss: getGoogleNewsRssHealth() },
+    },
     { status: allHealthy ? 200 : 503 }
   );
 }
