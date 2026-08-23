@@ -31,6 +31,19 @@ describe("hot leads", () => {
     expect(hotLeadCount(groups)).toBe(1);
   });
 
+  it("stores the canonical public URL used by buy-signal digest provenance", () => {
+    const groups = buildHotLeadGroups([
+      signal({ source_url: "  https://example.com/acme-launch/#fragment  " }),
+    ]);
+    const rendered = renderHotLeadsBlock("2026-08-02", groups).join("\n");
+
+    expect(groups[0].signals[0].sourceUrl).toBe("https://example.com/acme-launch");
+    expect(rendered).toContain(
+      "Source: Example News; Date: 2026-08-01; URL: https://example.com/acme-launch",
+    );
+    expect(rendered).not.toContain("#fragment");
+  });
+
   it.each(["", "not a public URL"])(
     "leaves the prior line unchanged when the stored URL is %j",
     (sourceUrl) => {

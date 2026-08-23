@@ -1,4 +1,4 @@
-import { normalizeHotLeadSourceUrl } from "@/lib/hot-leads";
+import { canonicalDigestPublicUrl } from "@/lib/digest-public-url";
 
 export const PROVENANCE_ORIGINS = [
   "public_published",
@@ -29,15 +29,7 @@ const NON_PUBLISHER_LABELS = [
 ];
 
 export function normalizeCarriedPublicUrl(value: unknown): KnownOrUnknown {
-  const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed) return "unknown";
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "unknown";
-    return normalizeHotLeadSourceUrl(parsed.toString());
-  } catch {
-    return "unknown";
-  }
+  return canonicalDigestPublicUrl(value) || "unknown";
 }
 
 export function publisherOrUnknown(value: unknown): KnownOrUnknown {
