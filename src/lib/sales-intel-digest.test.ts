@@ -1,20 +1,86 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { itemFocusAreas, renderSalesIntelDigest, type DigestSections } from "@/lib/sales-intel-digest";
+import {
+  collectDigestDisabledSources,
+  collectDigestProvenanceSummary,
+  itemFocusAreas,
+  renderDigestProvenanceBlock,
+  renderSalesIntelDigest,
+  type DigestSections,
+} from "@/lib/sales-intel-digest";
 import {
   internalOrSeededProvenance,
   publicPublishedProvenance,
   unknownProvenance,
 } from "@/lib/digest-provenance";
 
+const { getServiceClientMock, queryCalls } = vi.hoisted(() => ({
+  getServiceClientMock: vi.fn(),
+  queryCalls: [] as Array<{
+    table: string;
+    calls: Array<[string, ...unknown[]]>;
+  }>,
+}));
+
+vi.mock("@/lib/supabase", () => ({
+  getServiceClient: getServiceClientMock,
+}));
+
 const publicFixture = () => publicPublishedProvenance("https://example.com/story", "Fixture Publisher");
 const internalFixture = () => internalOrSeededProvenance();
+
+function queryBuilder(table: string) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  queryCalls.push({ table, calls });
+  const result = table === "items"
+    ? { data: [{ source: "front_office_sports" }, { source: "front_office_sports" }], error: null }
+    : { data: [{ summary: { selected: 13, inserted: 1 } }], error: null };
+
+  const builder = {
+    select: (...args: unknown[]) => {
+      calls.push(["select", ...args]);
+      return builder;
+    },
+    not: (...args: unknown[]) => {
+      calls.push(["not", ...args]);
+      return builder;
+    },
+    eq: (...args: unknown[]) => {
+      calls.push(["eq", ...args]);
+      return builder;
+    },
+    gte: (...args: unknown[]) => {
+      calls.push(["gte", ...args]);
+      return builder;
+    },
+    lte: (...args: unknown[]) => {
+      calls.push(["lte", ...args]);
+      return builder;
+    },
+    then: (resolve: (value: typeof result) => unknown, reject: (reason: unknown) => unknown) =>
+      Promise.resolve(result).then(resolve, reject),
+  };
+
+  return builder;
+}
 
 function sections(overrides: Partial<DigestSections> = {}): DigestSections {
   return {
     briefingNarrative: "What matters today: act on the partner signal and monitor the renewal.",
     briefingNarrativeProvenance: internalFixture(),
+    provenanceSummary: {
+      itemsScored: 3,
+      buySignalsQualified: 1,
+      buySignalsNew: 1,
+      sourceCounts: [
+        { source: "acc_news", count: 1 },
+        { source: "nba_pr", count: 2 },
+      ],
+      disabledSources: [
+        { source: "google news rss", reason: "robots.txt disallows /rss/search" },
+      ],
+    },
     topItems: [{ text: "[HIGH] Fixture: WNBA partner activation expands", sourceName: "NBA PR", date: "2026-07-11", provenance: publicFixture() }],
     sponsorships: [{ text: "Fixture Brand x Fixture Arena | Review: pending", sourceName: "GlobeNewswire Sports", date: "2026-07-10", provenance: internalFixture() }],
     buySignals: [],
@@ -33,6 +99,13 @@ function sections(overrides: Partial<DigestSections> = {}): DigestSections {
 }
 
 describe("renderSalesIntelDigest", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryCalls.length = 0;
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
   it("maps sales personas and source tags into the three focus areas", () => {
     expect(itemFocusAreas({ persona_relevance: ["ryan"] })).toEqual(["charlotte-market"]);
     expect(itemFocusAreas({ persona_relevance: ["dave"] })).toEqual(["college-athletics"]);
@@ -46,6 +119,81 @@ describe("renderSalesIntelDigest", () => {
       .replace(/^<!--.*?-->\r?\n\r?\n/s, "")
       .replace(/\r\n/g, "\n");
     expect(sample).toBe(rendered.markdown);
+  });
+
+  it("renders the digest provenance block after the generated date and before the narrative", () => {
+    const result = renderSalesIntelDigest("2026-07-11", sections());
+    const expected = [
+      "Generated for 2026-07-11. Internal delivery is controlled by the digest email gate.",
+      "",
+      "digest_provenance:",
+      "items_scored: 3",
+      "buy_signals_qualified: 1",
+      "buy_signals_new: 1",
+      "source_count: acc_news, 1",
+      "source_count: nba_pr, 2",
+      "disabled_source: google news rss, disabled, robots.txt disallows /rss/search",
+      "",
+      "## Briefing narrative",
+    ].join("\n");
+
+    expect(result.markdown).toContain(expected);
+  });
+
+  it("keeps existing digest rendering below the provenance block byte-identical", () => {
+    const before = renderSalesIntelDigest("2026-07-11", sections()).markdown;
+    const after = renderSalesIntelDigest("2026-07-11", sections({
+      provenanceSummary: {
+        itemsScored: 99,
+        buySignalsQualified: 42,
+        buySignalsNew: 2,
+        sourceCounts: [{ source: "different_source", count: 99 }],
+        disabledSources: [],
+      },
+    })).markdown;
+    const fromNarrative = (markdown: string) => markdown.slice(markdown.indexOf("## Briefing narrative"));
+
+    expect(fromNarrative(after)).toBe(fromNarrative(before));
+  });
+
+  it("uses stable fallback lines when no provenance facts are present", () => {
+    expect(renderDigestProvenanceBlock(undefined)).toEqual([
+      "digest_provenance:",
+      "items_scored: 0",
+      "buy_signals_qualified: 0",
+      "buy_signals_new: 0",
+      "source_count: none, 0",
+      "disabled_source: none",
+      "",
+    ]);
+  });
+
+  it("derives disabled source lines from the same health data exposed by /api/health", () => {
+    vi.stubEnv("GOOGLE_NEWS_RSS_ENABLED", "0");
+
+    expect(collectDigestDisabledSources()).toContainEqual({
+      source: "google news rss",
+      reason: "robots.txt disallows /rss/search",
+    });
+  });
+
+  it("counts provenance health using operational timestamps", async () => {
+    getServiceClientMock.mockReturnValue({ from: queryBuilder });
+
+    const summary = await collectDigestProvenanceSummary("2026-08-23T20:00:00.000Z", "2026-08-23T20:05:00.000Z");
+    const itemCalls = queryCalls.find((entry) => entry.table === "items")?.calls ?? [];
+    const buySignalCalls = queryCalls.find((entry) => entry.table === "cron_runs")?.calls ?? [];
+
+    expect(summary.itemsScored).toBe(2);
+    expect(summary.buySignalsQualified).toBe(13);
+    expect(summary.buySignalsNew).toBe(1);
+    expect(summary.sourceCounts).toEqual([{ source: "front_office_sports", count: 2 }]);
+    expect(itemCalls).toContainEqual(["gte", "reasoned_at", "2026-08-23T20:00:00.000Z"]);
+    expect(itemCalls).toContainEqual(["lte", "reasoned_at", "2026-08-23T20:05:00.000Z"]);
+    expect(buySignalCalls).toContainEqual(["eq", "job", "refresh-buy-signals"]);
+    expect(buySignalCalls).toContainEqual(["eq", "ok", true]);
+    expect(buySignalCalls).toContainEqual(["gte", "finished_at", "2026-08-23T20:00:00.000Z"]);
+    expect(buySignalCalls).toContainEqual(["lte", "finished_at", "2026-08-23T20:05:00.000Z"]);
   });
 
   it("renders enrichment sections, FOR routing, review state, and demo caveats", () => {

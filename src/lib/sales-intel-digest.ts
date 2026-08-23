@@ -25,6 +25,7 @@ import {
   uniqueDigestItemIds,
 } from "@/lib/digest-eligibility";
 import { digestPublicUrlSuffix } from "@/lib/digest-public-url";
+import { getGoogleNewsRssHealth } from "@/lib/sources/google-news-access";
 
 export type CitedDigestLine = {
   text: string;
@@ -33,10 +34,19 @@ export type CitedDigestLine = {
   provenance: ItemProvenance;
 };
 
+export type DigestProvenanceSummary = {
+  itemsScored: number;
+  buySignalsQualified: number;
+  buySignalsNew: number;
+  sourceCounts: Array<{ source: string; count: number }>;
+  disabledSources: Array<{ source: string; reason: string }>;
+};
+
 export type DigestSections = {
   briefingNarrative: string;
   briefingNarrativeIsFallback?: boolean;
   briefingNarrativeProvenance: ItemProvenance;
+  provenanceSummary?: DigestProvenanceSummary;
   topItems: CitedDigestLine[];
   sponsorships: CitedDigestLine[];
   buySignals: CitedDigestLine[];
@@ -112,6 +122,132 @@ function renderFocusAreas(
   return rows;
 }
 
+const EMPTY_PROVENANCE_SUMMARY: DigestProvenanceSummary = {
+  itemsScored: 0,
+  buySignalsQualified: 0,
+  buySignalsNew: 0,
+  sourceCounts: [],
+  disabledSources: [],
+};
+
+function conciseDisabledReason(reason: unknown): string {
+  const value = typeof reason === "string" ? reason.trim() : "";
+  if (!value) return "unknown";
+  if (/robots\.txt disallows \/rss\/search/i.test(value)) return "robots.txt disallows /rss/search";
+  return value;
+}
+
+export function collectDigestDisabledSources(): DigestProvenanceSummary["disabledSources"] {
+  const health = { google_news_rss: getGoogleNewsRssHealth() };
+  return Object.entries(health)
+    .filter(([, source]) => source.status === "disabled")
+    .map(([source, healthSource]) => ({
+      source: source.replace(/_/g, " "),
+      reason: conciseDisabledReason(healthSource.reason),
+    }))
+    .sort((left, right) => left.source.localeCompare(right.source));
+}
+
+function sourceCounts(rows: readonly Record<string, unknown>[]): DigestProvenanceSummary["sourceCounts"] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const source = String(row.source || "unknown_source");
+    counts.set(source, (counts.get(source) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([source, count]) => ({ source, count }));
+}
+
+function numberFromSummary(summary: unknown, key: string): number | null {
+  if (!summary || typeof summary !== "object") return null;
+  const value = (summary as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function buySignalsQualifiedFromCronRuns(rows: readonly Record<string, unknown>[]): number {
+  return rows.reduce((total, row) => {
+    const summary = row.summary;
+    return total
+      + (numberFromSummary(summary, "selected")
+        ?? numberFromSummary(summary, "detected")
+        ?? numberFromSummary(summary, "inserted")
+        ?? 0);
+  }, 0);
+}
+
+function buySignalsNewFromCronRuns(rows: readonly Record<string, unknown>[]): number {
+  return rows.reduce((total, row) => total + (numberFromSummary(row.summary, "inserted") ?? 0), 0);
+}
+
+export async function collectDigestProvenanceSummary(
+  windowStart: string,
+  windowEnd: string,
+): Promise<DigestProvenanceSummary> {
+  const { getServiceClient } = await import("@/lib/supabase");
+  const supa = getServiceClient();
+  const [itemsResult, buySignalRunsResult] = await Promise.all([
+    supa
+      .from("items")
+      .select("source")
+      .not("reasoned_at", "is", null)
+      .gte("reasoned_at", windowStart)
+      .lte("reasoned_at", windowEnd),
+    supa
+      .from("cron_runs")
+      .select("summary")
+      .eq("job", "refresh-buy-signals")
+      .eq("ok", true)
+      .gte("finished_at", windowStart)
+      .lte("finished_at", windowEnd),
+  ]);
+
+  if (itemsResult.error) throw new Error(`Digest provenance query failed: ${itemsResult.error.message}`);
+  if (buySignalRunsResult.error) {
+    throw new Error(`Digest buy-signals health query failed: ${buySignalRunsResult.error.message}`);
+  }
+
+  return {
+    itemsScored: itemsResult.data?.length ?? 0,
+    buySignalsQualified: buySignalsQualifiedFromCronRuns(
+      (buySignalRunsResult.data ?? []) as Record<string, unknown>[],
+    ),
+    buySignalsNew: buySignalsNewFromCronRuns(
+      (buySignalRunsResult.data ?? []) as Record<string, unknown>[],
+    ),
+    sourceCounts: sourceCounts((itemsResult.data ?? []) as Record<string, unknown>[]),
+    disabledSources: collectDigestDisabledSources(),
+  };
+}
+
+export function renderDigestProvenanceBlock(
+  summary: DigestProvenanceSummary | undefined,
+): string[] {
+  const data = summary ?? EMPTY_PROVENANCE_SUMMARY;
+  const rows = [
+    "digest_provenance:",
+    `items_scored: ${data.itemsScored}`,
+    `buy_signals_qualified: ${data.buySignalsQualified}`,
+    `buy_signals_new: ${data.buySignalsNew}`,
+  ];
+
+  if (data.sourceCounts.length) {
+    rows.push(...data.sourceCounts.map((entry) => `source_count: ${entry.source}, ${entry.count}`));
+  } else {
+    rows.push("source_count: none, 0");
+  }
+
+  if (data.disabledSources.length) {
+    rows.push(...data.disabledSources.map((entry) => (
+      `disabled_source: ${entry.source}, disabled, ${entry.reason}`
+    )));
+  } else {
+    rows.push("disabled_source: none");
+  }
+
+  return [...rows, ""];
+}
+
 function citedProvenance(entries: readonly CitedDigestLine[]) {
   return entries.map((entry) => withRenderedItem(entry.text, entry.provenance));
 }
@@ -155,6 +291,7 @@ export function renderSalesIntelDigest(
     "",
     `Generated for ${digestDate}. Internal delivery is controlled by the digest email gate.`,
     "",
+    ...renderDigestProvenanceBlock(sections.provenanceSummary),
     "## Briefing narrative",
     "",
     sections.briefingNarrative || "No new items in this window",
@@ -293,6 +430,7 @@ export async function collectSalesIntelDigestSections(
     ambushResult,
     activationsResult,
     buySignalsResult,
+    provenanceSummary,
     venueOpportunities,
   ] = await Promise.all([
     supa
@@ -357,6 +495,7 @@ export async function collectSalesIntelDigestSections(
       .lte("published_at", windowEnd)
       .order("published_at", { ascending: false })
       .limit(42),
+    collectDigestProvenanceSummary(windowStart, windowEnd),
     getVenueOpportunities(),
   ]);
 
@@ -526,6 +665,7 @@ export async function collectSalesIntelDigestSections(
     briefingNarrative: briefingNarrative?.text ?? "",
     briefingNarrativeIsFallback: briefingNarrative ? briefingNarrative.fallback !== "none" : false,
     briefingNarrativeProvenance: internalOrSeededProvenance(),
+    provenanceSummary,
     topItems: topItems.map((item) => itemLine(item, digestDate)),
     sponsorships: ((detectionsResult.data ?? []) as Record<string, unknown>[]).map((row) => {
       const sourceItem = relatedItems.get(String(row.source_item_id)) ?? {};
