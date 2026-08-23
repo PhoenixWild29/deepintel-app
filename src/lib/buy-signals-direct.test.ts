@@ -62,4 +62,19 @@ describe("buy-signals direct-feed pipeline", () => {
     expect(BUY_SIGNALS_PER_TYPE_CAP).toBe(6);
     expect(BUY_SIGNALS_MAX_PER_RUN).toBe(42);
   });
+
+  it("evaluates a subject feed only against its mapped signal types", async () => {
+    mocks.fetchDirect.mockResolvedValueOnce([{
+      key: "management-changes",
+      sourceName: "GlobeNewswire Management Changes",
+      feedUrl: "https://www.globenewswire.com/management-changes",
+      signalTypes: ["executive_move"],
+      items: [directItem],
+    }]);
+
+    const result = await runBuySignals({ persist: false, now: new Date("2026-08-23T12:00:00.000Z") });
+
+    expect(result.signals).toEqual([]);
+    expect(result.query_yields["direct:management-changes"]).toEqual({ fetched: 1, qualifying: 0 });
+  });
 });

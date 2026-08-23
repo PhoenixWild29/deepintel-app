@@ -264,8 +264,14 @@ export function detectNewsBuySignal(item: RawItem, query: BuySignalQuery): BuySi
   };
 }
 
-export function detectDirectBuySignals(items: readonly RawItem[]): BuySignal[] {
-  return dedupeBuySignals(BUY_SIGNAL_QUERIES.flatMap((query) =>
+export function detectDirectBuySignals(
+  items: readonly RawItem[],
+  signalTypes?: readonly string[],
+): BuySignal[] {
+  const queries = signalTypes
+    ? BUY_SIGNAL_QUERIES.filter((query) => signalTypes.includes(query.signalType))
+    : BUY_SIGNAL_QUERIES;
+  return dedupeBuySignals(queries.flatMap((query) =>
     items
       .map((item) => detectNewsBuySignal(item, query))
       .filter((signal): signal is BuySignal => signal !== null),
@@ -413,7 +419,7 @@ async function fetchNewsSignals(now: Date): Promise<{
       const publishedAt = new Date(item.published_at).getTime();
       return Number.isFinite(publishedAt) && publishedAt >= cutoff;
     });
-    const uniqueQualifying = detectDirectBuySignals(recentItems);
+    const uniqueQualifying = detectDirectBuySignals(recentItems, feed.signalTypes);
     fetched += feed.items.length;
     signals.push(...uniqueQualifying);
     yields[`direct:${feed.key}`] = {
