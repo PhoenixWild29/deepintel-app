@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { gradeRightsConflict, type RightsSponsorship } from "./ambush-rights-classifier";
-import { currentPendingRightsAssessments, reviewAmbushRightsAssessment,
-  setAmbushSignalMarket } from "./rights-admin-store";
+import { currentPendingRightsAssessments, RIGHTS_TERRITORIES,
+  reviewAmbushRightsAssessment, setAmbushSignalMarket } from "./rights-admin-store";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const sponsorship: RightsSponsorship = {
@@ -11,6 +11,13 @@ const sponsorship: RightsSponsorship = {
 };
 
 describe("rights admin market curation", () => {
+  it("exposes the complete 13-value controlled territory vocabulary", () => {
+    expect(RIGHTS_TERRITORIES).toEqual([
+      "global", "worldwide", "us", "ca", "mx", "uk", "eu", "emea",
+      "apac", "latam", "mena", "north_america", "other",
+    ]);
+  });
+
   it("moves a pending proposal from strong to strongest and back when an admin sets then clears market", async () => {
     let market: "us" | null = null;
     const updates: Array<{ market: "us" | null }> = [];

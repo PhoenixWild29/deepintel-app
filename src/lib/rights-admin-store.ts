@@ -75,6 +75,8 @@ export async function getRightsAdminSnapshot(db: ServiceClient = getServiceClien
   return {
     rights_holders: holders.data ?? [], property_rights: edges.data ?? [],
     sponsorships: sponsorships.data ?? [], signals: signals.data ?? [],
+    rights_assessments: assessments.data ?? [],
+    rights_territories: RIGHTS_TERRITORIES,
     pending_rights_assessments: pendingAssessments,
     diagnostics: {
       category_property_values: categories.data ?? [],
