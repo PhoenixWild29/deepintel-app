@@ -60,8 +60,6 @@ export const SOURCE_AGENTS: SourceAgent[] = [
     cap: 9,
     priority: 1,
     selectForAdmission: selectFocusAreaItemsForAdmission,
-    enabled: googleNewsRssEnabled,
-    disabledReason: GOOGLE_NEWS_RSS_DISABLED_REASON,
   },
   {
     name: "anchor_sponsor_news",

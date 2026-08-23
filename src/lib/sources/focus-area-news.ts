@@ -1,6 +1,6 @@
-// Dedicated Google News lane for Ryan, Dave, and Michael's focus areas.
-// All 24 curated queries run every four-hour refresh. Results are selected
-// round-robin by focus area so one busy market cannot consume the whole cap.
+// Dedicated direct-source and Google News lane for Ryan, Dave, and Michael's
+// focus areas. Google access remains independently fail-closed; compliant
+// Charlotte sources keep this lane functional without changing its cap.
 
 import type { RawItem } from "@/types";
 import { FOCUS_AREA_KEYS, type FocusAreaKey } from "@/lib/focus-areas";
@@ -8,6 +8,8 @@ import {
   FOCUS_AREA_QUERY_GROUPS,
   fetchGoogleNewsQueries,
 } from "./google-news";
+import { fetchCharlotteMarketDirect } from "./charlotte-market-direct";
+import { dedupeItems } from "./sports-source-utils";
 
 const PER_QUERY_LIMIT = 3;
 // Return a deeper, still-bounded candidate pool so central admission can
@@ -56,6 +58,7 @@ export function selectFocusAreaItemsForAdmission(items: RawItem[], cap: number):
 }
 
 export async function fetchFocusAreaNews(): Promise<RawItem[]> {
+  const charlotteDirect = await fetchCharlotteMarketDirect();
   const grouped = {} as Record<FocusAreaKey, RawItem[]>;
   for (const focusArea of FOCUS_AREA_KEYS) {
     grouped[focusArea] = await fetchGoogleNewsQueries(FOCUS_AREA_QUERY_GROUPS[focusArea], {
@@ -64,6 +67,10 @@ export async function fetchFocusAreaNews(): Promise<RawItem[]> {
       logPrefix: `focus-area-news:${focusArea}`,
     });
   }
+  grouped["charlotte-market"] = dedupeItems([
+    ...charlotteDirect,
+    ...grouped["charlotte-market"],
+  ]);
   return selectFocusAreaItems(grouped);
 }
 
