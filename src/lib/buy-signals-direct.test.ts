@@ -15,6 +15,9 @@ vi.mock("@/lib/sources/sec-edgar", () => ({
 vi.mock("@/lib/sources/buy-signal-direct-feeds", () => ({
   fetchBuySignalDirectFeeds: mocks.fetchDirect,
 }));
+vi.mock("@/lib/supabase", () => ({
+  getServiceClient: vi.fn(() => ({})),
+}));
 
 vi.mock("@/lib/organization-resolver", async () => {
   const actual = await vi.importActual<typeof import("@/lib/organization-resolver")>(
