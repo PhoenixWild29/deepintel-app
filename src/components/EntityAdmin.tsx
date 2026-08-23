@@ -27,6 +27,7 @@ import type {
   PropertyKind,
   PropertySportCategory,
   ResolverReviewQueueEntry,
+  RightsTerritory,
 } from "@/types";
 
 // Shape returned by /api/entity-admin/review-queue (matches the
@@ -72,17 +73,18 @@ interface ActivationReviewRow extends ActivationSignal {
   eligible_sponsorships?: ActivationSponsorshipOption[];
 }
 
-interface RightsReviewRow {
+export interface RightsReviewRow {
   id: string;
   ambush_signal_id: string;
   proposed_strength: "weak" | "strong" | "strongest";
   conflict_category: string | null;
   reasoning: string;
-  review_status: "review_pending";
+  review_status: "review_pending" | "confirmed" | "rejected";
+  supersedes_assessment_id: string | null;
   created_at: string;
 }
 
-interface RightsAdminSnapshot {
+export interface RightsAdminSnapshot {
   signals: Array<{
     id: string;
     ambusher: string;
@@ -90,8 +92,40 @@ interface RightsAdminSnapshot {
     grade: "weak" | "strong" | "strongest";
     market: string | null;
   }>;
+  rights_assessments: RightsReviewRow[];
+  rights_territories: RightsTerritory[];
   pending_rights_assessments: RightsReviewRow[];
   diagnostics: { pending_rights_assessment_count: number };
+}
+
+export interface RightsAssessmentCard {
+  signal: RightsAdminSnapshot["signals"][number];
+  history: RightsReviewRow[];
+  supersededIds: Set<string>;
+}
+
+export function buildRightsAssessmentCards(
+  snapshot: RightsAdminSnapshot,
+): RightsAssessmentCard[] {
+  return snapshot.signals.flatMap((signal) => {
+    const history = snapshot.rights_assessments
+      .filter((assessment) => assessment.ambush_signal_id === signal.id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    if (history.length === 0) return [];
+    return [{
+      signal,
+      history,
+      supersededIds: new Set(
+        history
+          .map((assessment) => assessment.supersedes_assessment_id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    }];
+  });
+}
+
+export function marketSelectionValue(value: string): RightsTerritory | null {
+  return value === "" ? null : value as RightsTerritory;
 }
 
 interface EntityAdminProps {
@@ -1255,8 +1289,44 @@ function RightsReviewTab({
   setSnapshot: Dispatch<SetStateAction<RightsAdminSnapshot | null>>;
 }) {
   const [workingId, setWorkingId] = useState<string | null>(null);
+  const [marketDrafts, setMarketDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const signals = new Map(snapshot.signals.map((signal) => [signal.id, signal]));
+  const cards = buildRightsAssessmentCards(snapshot);
+
+  const refreshSnapshot = async () => {
+    const response = await fetch("/api/entity-admin/rights");
+    const body = (await response.json().catch(() => ({}))) as RightsAdminSnapshot & { error?: string };
+    if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+    setSnapshot(body);
+  };
+
+  const saveMarket = async (signalId: string) => {
+    setWorkingId(signalId);
+    setError(null);
+    try {
+      const response = await fetch("/api/entity-admin/rights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_signal_market",
+          signal_id: signalId,
+          market: marketSelectionValue(marketDrafts[signalId] ?? ""),
+        }),
+      });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
+      await refreshSnapshot();
+      setMarketDrafts((current) => {
+        const next = { ...current };
+        delete next[signalId];
+        return next;
+      });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : String(saveError));
+    } finally {
+      setWorkingId(null);
+    }
+  };
 
   const review = async (assessmentId: string, decision: "confirm" | "reject") => {
     setWorkingId(assessmentId);
@@ -1273,18 +1343,7 @@ function RightsReviewTab({
       });
       const body = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`);
-      setSnapshot((current) => current ? {
-        ...current,
-        pending_rights_assessments: current.pending_rights_assessments.filter(
-          (assessment) => assessment.id !== assessmentId
-        ),
-        diagnostics: {
-          ...current.diagnostics,
-          pending_rights_assessment_count: Math.max(
-            0, current.diagnostics.pending_rights_assessment_count - 1
-          ),
-        },
-      } : current);
+      await refreshSnapshot();
     } catch (reviewError) {
       setError(reviewError instanceof Error ? reviewError.message : String(reviewError));
     } finally {
@@ -1306,28 +1365,103 @@ function RightsReviewTab({
         </span>
       </div>
       {error && <div role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</div>}
-      {snapshot.pending_rights_assessments.length === 0 ? (
+      {cards.length === 0 ? (
         <div className="rounded-xl border border-stadium-border bg-stadium-panel p-5 text-sm text-stadium-muted">
-          No current rights assessments await review.
+          No rights assessment history is available.
         </div>
-      ) : snapshot.pending_rights_assessments.map((assessment) => {
-        const signal = signals.get(assessment.ambush_signal_id);
+      ) : cards.map(({ signal, history, supersededIds }) => {
+        const currentAssessment = history.find((assessment) => !supersededIds.has(assessment.id)) ?? history[0];
+        const selectedMarket = marketDrafts[signal.id] ?? signal.market ?? "";
         return (
-          <article key={assessment.id} className="rounded-xl border border-stadium-border bg-stadium-panel p-4">
+          <article key={signal.id} className="rounded-xl border border-stadium-border bg-stadium-panel p-4">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-sm font-semibold text-white">{signal?.ambusher ?? "Unknown brand"}</div>
-                <div className="mt-0.5 text-xs text-stadium-text/60">{signal?.headline ?? assessment.ambush_signal_id}</div>
+                <div className="text-sm font-semibold text-white">{signal.ambusher}</div>
+                <div className="mt-0.5 text-xs text-stadium-text/60">{signal.headline}</div>
               </div>
               <div className="grid grid-cols-2 gap-2 text-right text-[10px] font-display tracking-widest">
-                <div><div className="text-stadium-muted">CONFUSION</div><div className="text-rose-300">{signal?.grade ?? "unknown"}</div></div>
-                <div><div className="text-stadium-muted">RIGHTS</div><div className="text-accent-gold">{assessment.proposed_strength}</div></div>
+                <div><div className="text-stadium-muted">CONFUSION</div><div className="text-rose-300">{signal.grade}</div></div>
+                <div><div className="text-stadium-muted">RIGHTS</div><div className="text-accent-gold">{currentAssessment.proposed_strength}</div></div>
               </div>
             </div>
-            <p className="mt-3 text-xs leading-relaxed text-stadium-text/80">{assessment.reasoning}</p>
-            <div className="mt-3 flex items-center gap-2">
-              <button type="button" disabled={workingId === assessment.id} onClick={() => void review(assessment.id, "confirm")} className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[10px] font-display tracking-widest text-emerald-300 disabled:opacity-50">Confirm rights assessment</button>
-              <button type="button" disabled={workingId === assessment.id} onClick={() => void review(assessment.id, "reject")} className="rounded-lg border border-stadium-border bg-stadium-bg px-3 py-1.5 text-[10px] font-display tracking-widest text-stadium-muted disabled:opacity-50">Reject</button>
+
+            <div className="mt-4 rounded-lg border border-accent-blue/30 bg-accent-blue/5 p-3">
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+                <label className="block">
+                  <span className="text-[10px] font-display uppercase tracking-widest text-stadium-text/60">
+                    Signal market
+                  </span>
+                  <select
+                    aria-label={`Signal market for ${signal.ambusher}`}
+                    value={selectedMarket}
+                    onChange={(event) => setMarketDrafts((current) => ({
+                      ...current,
+                      [signal.id]: event.target.value,
+                    }))}
+                    disabled={workingId !== null}
+                    className="mt-1 w-full rounded-lg border border-stadium-border bg-stadium-bg px-3 py-2 text-xs text-white disabled:opacity-50"
+                  >
+                    <option value="">unknown</option>
+                    {snapshot.rights_territories.map((territory) => (
+                      <option key={territory} value={territory}>
+                        {territory.replace(/_/g, " ")}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void saveMarket(signal.id)}
+                  disabled={workingId !== null || selectedMarket === (signal.market ?? "")}
+                  className="rounded-lg border border-accent-blue/40 bg-accent-blue/10 px-3 py-2 text-[10px] font-display uppercase tracking-widest text-accent-blue disabled:opacity-50"
+                >
+                  {workingId === signal.id ? "Saving…" : "Save market"}
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-amber-200/80">
+                Changing the market immediately reassesses this signal. The current assessment is superseded and a new review-pending row returns to this queue for human review.
+              </p>
+            </div>
+
+            <div className="mt-4 space-y-2">
+              {history.map((assessment) => {
+                const isSuperseded = supersededIds.has(assessment.id);
+                const isCurrentPending = assessment.review_status === "review_pending" && !isSuperseded;
+                return (
+                  <div
+                    key={assessment.id}
+                    className={`rounded-lg border p-3 ${
+                      isCurrentPending
+                        ? "border-accent-gold/40 bg-accent-gold/5"
+                        : "border-stadium-border bg-stadium-bg/50"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-display uppercase tracking-widest">
+                      <span className="text-accent-gold">{assessment.proposed_strength}</span>
+                      <span className={isCurrentPending ? "text-amber-200" : "text-stadium-muted"}>
+                        {assessment.review_status.replace(/_/g, " ")}
+                      </span>
+                      {isSuperseded && (
+                        <span className="rounded border border-stadium-border px-1.5 py-0.5 text-stadium-text/50">
+                          Superseded
+                        </span>
+                      )}
+                      <span className="ml-auto font-mono normal-case tracking-normal text-stadium-text/40">
+                        {fmtTimestamp(assessment.created_at)}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-xs leading-relaxed text-stadium-text/80">
+                      {assessment.reasoning}
+                    </p>
+                    {isCurrentPending && (
+                      <div className="mt-3 flex items-center gap-2">
+                        <button type="button" disabled={workingId !== null} onClick={() => void review(assessment.id, "confirm")} className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[10px] font-display tracking-widest text-emerald-300 disabled:opacity-50">Confirm rights assessment</button>
+                        <button type="button" disabled={workingId !== null} onClick={() => void review(assessment.id, "reject")} className="rounded-lg border border-stadium-border bg-stadium-bg px-3 py-1.5 text-[10px] font-display tracking-widest text-stadium-muted disabled:opacity-50">Reject</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </article>
         );
