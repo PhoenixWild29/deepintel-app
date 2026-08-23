@@ -38,7 +38,7 @@ const directItem: RawItem = {
   source_category: "news",
   source_name: "StadiumDB",
   url: "https://stadiumdb.com/news/new-arena",
-  headline: "Metro Arena renovation and expansion approved",
+  headline: "Metro Arena announces renovation and expansion",
   raw_summary: "Construction on the stadium expansion begins this year.",
   published_at: "2026-08-22T12:00:00.000Z",
 };
