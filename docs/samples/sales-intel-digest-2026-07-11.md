@@ -7,6 +7,7 @@ Generated for 2026-07-11. Internal delivery is controlled by the digest email ga
 digest_provenance:
 items_scored: 3
 buy_signals_qualified: 1
+buy_signals_new: 1
 source_count: acc_news, 1
 source_count: nba_pr, 2
 disabled_source: google news rss, disabled, robots.txt disallows /rss/search

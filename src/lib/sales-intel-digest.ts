@@ -37,6 +37,7 @@ export type CitedDigestLine = {
 export type DigestProvenanceSummary = {
   itemsScored: number;
   buySignalsQualified: number;
+  buySignalsNew: number;
   sourceCounts: Array<{ source: string; count: number }>;
   disabledSources: Array<{ source: string; reason: string }>;
 };
@@ -124,6 +125,7 @@ function renderFocusAreas(
 const EMPTY_PROVENANCE_SUMMARY: DigestProvenanceSummary = {
   itemsScored: 0,
   buySignalsQualified: 0,
+  buySignalsNew: 0,
   sourceCounts: [],
   disabledSources: [],
 };
@@ -157,11 +159,25 @@ function sourceCounts(rows: readonly Record<string, unknown>[]): DigestProvenanc
     .map(([source, count]) => ({ source, count }));
 }
 
-function buySignalsTableUnavailable(error: { message?: string } | null | undefined): boolean {
-  return Boolean(
-    error
-    && /buy_signals.*(does not exist|schema cache)|relation.*buy_signals/i.test(error.message ?? ""),
-  );
+function numberFromSummary(summary: unknown, key: string): number | null {
+  if (!summary || typeof summary !== "object") return null;
+  const value = (summary as Record<string, unknown>)[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function buySignalsQualifiedFromCronRuns(rows: readonly Record<string, unknown>[]): number {
+  return rows.reduce((total, row) => {
+    const summary = row.summary;
+    return total
+      + (numberFromSummary(summary, "selected")
+        ?? numberFromSummary(summary, "detected")
+        ?? numberFromSummary(summary, "inserted")
+        ?? 0);
+  }, 0);
+}
+
+function buySignalsNewFromCronRuns(rows: readonly Record<string, unknown>[]): number {
+  return rows.reduce((total, row) => total + (numberFromSummary(row.summary, "inserted") ?? 0), 0);
 }
 
 export async function collectDigestProvenanceSummary(
@@ -170,29 +186,35 @@ export async function collectDigestProvenanceSummary(
 ): Promise<DigestProvenanceSummary> {
   const { getServiceClient } = await import("@/lib/supabase");
   const supa = getServiceClient();
-  const [itemsResult, buySignalsCountResult] = await Promise.all([
+  const [itemsResult, buySignalRunsResult] = await Promise.all([
     supa
       .from("items")
       .select("source")
       .not("reasoned_at", "is", null)
-      .gte("published_at", windowStart)
-      .lte("published_at", windowEnd),
+      .gte("reasoned_at", windowStart)
+      .lte("reasoned_at", windowEnd),
     supa
-      .from("buy_signals")
-      .select("id", { count: "exact", head: true })
-      .gte("published_at", windowStart)
-      .lte("published_at", windowEnd),
+      .from("cron_runs")
+      .select("summary")
+      .eq("job", "refresh-buy-signals")
+      .eq("ok", true)
+      .gte("finished_at", windowStart)
+      .lte("finished_at", windowEnd),
   ]);
 
   if (itemsResult.error) throw new Error(`Digest provenance query failed: ${itemsResult.error.message}`);
-  const buySignalsUnavailable = buySignalsTableUnavailable(buySignalsCountResult.error);
-  if (buySignalsCountResult.error && !buySignalsUnavailable) {
-    throw new Error(`Digest buy-signals count query failed: ${buySignalsCountResult.error.message}`);
+  if (buySignalRunsResult.error) {
+    throw new Error(`Digest buy-signals health query failed: ${buySignalRunsResult.error.message}`);
   }
 
   return {
     itemsScored: itemsResult.data?.length ?? 0,
-    buySignalsQualified: buySignalsUnavailable ? 0 : buySignalsCountResult.count ?? 0,
+    buySignalsQualified: buySignalsQualifiedFromCronRuns(
+      (buySignalRunsResult.data ?? []) as Record<string, unknown>[],
+    ),
+    buySignalsNew: buySignalsNewFromCronRuns(
+      (buySignalRunsResult.data ?? []) as Record<string, unknown>[],
+    ),
     sourceCounts: sourceCounts((itemsResult.data ?? []) as Record<string, unknown>[]),
     disabledSources: collectDigestDisabledSources(),
   };
@@ -206,6 +228,7 @@ export function renderDigestProvenanceBlock(
     "digest_provenance:",
     `items_scored: ${data.itemsScored}`,
     `buy_signals_qualified: ${data.buySignalsQualified}`,
+    `buy_signals_new: ${data.buySignalsNew}`,
   ];
 
   if (data.sourceCounts.length) {
