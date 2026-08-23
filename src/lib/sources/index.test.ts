@@ -64,7 +64,10 @@ const noStoredItems = async (externalIds: readonly string[]) => ({
   checked: externalIds.length,
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 describe("source admission controls", () => {
   it("never lowers a source cap below its value before this PR", () => {
@@ -253,6 +256,32 @@ describe("source admission controls", () => {
 });
 
 describe("production source registry", () => {
+  it("defaults every pure Google News lane off without disabling other required sources", () => {
+    vi.stubEnv("GOOGLE_NEWS_RSS_ENABLED", "0");
+    const byName = new Map(SOURCE_AGENTS.map((agent) => [agent.name, agent]));
+
+    for (const name of [
+      "google_news",
+      "anchor_sponsor_news",
+      "focus_area_news",
+      "competitor_intel_news",
+    ]) {
+      expect(byName.get(name)?.enabled?.(), name).toBe(false);
+      expect(byName.get(name)?.disabledReason, name).toContain("robots.txt");
+    }
+
+    for (const name of [
+      "sec_edgar",
+      "federal_register",
+      "reddit",
+      "pr_newswire",
+      "hackernews",
+      "sports_tech_investments",
+    ]) {
+      expect(byName.get(name)?.enabled?.() ?? true, name).toBe(true);
+    }
+  });
+
   it("retains every registered source exactly once", () => {
     const names = SOURCE_AGENTS.map((agent) => agent.name);
     expect(new Set(names).size).toBe(names.length);

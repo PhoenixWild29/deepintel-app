@@ -41,6 +41,7 @@ DeepIntel is the live per-person intelligence platform defined in `DeepIntel_Def
      | `SUPABASE_SERVICE_ROLE_KEY` | Yes | Server-only API route access; never expose to client code. |
      | `ANTHROPIC_API_KEY` | Yes | Claude calls for reasoning and generation. |
      | `CRON_SECRET` | Yes | Bearer token for cron/admin routes and detailed health output. |
+     | `GOOGLE_NEWS_RSS_ENABLED` | Optional | Defaults off because `/rss/search` is disallowed by Google News robots. Set to `1` only after compliant access is established. |
      | `OPENAI_API_KEY` | Optional | Embeddings for semantic search; search falls back when omitted. |
      | `ALERT_WEBHOOK_URL` | Optional | Slack/Discord-compatible cron failure alerts. |
      | `ANTHROPIC_MODEL` | Optional | Override for the default Claude model. |
@@ -78,7 +79,8 @@ See `SETUP.md` for the verbose walkthrough.
 ## What's wired in v0.1
 
 - ✅ Multi-persona UI (Steve / Dave / Sarah / Jason / Ryan / Michael) backed by real Supabase Auth
-- ✅ Seven live source agents (Google News, SEC EDGAR, Federal Register, Reddit, PR Newswire, HackerNews, Sports Tech Investments) — all free
+- ✅ Public source agents for SEC EDGAR, Federal Register, Reddit, PR Newswire, HackerNews, Sports Tech Investments, and other direct feeds
+- ⏸️ Google News RSS lanes retained but disabled by default for robots compliance; `/api/health` exposes their state
 - ✅ Claude-powered reasoner: severity, action, persona-relevance scoring
 - ✅ Two Vercel Crons: source refresh every 4 hours, deal-maintenance daily at 09:00 UTC
 - ✅ Supabase storage for items + briefings + profiles + accounts + deals + comms history + oversight flags + regenerated artifacts + strategy versions

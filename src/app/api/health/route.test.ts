@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const { getCronHealthMock } = vi.hoisted(() => ({ getCronHealthMock: vi.fn() }));
@@ -20,6 +20,7 @@ const baseJob = {
 
 describe("GET /api/health failure_reason", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("includes human-readable failure_reason for an unhealthy job", async () => {
     getCronHealthMock.mockResolvedValue({ jobs: [{
@@ -70,5 +71,27 @@ describe("GET /api/health failure_reason", () => {
     expect(body.jobs[0].failure_reason).toBe(
       "Anthropic API authentication failed, check the Anthropic API key and Anthropic console"
     );
+  });
+
+  it("exposes the default-off Google News RSS state without changing job health", async () => {
+    vi.stubEnv("GOOGLE_NEWS_RSS_ENABLED", "0");
+    getCronHealthMock.mockResolvedValue({ jobs: [{
+      ...baseJob,
+      status: "healthy",
+      minutes_since_success: 5,
+      errors: 0,
+    }] });
+
+    const response = await GET(new NextRequest("https://example.test/api/health"));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.sources.google_news_rss).toMatchObject({
+      enabled: false,
+      status: "disabled",
+      env_var: "GOOGLE_NEWS_RSS_ENABLED",
+    });
+    expect(body.sources.google_news_rss.affected_lanes).toContain("buy_signals_news");
   });
 });
