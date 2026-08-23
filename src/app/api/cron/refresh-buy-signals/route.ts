@@ -35,6 +35,7 @@ async function handle(request: NextRequest) {
         inserted: result.inserted,
         skipped_existing: result.skipped_existing,
         query_yields: result.query_yields,
+        organization_resolution: result.organization_resolution,
       },
       startedAtMs: startedAt,
     });
@@ -48,6 +49,7 @@ async function handle(request: NextRequest) {
       skipped_existing: result.skipped_existing,
       errors: result.errors,
       query_yields: result.query_yields,
+      organization_resolution: result.organization_resolution,
       ...(result.sample_error ? { sample_error: result.sample_error } : {}),
     }, { status: ok ? 200 : 500 });
   } catch (error: unknown) {

@@ -15,6 +15,19 @@ vi.mock("@/lib/sources/sec-edgar", () => ({
 vi.mock("@/lib/sources/buy-signal-direct-feeds", () => ({
   fetchBuySignalDirectFeeds: mocks.fetchDirect,
 }));
+vi.mock("@/lib/supabase", () => ({
+  getServiceClient: vi.fn(() => ({})),
+}));
+
+vi.mock("@/lib/organization-resolver", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/organization-resolver")>(
+    "@/lib/organization-resolver",
+  );
+  return {
+    ...actual,
+    loadOrganizationRegistry: vi.fn(async () => ({ candidates: [], errors: 0 })),
+  };
+});
 
 import {
   BUY_SIGNALS_MAX_PER_RUN,
@@ -28,7 +41,7 @@ const directItem: RawItem = {
   source_category: "news",
   source_name: "StadiumDB",
   url: "https://stadiumdb.com/news/new-arena",
-  headline: "Metro Arena renovation and expansion approved",
+  headline: "Metro Arena announces renovation and expansion",
   raw_summary: "Construction on the stadium expansion begins this year.",
   published_at: "2026-08-22T12:00:00.000Z",
 };
@@ -50,9 +63,12 @@ describe("buy-signals direct-feed pipeline", () => {
     expect(result.signals).toHaveLength(1);
     expect(result.signals[0]).toMatchObject({
       signal_type: "venue_project",
+      organization: null,
+      organization_alias: "Metro Arena",
       source_name: "StadiumDB",
       source_url: "https://stadiumdb.com/news/new-arena",
     });
+    expect(result.organization_resolution.unresolved_alias).toBe(1);
     expect(result.query_yields["direct:stadiumdb"]).toEqual({ fetched: 1, qualifying: 1 });
     expect(result.fetched).toBe(1);
     expect(result.detected).toBe(1);

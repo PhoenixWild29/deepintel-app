@@ -9,6 +9,7 @@ import {
   renderSalesIntelDigest,
   type DigestSections,
 } from "@/lib/sales-intel-digest";
+import { buildHotLeadGroups } from "@/lib/hot-leads";
 import {
   internalOrSeededProvenance,
   publicPublishedProvenance,
@@ -264,6 +265,33 @@ describe("renderSalesIntelDigest", () => {
       "## Renewals due and overdue",
       "## Venue opportunities",
     ]);
+  });
+
+  it("changes only Buy signals and Hot leads when organization metadata changes", () => {
+    const before = renderSalesIntelDigest("2026-08-03", sections()).markdown;
+    const after = renderSalesIntelDigest("2026-08-03", sections({
+      buySignals: [{
+        text: "[venue_project] Organization: Unresolved | Extracted surface form (not canonical): Broncos | Broncos eye 2027 for new stadium groundbreaking",
+        sourceName: "Yahoo Sports",
+        date: "2026-08-02",
+        provenance: publicFixture(),
+      }],
+      hotLeads: buildHotLeadGroups([{
+        signal_type: "venue_project",
+        organization: null,
+        organization_alias: "Broncos",
+        what_happened: "Broncos eye 2027 for new stadium groundbreaking",
+        source_name: "Yahoo Sports",
+        source_url: "https://example.com/broncos",
+        published_at: "2026-08-02T10:00:00.000Z",
+      }]),
+    })).markdown;
+    const withoutOrganizationSections = (markdown: string) => markdown.replace(
+      /## Buy signals[\s\S]*?(?=## Top to Act On)/,
+      "",
+    );
+
+    expect(withoutOrganizationSections(after)).toBe(withoutOrganizationSections(before));
   });
 
   it("keeps all non-URL markdown, counts, item sets, and item order invariant across provenance values", () => {

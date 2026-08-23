@@ -17,6 +17,7 @@ import {
   type DigestItemProvenanceBySection,
   type ItemProvenance,
 } from "@/lib/digest-provenance";
+import { renderBuySignalOrganization } from "@/lib/buy-signals";
 import {
   DIGEST_RECOVERY_WINDOW_HOURS,
   SALES_PERSONAS,
@@ -261,10 +262,10 @@ export function collectDigestItemProvenance(sections: DigestSections): DigestIte
     sponsorship_detections: citedProvenance(sections.sponsorships),
     buy_signals: citedProvenance(sections.buySignals),
     hot_leads: sections.hotLeads.flatMap((group) => group.signals.map((signal) => withRenderedItem(
-      `Organization: ${group.organization} | [${signal.signalType}] ${signal.whatHappened}`,
+      `${group.isCanonical ? "Organization" : "Unresolved organization alias (not canonical)"}: ${group.organization} | [${signal.signalType}] ${signal.whatHappened}`,
       publicPublishedProvenance(
         signal.sourceUrl,
-        filingPublisher(signal.signalType, group.organization, signal.sourceName),
+        filingPublisher(signal.signalType, group.canonicalOrganization ?? group.organization, signal.sourceName),
       ),
     ))),
     recommended_actions: citedProvenance(sections.recommendedActions),
@@ -490,7 +491,7 @@ export async function collectSalesIntelDigestSections(
       .limit(20),
     supa
       .from("buy_signals")
-      .select("signal_type, organization, what_happened, source_name, source_url, published_at, relevant_passage, created_at")
+      .select("signal_type, organization, organization_alias, what_happened, source_name, source_url, published_at, relevant_passage, created_at")
       .gte("published_at", windowStart)
       .lte("published_at", windowEnd)
       .order("published_at", { ascending: false })
@@ -681,7 +682,10 @@ export async function collectSalesIntelDigestSections(
       };
     }),
     buySignals: ((buySignalsResult.data ?? []) as Record<string, unknown>[]).map((row) => ({
-      text: `[${String(row.signal_type)}] Organization: ${String(row.organization ?? "")} | ${String(row.what_happened)}${row.relevant_passage ? ` | Passage: ${String(row.relevant_passage)}` : ""}`,
+      text: `[${String(row.signal_type)}] ${renderBuySignalOrganization({
+        organization: typeof row.organization === "string" ? row.organization : null,
+        organization_alias: typeof row.organization_alias === "string" ? row.organization_alias : null,
+      })} | ${String(row.what_happened)}${row.relevant_passage ? ` | Passage: ${String(row.relevant_passage)}` : ""}`,
       sourceName: String(row.source_name || "Unknown source"),
       date: day(row.published_at as string | null, day(row.created_at as string | null, digestDate)),
       provenance: buySignalProvenance(row),
