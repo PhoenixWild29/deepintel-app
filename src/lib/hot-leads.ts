@@ -1,4 +1,4 @@
-import { digestPublicUrlSuffix } from "@/lib/digest-public-url";
+import { canonicalDigestPublicUrl, digestPublicUrlSuffix } from "@/lib/digest-public-url";
 
 export type HotLeadSeverity = "high" | "medium" | "low";
 
@@ -43,16 +43,7 @@ const SEVERITY_RANK: Record<HotLeadSeverity, number> = {
 };
 
 export function normalizeHotLeadSourceUrl(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) return "";
-  try {
-    const parsed = new URL(trimmed);
-    parsed.hash = "";
-    if (parsed.pathname.length > 1) parsed.pathname = parsed.pathname.replace(/\/+$/, "");
-    return parsed.toString();
-  } catch {
-    return trimmed;
-  }
+  return canonicalDigestPublicUrl(value);
 }
 
 function timestamp(value: string): number {
@@ -94,7 +85,7 @@ export function buildHotLeadGroups(
       signalType: row.signal_type,
       whatHappened: row.what_happened,
       sourceName: row.source_name,
-      sourceUrl: row.source_url,
+      sourceUrl,
       publishedAt: row.published_at || row.created_at || "",
       severity: severityFor(row.signal_type),
     });
