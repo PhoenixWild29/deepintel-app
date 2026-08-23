@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { itemFocusAreas, renderSalesIntelDigest, type DigestSections } from "@/lib/sales-intel-digest";
+import {
+  collectDigestDisabledSources,
+  itemFocusAreas,
+  renderDigestProvenanceBlock,
+  renderSalesIntelDigest,
+  type DigestSections,
+} from "@/lib/sales-intel-digest";
 import {
   internalOrSeededProvenance,
   publicPublishedProvenance,
@@ -15,6 +21,17 @@ function sections(overrides: Partial<DigestSections> = {}): DigestSections {
   return {
     briefingNarrative: "What matters today: act on the partner signal and monitor the renewal.",
     briefingNarrativeProvenance: internalFixture(),
+    provenanceSummary: {
+      itemsScored: 3,
+      buySignalsQualified: 1,
+      sourceCounts: [
+        { source: "acc_news", count: 1 },
+        { source: "nba_pr", count: 2 },
+      ],
+      disabledSources: [
+        { source: "google news rss", reason: "robots.txt disallows /rss/search" },
+      ],
+    },
     topItems: [{ text: "[HIGH] Fixture: WNBA partner activation expands", sourceName: "NBA PR", date: "2026-07-11", provenance: publicFixture() }],
     sponsorships: [{ text: "Fixture Brand x Fixture Arena | Review: pending", sourceName: "GlobeNewswire Sports", date: "2026-07-10", provenance: internalFixture() }],
     buySignals: [],
@@ -33,6 +50,8 @@ function sections(overrides: Partial<DigestSections> = {}): DigestSections {
 }
 
 describe("renderSalesIntelDigest", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("maps sales personas and source tags into the three focus areas", () => {
     expect(itemFocusAreas({ persona_relevance: ["ryan"] })).toEqual(["charlotte-market"]);
     expect(itemFocusAreas({ persona_relevance: ["dave"] })).toEqual(["college-athletics"]);
@@ -46,6 +65,59 @@ describe("renderSalesIntelDigest", () => {
       .replace(/^<!--.*?-->\r?\n\r?\n/s, "")
       .replace(/\r\n/g, "\n");
     expect(sample).toBe(rendered.markdown);
+  });
+
+  it("renders the digest provenance block after the generated date and before the narrative", () => {
+    const result = renderSalesIntelDigest("2026-07-11", sections());
+    const expected = [
+      "Generated for 2026-07-11. Internal delivery is controlled by the digest email gate.",
+      "",
+      "digest_provenance:",
+      "items_scored: 3",
+      "buy_signals_qualified: 1",
+      "source_count: acc_news, 1",
+      "source_count: nba_pr, 2",
+      "disabled_source: google news rss, disabled, robots.txt disallows /rss/search",
+      "",
+      "## Briefing narrative",
+    ].join("\n");
+
+    expect(result.markdown).toContain(expected);
+  });
+
+  it("keeps existing digest rendering below the provenance block byte-identical", () => {
+    const before = renderSalesIntelDigest("2026-07-11", sections()).markdown;
+    const after = renderSalesIntelDigest("2026-07-11", sections({
+      provenanceSummary: {
+        itemsScored: 99,
+        buySignalsQualified: 42,
+        sourceCounts: [{ source: "different_source", count: 99 }],
+        disabledSources: [],
+      },
+    })).markdown;
+    const fromNarrative = (markdown: string) => markdown.slice(markdown.indexOf("## Briefing narrative"));
+
+    expect(fromNarrative(after)).toBe(fromNarrative(before));
+  });
+
+  it("uses stable fallback lines when no provenance facts are present", () => {
+    expect(renderDigestProvenanceBlock(undefined)).toEqual([
+      "digest_provenance:",
+      "items_scored: 0",
+      "buy_signals_qualified: 0",
+      "source_count: none, 0",
+      "disabled_source: none",
+      "",
+    ]);
+  });
+
+  it("derives disabled source lines from the same health data exposed by /api/health", () => {
+    vi.stubEnv("GOOGLE_NEWS_RSS_ENABLED", "0");
+
+    expect(collectDigestDisabledSources()).toContainEqual({
+      source: "google news rss",
+      reason: "robots.txt disallows /rss/search",
+    });
   });
 
   it("renders enrichment sections, FOR routing, review state, and demo caveats", () => {
