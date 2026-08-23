@@ -256,14 +256,13 @@ describe("source admission controls", () => {
 });
 
 describe("production source registry", () => {
-  it("defaults every pure Google News lane off without disabling other required sources", () => {
+  it("defaults pure Google lanes off while the direct focus-area lane remains enabled", () => {
     vi.stubEnv("GOOGLE_NEWS_RSS_ENABLED", "0");
     const byName = new Map(SOURCE_AGENTS.map((agent) => [agent.name, agent]));
 
     for (const name of [
       "google_news",
       "anchor_sponsor_news",
-      "focus_area_news",
       "competitor_intel_news",
     ]) {
       expect(byName.get(name)?.enabled?.(), name).toBe(false);
@@ -277,9 +276,12 @@ describe("production source registry", () => {
       "pr_newswire",
       "hackernews",
       "sports_tech_investments",
+      "focus_area_news",
     ]) {
       expect(byName.get(name)?.enabled?.() ?? true, name).toBe(true);
     }
+
+    expect(byName.get("focus_area_news")).toMatchObject({ cap: 9, priority: 1 });
   });
 
   it("retains every registered source exactly once", () => {
