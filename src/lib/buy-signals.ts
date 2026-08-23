@@ -9,6 +9,7 @@ import {
   SEC_EDGAR_USER_AGENT,
   fetchSecSubmissions,
 } from "@/lib/sources/sec-edgar";
+import { fetchBuySignalDirectFeeds } from "@/lib/sources/buy-signal-direct-feeds";
 
 export const BUY_SIGNAL_TYPES = [
   "executive_move",
@@ -125,6 +126,15 @@ const MAX_FILINGS_PER_COMPANY = 3;
 const MAX_PASSAGES_PER_FILING = 2;
 const SEC_TIMEOUT_MS = 12_000;
 const DEDUP_BATCH = 20;
+
+function dedupeBuySignals(signals: readonly BuySignal[]): BuySignal[] {
+  const seen = new Set<string>();
+  return signals.filter((signal) => {
+    if (seen.has(signal.external_id)) return false;
+    seen.add(signal.external_id);
+    return true;
+  });
+}
 
 export interface BuySignal {
   external_id: string;
@@ -252,6 +262,14 @@ export function detectNewsBuySignal(item: RawItem, query: BuySignalQuery): BuySi
     query_key: query.key,
     query_text: query.q,
   };
+}
+
+export function detectDirectBuySignals(items: readonly RawItem[]): BuySignal[] {
+  return dedupeBuySignals(BUY_SIGNAL_QUERIES.flatMap((query) =>
+    items
+      .map((item) => detectNewsBuySignal(item, query))
+      .filter((signal): signal is BuySignal => signal !== null),
+  ));
 }
 
 function decodeHtml(value: string): string {
@@ -387,6 +405,21 @@ async function fetchNewsSignals(now: Date): Promise<{
     fetched += items.length;
     signals.push(...qualifying);
     yields[query.key] = { fetched: items.length, qualifying: qualifying.length };
+  }
+
+  const directFeeds = await fetchBuySignalDirectFeeds();
+  for (const feed of directFeeds) {
+    const recentItems = feed.items.filter((item) => {
+      const publishedAt = new Date(item.published_at).getTime();
+      return Number.isFinite(publishedAt) && publishedAt >= cutoff;
+    });
+    const uniqueQualifying = detectDirectBuySignals(recentItems);
+    fetched += feed.items.length;
+    signals.push(...uniqueQualifying);
+    yields[`direct:${feed.key}`] = {
+      fetched: feed.items.length,
+      qualifying: uniqueQualifying.length,
+    };
   }
   return { signals, yields, fetched };
 }
