@@ -16,6 +16,7 @@ import {
   extractFilingPassages,
   filingPassageToSignal,
   renderBuySignals,
+  renderBuySignalOrganization,
   selectBuySignals,
   type BuySignal,
   type BuySignalQuery,
@@ -47,6 +48,7 @@ function signal(type: BuySignal["signal_type"], index: number): BuySignal {
     external_id: `${type}:${index}`,
     signal_type: type,
     organization: index % 2 ? null : `Organization ${index}`,
+    organization_alias: index % 2 ? null : `Organization ${index}`,
     what_happened: `Event ${index}`,
     source_name: "Fixture News",
     source_url: `https://example.com/${type}/${index}`,
@@ -134,8 +136,23 @@ describe("buy-signals detection", () => {
       raw("New arena construction approved"),
       query("venue_project"),
     );
-    expect(unresolved).toMatchObject({ signal_type: "venue_project", organization: null });
+    expect(unresolved).toMatchObject({
+      signal_type: "venue_project",
+      organization: null,
+      organization_alias: null,
+    });
     expect(renderBuySignals([unresolved!])).toContain("Organization:  | New arena construction approved");
+  });
+
+  it("renders canonical names and unresolved aliases without hiding either signal", () => {
+    expect(renderBuySignalOrganization({
+      organization: "Wells Fargo",
+      organization_alias: "Wells Fargo & Company",
+    })).toBe("Organization: Wells Fargo | Extracted surface form: Wells Fargo & Company");
+    expect(renderBuySignalOrganization({
+      organization: null,
+      organization_alias: "Broncos",
+    })).toBe("Organization: Unresolved | Extracted surface form (not canonical): Broncos");
   });
 
   it("does not duplicate competitor product launches in the brand product lane", () => {

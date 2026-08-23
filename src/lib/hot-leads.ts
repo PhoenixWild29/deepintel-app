@@ -5,6 +5,7 @@ export type HotLeadSeverity = "high" | "medium" | "low";
 export interface HotLeadInput {
   signal_type: string;
   organization: string | null;
+  organization_alias?: string | null;
   what_happened: string;
   source_name: string;
   source_url: string;
@@ -19,10 +20,13 @@ export interface HotLeadSignal {
   sourceUrl: string;
   publishedAt: string;
   severity: HotLeadSeverity;
+  organizationAlias: string | null;
 }
 
 export interface HotLeadGroup {
   organization: string;
+  canonicalOrganization: string | null;
+  isCanonical: boolean;
   signals: HotLeadSignal[];
 }
 
@@ -74,13 +78,21 @@ export function buildHotLeadGroups(
   const groups = new Map<string, HotLeadGroup>();
 
   for (const row of rows) {
-    const organization = row.organization?.trim();
+    const canonicalOrganization = row.organization?.trim() || null;
+    const organizationAlias = row.organization_alias?.trim() || null;
+    const organization = canonicalOrganization || organizationAlias;
     if (!organization) continue;
     const sourceUrl = normalizeHotLeadSourceUrl(row.source_url);
     if (sourceUrl && sponsorshipUrls.has(sourceUrl)) continue;
 
-    const key = organization.toLocaleLowerCase();
-    const group = groups.get(key) ?? { organization, signals: [] };
+    const isCanonical = Boolean(canonicalOrganization);
+    const key = `${isCanonical ? "canonical" : "unresolved-alias"}:${organization.toLocaleLowerCase()}`;
+    const group = groups.get(key) ?? {
+      organization,
+      canonicalOrganization,
+      isCanonical,
+      signals: [],
+    };
     group.signals.push({
       signalType: row.signal_type,
       whatHappened: row.what_happened,
@@ -88,6 +100,7 @@ export function buildHotLeadGroups(
       sourceUrl,
       publishedAt: row.published_at || row.created_at || "",
       severity: severityFor(row.signal_type),
+      organizationAlias,
     });
     groups.set(key, group);
   }
@@ -119,10 +132,17 @@ export function renderHotLeadsBlock(
   }
 
   for (const group of groups) {
-    rows.push(`**Organization: ${group.organization}**`);
+    rows.push(group.isCanonical
+      ? `**Organization: ${group.organization}**`
+      : `**Unresolved organization alias (not canonical): ${group.organization}**`);
     for (const signal of group.signals) {
+      const alias = group.isCanonical
+        && signal.organizationAlias
+        && signal.organizationAlias.toLocaleLowerCase() !== group.organization.toLocaleLowerCase()
+        ? ` | Extracted surface form: ${signal.organizationAlias}`
+        : "";
       rows.push(
-        `  - [${signal.signalType}] ${signal.whatHappened} - Source: ${signal.sourceName}; Date: ${day(signal.publishedAt, digestDate)}${digestPublicUrlSuffix(signal.sourceUrl)}`,
+        `  - [${signal.signalType}] ${signal.whatHappened}${alias} - Source: ${signal.sourceName}; Date: ${day(signal.publishedAt, digestDate)}${digestPublicUrlSuffix(signal.sourceUrl)}`,
       );
     }
   }

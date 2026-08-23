@@ -10,6 +10,7 @@ function signal(overrides: Partial<HotLeadInput> = {}): HotLeadInput {
   return {
     signal_type: "product_launch",
     organization: "Acme Sports",
+    organization_alias: "Acme Sports",
     what_happened: "launched a new service",
     source_name: "Example News",
     source_url: "https://example.com/acme-launch",
@@ -58,13 +59,64 @@ describe("hot leads", () => {
 
   it("renders the honest empty state and excludes unresolved organizations", () => {
     const groups = buildHotLeadGroups([
-      signal({ organization: null }),
-      signal({ organization: "   ", source_url: "https://example.com/blank" }),
+      signal({ organization: null, organization_alias: null }),
+      signal({ organization: "   ", organization_alias: "   ", source_url: "https://example.com/blank" }),
     ]);
 
     expect(groups).toEqual([]);
     expect(renderHotLeadsBlock("2026-08-02", groups).join("\n")).toContain(
       "No resolved-organization buy signals in this window. - Source: DeepIntel digest window; Date: 2026-08-02",
+    );
+  });
+
+  it("retains an unresolved extracted alias in a separately labeled group", () => {
+    const groups = buildHotLeadGroups([signal({
+      organization: null,
+      organization_alias: "Broncos",
+      signal_type: "venue_project",
+      what_happened: "Broncos eye 2027 for new stadium groundbreaking",
+    })]);
+    const rendered = renderHotLeadsBlock("2026-08-03", groups).join("\n");
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      organization: "Broncos",
+      canonicalOrganization: null,
+      isCanonical: false,
+    });
+    expect(rendered).toContain("**Unresolved organization alias (not canonical): Broncos**");
+    expect(hotLeadCount(groups)).toBe(1);
+  });
+
+  it("merges canonical groups while preserving recency ordering and both distinct URLs", () => {
+    const groups = buildHotLeadGroups([
+      signal({
+        organization: "Denver Broncos",
+        organization_alias: "Broncos",
+        signal_type: "filing_mention",
+        what_happened: "reported stadium planning expense",
+        source_url: "https://example.com/broncos-new",
+        published_at: "2026-08-03T10:00:00.000Z",
+      }),
+      signal({
+        organization: "Denver Broncos",
+        organization_alias: "Denver Broncos",
+        signal_type: "venue_project",
+        what_happened: "opened a stadium planning process",
+        source_url: "https://example.com/broncos-old",
+        published_at: "2026-08-02T10:00:00.000Z",
+      }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].organization).toBe("Denver Broncos");
+    expect(groups[0].signals.map((entry) => entry.whatHappened)).toEqual([
+      "reported stadium planning expense",
+      "opened a stadium planning process",
+    ]);
+    expect(groups[0].signals).toHaveLength(2);
+    expect(renderHotLeadsBlock("2026-08-03", groups).join("\n")).toContain(
+      "Extracted surface form: Broncos",
     );
   });
 

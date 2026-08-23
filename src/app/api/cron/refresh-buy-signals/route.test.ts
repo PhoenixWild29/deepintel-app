@@ -31,6 +31,15 @@ describe("refresh-buy-signals cron route", () => {
       skipped_existing: 0,
       errors: 0,
       duration_ms: 1234,
+      organization_resolution: {
+        canonical: 1,
+        unresolved_alias: 0,
+        not_extracted: 0,
+        model_invoked: 0,
+        model_accepted: 0,
+        model_rejected: 0,
+        registry_errors: 0,
+      },
     });
   });
 

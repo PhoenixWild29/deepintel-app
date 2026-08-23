@@ -10,6 +10,16 @@ import {
   fetchSecSubmissions,
 } from "@/lib/sources/sec-edgar";
 import { fetchBuySignalDirectFeeds } from "@/lib/sources/buy-signal-direct-feeds";
+import {
+  addResolutionMetric,
+  emptyOrganizationResolutionMetrics,
+  loadOrganizationRegistry,
+  normalizeOrganizationName,
+  resolveCanonicalOrganization,
+  type OrganizationCandidate,
+  type OrganizationResolutionContext,
+  type OrganizationResolutionMetrics,
+} from "@/lib/organization-resolver";
 
 export const BUY_SIGNAL_TYPES = [
   "executive_move",
@@ -140,6 +150,7 @@ export interface BuySignal {
   external_id: string;
   signal_type: BuySignalType;
   organization: string | null;
+  organization_alias: string | null;
   what_happened: string;
   source_name: string;
   source_url: string;
@@ -159,6 +170,7 @@ export interface BuySignalRunResult {
   skipped_existing: number;
   errors: number;
   duration_ms: number;
+  organization_resolution: OrganizationResolutionMetrics;
   sample_error?: string;
 }
 
@@ -253,7 +265,8 @@ export function detectNewsBuySignal(item: RawItem, query: BuySignalQuery): BuySi
   return {
     external_id: `${query.signalType}:${item.external_id}`,
     signal_type: query.signalType,
-    organization: resolveOrganization(headline),
+    organization: null,
+    organization_alias: resolveOrganization(headline),
     what_happened: headline,
     source_name: item.source_name || item.source,
     source_url: item.url,
@@ -325,7 +338,8 @@ export function filingPassageToSignal(input: {
   return {
     external_id: `filing_mention:${input.accession}:${input.passageIndex}:${passageHash}`,
     signal_type: "filing_mention",
-    organization: input.company,
+    organization: null,
+    organization_alias: input.company,
     what_happened: `${input.company} ${input.form} discusses sponsorship, advertising, or marketing spend`,
     source_name: "SEC EDGAR",
     source_url: input.sourceUrl,
@@ -380,7 +394,30 @@ async function fetchFilingSignals(now: Date): Promise<BuySignal[]> {
   return signals;
 }
 
-async function fetchNewsSignals(now: Date): Promise<{
+async function canonicalizeSignal(
+  signal: BuySignal,
+  context: OrganizationResolutionContext,
+  registry: readonly OrganizationCandidate[],
+  metrics: OrganizationResolutionMetrics,
+): Promise<BuySignal> {
+  const resolution = await resolveCanonicalOrganization(
+    signal.organization_alias,
+    context,
+    registry,
+  );
+  addResolutionMetric(metrics, resolution);
+  return {
+    ...signal,
+    organization: resolution.organization,
+    organization_alias: resolution.organizationAlias,
+  };
+}
+
+async function fetchNewsSignals(
+  now: Date,
+  registry: readonly OrganizationCandidate[],
+  metrics: OrganizationResolutionMetrics,
+): Promise<{
   signals: BuySignal[];
   yields: Record<string, { fetched: number; qualifying: number }>;
   fetched: number;
@@ -395,13 +432,20 @@ async function fetchNewsSignals(now: Date): Promise<{
       source: "buy_signals_news",
       logPrefix: `buy-signals:${query.key}`,
     });
-    const qualifying = items
-      .filter((item) => {
-        const publishedAt = new Date(item.published_at).getTime();
-        return Number.isFinite(publishedAt) && publishedAt >= cutoff;
-      })
-      .map((item) => detectNewsBuySignal(item, query))
-      .filter((signal): signal is BuySignal => signal !== null);
+    const qualifying: BuySignal[] = [];
+    for (const item of items) {
+      const publishedAt = new Date(item.published_at).getTime();
+      if (!Number.isFinite(publishedAt) || publishedAt < cutoff) continue;
+      const detected = detectNewsBuySignal(item, query);
+      if (!detected) continue;
+      qualifying.push(await canonicalizeSignal(detected, {
+        headline: articleHeadline(item),
+        rawSummary: item.raw_summary || "",
+        sourceName: item.source_name || item.source,
+        queryKey: query.key,
+        queryText: query.q,
+      }, registry, metrics));
+    }
     fetched += items.length;
     signals.push(...qualifying);
     yields[query.key] = { fetched: items.length, qualifying: qualifying.length };
@@ -414,11 +458,21 @@ async function fetchNewsSignals(now: Date): Promise<{
       return Number.isFinite(publishedAt) && publishedAt >= cutoff;
     });
     const uniqueQualifying = detectDirectBuySignals(recentItems);
+    const canonicalQualifying: BuySignal[] = [];
+    for (const signal of uniqueQualifying) {
+      canonicalQualifying.push(await canonicalizeSignal(signal, {
+        headline: signal.what_happened,
+        rawSummary: signal.relevant_passage || "",
+        sourceName: signal.source_name,
+        queryKey: signal.query_key,
+        queryText: signal.query_text,
+      }, registry, metrics));
+    }
     fetched += feed.items.length;
-    signals.push(...uniqueQualifying);
+    signals.push(...canonicalQualifying);
     yields[`direct:${feed.key}`] = {
       fetched: feed.items.length,
-      qualifying: uniqueQualifying.length,
+      qualifying: canonicalQualifying.length,
     };
   }
   return { signals, yields, fetched };
@@ -442,17 +496,47 @@ export function selectBuySignals(signals: readonly BuySignal[]): BuySignal[] {
 export function renderBuySignals(signals: readonly BuySignal[]): string {
   if (!signals.length) return "No new buy signals in this window.";
   return signals.map((signal) => {
-    const organization = signal.organization ?? "";
     const passage = signal.relevant_passage ? ` | Passage: ${signal.relevant_passage}` : "";
-    return `- [${signal.signal_type}] Organization: ${organization} | ${signal.what_happened}${passage} - Source: ${signal.source_name}; Date: ${signal.published_at.slice(0, 10)}`;
+    return `- [${signal.signal_type}] ${renderBuySignalOrganization(signal)} | ${signal.what_happened}${passage} - Source: ${signal.source_name}; Date: ${signal.published_at.slice(0, 10)}`;
   }).join("\n");
+}
+
+export function renderBuySignalOrganization(signal: {
+  organization?: string | null;
+  organization_alias?: string | null;
+}): string {
+  const organization = signal.organization?.trim() || null;
+  const alias = signal.organization_alias?.trim() || null;
+  if (!organization && alias) {
+    return `Organization: Unresolved | Extracted surface form (not canonical): ${alias}`;
+  }
+  if (!organization) return "Organization: ";
+  if (alias && normalizeOrganizationName(alias) !== normalizeOrganizationName(organization)) {
+    return `Organization: ${organization} | Extracted surface form: ${alias}`;
+  }
+  return `Organization: ${organization}`;
 }
 
 export async function runBuySignals(options: { persist: boolean; now?: Date } = { persist: true }): Promise<BuySignalRunResult> {
   const startedAt = Date.now();
   const now = options.now ?? new Date();
-  const news = await fetchNewsSignals(now);
-  const filings = await fetchFilingSignals(now);
+  const { getServiceClient } = await import("@/lib/supabase");
+  const supa = getServiceClient();
+  const resolutionMetrics = emptyOrganizationResolutionMetrics();
+  const registry = await loadOrganizationRegistry(supa);
+  resolutionMetrics.registry_errors = registry.errors;
+  const news = await fetchNewsSignals(now, registry.candidates, resolutionMetrics);
+  const filingDrafts = await fetchFilingSignals(now);
+  const filings: BuySignal[] = [];
+  for (const signal of filingDrafts) {
+    filings.push(await canonicalizeSignal(signal, {
+      headline: signal.what_happened,
+      rawSummary: signal.relevant_passage || "",
+      sourceName: signal.source_name,
+      queryKey: signal.query_key,
+      queryText: signal.query_text,
+    }, registry.candidates, resolutionMetrics));
+  }
   const queryYields = {
     ...news.yields,
     "sec-filing-spend-passage": { fetched: filings.length, qualifying: filings.length },
@@ -464,8 +548,6 @@ export async function runBuySignals(options: { persist: boolean; now?: Date } = 
   let sampleError: string | undefined;
 
   if (options.persist && selected.length) {
-    const { getServiceClient } = await import("@/lib/supabase");
-    const supa = getServiceClient();
     const existingIds = new Set<string>();
     for (let offset = 0; offset < selected.length; offset += DEDUP_BATCH) {
       const batch = selected.slice(offset, offset + DEDUP_BATCH).map((signal) => signal.external_id);
@@ -508,6 +590,7 @@ export async function runBuySignals(options: { persist: boolean; now?: Date } = 
     skipped_existing: skippedExisting,
     errors,
     duration_ms: Date.now() - startedAt,
+    organization_resolution: resolutionMetrics,
     ...(sampleError ? { sample_error: sampleError } : {}),
   };
 }
