@@ -303,6 +303,11 @@ These examples are guidance, not templates. The actual output should be tailored
 
 The summary and actions should sound like a sharp analyst on the SportsBiz team: confident, specific, deal-aware. Not corporate, not hedging, no marketing language. Each ai_actions entry is in **imperative voice**: tell the reader what to do, but do NOT name them or any other persona inside the sentence. The key on the action object (steve / dave / sarah / jason / ryan / michael) is the only attribution needed; the UI handles labeling. ai_summary may name people and entities freely.`;
 
+// Added to the per-call user prompts, not SYSTEM_PROMPT, because other agents
+// share that cached prompt. Feeds supply only a headline and a short summary,
+// so commercial claims must come from that text and never from inference.
+export const SOURCE_GROUNDING_RULE = `Source grounding: you have only the headline and summary text provided, not the full article. Do not state or imply that a sponsor may leave or change, that a deal may end, or that a sales opening exists unless that text says so. A change of venue, date, format or schedule is not evidence of a sponsor change. This rule overrides any instruction to add context or avoid hedging. If the text does not support a commercial angle, describe only what it reports.`;
+
 const USER_PROMPT_TEMPLATE = (item: RawItem) => `Score this item:
 
 HEADLINE: ${item.headline}
@@ -310,7 +315,9 @@ SOURCE: ${item.source_name} (${item.source})
 PUBLISHED: ${item.published_at}
 RAW SUMMARY: ${item.raw_summary}
 INGEST TAGS: ${(item.tags || []).join(", ") || "(none)"}
-URL: ${item.url}`;
+URL: ${item.url}
+
+${SOURCE_GROUNDING_RULE}`;
 
 const FOCUS_ACTIONS: Record<"ryan" | "dave" | "michael", string> = {
   ryan: "Review this Charlotte-market signal for a property or account opening and decide whether it belongs in the active sales queue.",
