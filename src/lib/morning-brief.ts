@@ -12,7 +12,7 @@
 //    numbers present in the input items.
 //  - Empty input → fallback string written without calling Claude.
 
-import { claude, MODEL, SYSTEM_PROMPT } from "./claude";
+import { claude, MODEL, SOURCE_GROUNDING_RULE, SYSTEM_PROMPT } from "./claude";
 import type { PersonaId } from "@/types";
 
 export const EMPTY_BRIEF_FALLBACK =
@@ -74,6 +74,7 @@ Voice rules:
 - SportsBiz-analyst voice from the system prompt: sharp, specific, deal-aware. No hedging, no marketing language.
 - Lead with what genuinely matters most across the items.
 - Use specific entities and numbers ONLY when they are explicitly present in the ITEMS block above. If a number is not in ITEMS, do not use a number. Do not introduce entities, events, deals, valuations, or names that are not present in ITEMS.
+- ${SOURCE_GROUNDING_RULE}
 - If some items can be skipped, name them and say "skip" or "noise."
 - End with one short "Watch this week:" line ONLY when there is a real ongoing thread the reader should track. Otherwise stop after the triage.
 - If the day is genuinely slow (only low-severity items, or no clear theme), write a short candid note and stop. Do not pad.
