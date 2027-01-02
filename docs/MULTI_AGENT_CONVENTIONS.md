@@ -14,10 +14,10 @@ Do not simply take "the next number." Two agents branching at the same time will
 | Block | Owner | Next free |
 |---|---|---|
 | 0044 to 0059 | Ambush marketing workstream | 0051 |
-| 0060 to 0079 | Sales intelligence workstream | 0061 |
+| 0060 to 0079 | Sales intelligence workstream | 0063 |
 | 0080+ | Unallocated, claim a block before use | — |
 
-Allocated so far in these blocks: Ambush migrations `0044` through `0050`, and `0060_sales_intel_digest_items.sql`.
+Allocated so far in these blocks: Ambush migrations `0044` through `0050`, `0060_sales_intel_digest_items.sql`, `0061` (held by the unmerged `agent/organization-resolution` branch), and `0062_owner_override_server_only.sql`.
 
 Every prompt that creates a migration must state the number it intends to use, and the agent must verify against `main` that the number is free before writing the file. Update the "next free" column in this table in the same pull request that adds the migration.
 
